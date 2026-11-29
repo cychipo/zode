@@ -1612,6 +1612,45 @@ async fn the_copy_button_puts_the_query_error_on_the_clipboard(cx: &mut TestAppC
     assert_eq!(copied.as_deref(), Some(message));
 }
 
+/// The panel's text follows the UI font size setting, so it stays in step
+/// with the rest of the app instead of the terminal's size.
+#[gpui::test]
+async fn the_panel_text_follows_the_ui_font_size(cx: &mut TestAppContext) {
+    init_test(cx);
+    let languages = std::sync::Arc::new(language::LanguageRegistry::new(cx.executor()));
+    let (panel, cx) = cx.add_window_view(|window, cx| {
+        DatabasePanel::standalone(gpui::WeakEntity::new_invalid(), languages, window, cx)
+    });
+    set_connections(cx, &[("a", "/tmp/a.sqlite")]);
+    panel.update(cx, |panel, cx| {
+        panel.active = Some(0);
+        panel.query = crate::query::QueryState::Failed(crate::query::QueryError {
+            message: "syntax error".into(),
+            read_only: false,
+        });
+        cx.notify();
+    });
+
+    let error_height_at = |ui_font_size: f32, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_window, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(settings::FontSize(ui_font_size));
+                });
+            });
+        });
+        panel.update(cx, |_, cx| cx.notify());
+        draw_again(cx);
+        bounds_of(cx, "database-query-error").size.height
+    };
+    let small = error_height_at(10., cx);
+    let large = error_height_at(20., cx);
+    assert!(
+        large > small * 1.5,
+        "doubling the UI font size took the error text from {small:?} to {large:?}"
+    );
+}
+
 fn team_session_global(cx: &mut gpui::VisualTestContext) {
     cx.update(|_window, cx| {
         let account = cx.new(|_| {

@@ -3386,7 +3386,6 @@ dependencies = [
  "serde_json",
  "settings",
  "tempfile",
- "terminal_view",
  "theme",
  "theme_settings",
  "ui",

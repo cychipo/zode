@@ -36,7 +36,7 @@ rpc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true
-terminal_view.workspace = true
+theme_settings.workspace = true
 ui.workspace = true
 ui_input.workspace = true
 util.workspace = true
@@ -54,7 +54,6 @@ paths.workspace = true
 # itself in here to draw the rail would drag `agent_ui` and a feature
 # combination of `remote` that does not build.
 theme.workspace = true
-theme_settings.workspace = true
 database = { workspace = true, features = ["client", "test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 http_client = { workspace = true, features = ["test-support"] }
