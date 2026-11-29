@@ -547,4 +547,11 @@ impl DatabasePanel {
             &every_row(&page.result),
         )));
     }
+
+    pub(crate) fn copy_query_error(&mut self, cx: &mut Context<Self>) {
+        let QueryState::Failed(error) = &self.query else {
+            return;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(error.message.to_string()));
+    }
 }

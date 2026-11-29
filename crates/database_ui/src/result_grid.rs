@@ -68,12 +68,26 @@ impl DatabasePanel {
                 .p_4()
                 .gap_1()
                 .child(
-                    Label::new(if error.read_only {
-                        "This connection is read-only"
-                    } else {
-                        "Query failed"
-                    })
-                    .color(Color::Error),
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Label::new(if error.read_only {
+                                "This connection is read-only"
+                            } else {
+                                "Query failed"
+                            })
+                            .color(Color::Error),
+                        )
+                        .child(
+                            div().debug_selector(|| "database-copy-error".into()).child(
+                                IconButton::new("database-copy-error", IconName::Copy)
+                                    .icon_size(IconSize::Small)
+                                    .tooltip(Tooltip::text("Copy Error Message"))
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.copy_query_error(cx);
+                                    })),
+                            ),
+                        ),
                 )
                 .child(
                     div()
