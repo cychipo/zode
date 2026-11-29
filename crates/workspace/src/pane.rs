@@ -8533,9 +8533,10 @@ mod tests {
         // to -47.5. It read -63.5 while the sidebar and docks carried surfaces of
         // their own too. Flat tabs carry an inset hover surface instead of side
         // borders, about 5px wider each, which across five tabs is the 25px to
-        // -72.5. The assertions either side are the behaviour this test
+        // -72.5. Every tab's surface then took a 1px border, 2px wider each, the
+        // 10px to -82.5. The assertions either side are the behaviour this test
         // actually guards.
-        assert_eq!(scroll_offset.x, px(-72.5));
+        assert_eq!(scroll_offset.x, px(-82.5));
         assert!(
             !tab_bounds.intersects(&new_tab_button_bounds),
             "Tab should not overlap with the new tab button, if this is failing check if there's been a redesign!"
@@ -8570,6 +8571,39 @@ mod tests {
         assert!(
             fill.size.width > px(0.) && fill.size.height > px(0.),
             "{fill:?}"
+        );
+    }
+
+    /// A tab that is not open carries an orange outline, so the strip reads as
+    /// a row of tabs rather than loose labels beside the one filled pill.
+    #[gpui::test]
+    async fn test_inactive_tab_is_outlined_inside_itself(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        cx.simulate_resize(size(px(600.), px(300.)));
+
+        add_labeled_item(&pane, "first", false, cx);
+        add_labeled_item(&pane, "second", false, cx);
+        cx.run_until_parked();
+
+        let outline = cx
+            .debug_bounds("TAB_INACTIVE_OUTLINE")
+            .expect("the inactive tab is outlined");
+        let inactive_tab = cx.debug_bounds("TAB-0").expect("the first tab is drawn");
+        assert!(
+            inactive_tab.contains(&outline.center()),
+            "the outline belongs to the inactive tab: {outline:?} in {inactive_tab:?}"
+        );
+        let fill = cx
+            .debug_bounds("TAB_ACTIVE_FILL")
+            .expect("the active tab is filled");
+        assert_eq!(
+            outline.size.height, fill.size.height,
+            "the outline and the fill are the same height, so switching tabs moves nothing"
         );
     }
 

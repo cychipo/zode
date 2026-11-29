@@ -8,6 +8,10 @@ use crate::prelude::*;
 const START_TAB_SLOT_SIZE: Pixels = px(12.);
 const END_TAB_SLOT_SIZE: Pixels = px(14.);
 
+/// The corner radius every tab in the app is drawn with, for any tab-like
+/// surface outside [`Tab`] that has to match it.
+pub const TAB_CORNER_RADIUS: Rems = rems(0.375);
+
 /// The position of a [`Tab`] within a list of tabs.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum TabPosition {
@@ -133,11 +137,12 @@ impl RenderOnce for Tab {
             }
         };
 
-        // No borders between tabs: each tab's surface is inset so neighbours
-        // never touch. The selected tab is a solid pill in the app's orange
-        // with its text in the colour that reads on it -- one mark, plain at a
-        // glance whether the pane is focused or not, where an unfocused pane
-        // mutes every label alike.
+        // Each tab's surface is inset so neighbours never touch. The selected
+        // tab is a solid pill in the app's orange with its text in the colour
+        // that reads on it -- one mark, plain at a glance whether the pane is
+        // focused or not, where an unfocused pane mutes every label alike. The
+        // others are outlined in the same orange. The selected tab carries a
+        // border too, in its fill colour, so switching tabs changes no size.
         let inset = DynamicSpacing::Base02.px(cx);
         self.div
             .h(Tab::container_height(cx))
@@ -156,19 +161,24 @@ impl RenderOnce for Tab {
                     .my(inset)
                     .px(DynamicSpacing::Base06.px(cx))
                     .gap(DynamicSpacing::Base04.rems(cx))
-                    .rounded_md()
+                    .rounded(TAB_CORNER_RADIUS)
+                    .border_1()
                     .text_color(text_color)
                     .when(self.selected, |content| {
                         content
                             .debug_selector(|| "TAB_ACTIVE_FILL".into())
                             .bg(crate::brand_solid(cx))
+                            .border_color(crate::brand_solid(cx))
                     })
                     .when(!self.selected, |content| {
-                        content.hover(|content| {
-                            content
-                                .bg(colors.ghost_element_hover)
-                                .text_color(colors.text)
-                        })
+                        content
+                            .debug_selector(|| "TAB_INACTIVE_OUTLINE".into())
+                            .border_color(crate::brand_accent(cx))
+                            .hover(|content| {
+                                content
+                                    .bg(colors.ghost_element_hover)
+                                    .text_color(colors.text)
+                            })
                     })
                     .child(start_slot)
                     .children(self.children)
