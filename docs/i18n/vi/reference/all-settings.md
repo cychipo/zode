@@ -5263,10 +5263,15 @@ Bạn có thể định nghĩa chúng trong cài đặt người dùng hoặc c�
 {
   "devices_panel": {
     "button": true,
-    "default_width": 320
+    "default_width": 320,
+    "follow_project": true,
+    "pause_hidden_emulators": false
   }
 }
 ```
+
+- `follow_project`: trên macOS, ẩn cửa sổ simulator và emulator của project khác khi bạn đổi project; máy vẫn chạy và hiện lại đúng chỗ cũ. Cần quyền Accessibility.
+- `pause_hidden_emulators`: tạm dừng luôn emulator trong lúc nó bị ẩn, để nó thôi tốn CPU.
 
 ## Bảng GitHub
 
