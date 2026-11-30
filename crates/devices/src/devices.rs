@@ -7,6 +7,11 @@ mod actions;
 mod android_devices;
 mod android_sdk;
 mod detached_spawn;
+mod device_windows;
+#[cfg(target_os = "macos")]
+mod device_windows_macos;
+#[cfg(any(test, feature = "test-support"))]
+mod fake_device_windows;
 #[cfg(any(test, feature = "test-support"))]
 mod fake_host;
 mod host;
@@ -14,6 +19,7 @@ mod input_validation;
 mod ios_devices;
 mod ios_simulators;
 mod local_host;
+mod ownership;
 mod resources;
 mod run_app;
 mod run_app_cli_frameworks;
@@ -29,6 +35,8 @@ mod android_devices_tests;
 #[cfg(test)]
 mod android_sdk_tests;
 #[cfg(test)]
+mod device_windows_tests;
+#[cfg(test)]
 mod discovery_tests;
 #[cfg(test)]
 mod input_validation_tests;
@@ -38,6 +46,8 @@ mod ios_devices_tests;
 mod ios_simulators_tests;
 #[cfg(test)]
 mod local_host_tests;
+#[cfg(test)]
+mod ownership_tests;
 #[cfg(test)]
 mod resources_tests;
 #[cfg(test)]
@@ -52,14 +62,21 @@ mod test_fixtures;
 mod tracking_tests;
 
 pub use actions::{
-    StartedEmulator, adb_connect, adb_disconnect, adb_pair, boot_simulator, open_simulator_window,
-    shutdown_simulator, start_emulator, stop_detached_emulator, stop_emulator,
+    StartedEmulator, adb_connect, adb_disconnect, adb_pair, boot_simulator, delete_avd,
+    delete_simulator, open_simulator_window, set_emulator_paused, shutdown_simulator,
+    start_emulator, stop_detached_emulator, stop_emulator,
 };
 pub use android_devices::{
     AdbEntry, AdbState, NO_PERMISSIONS_REASON, OFFLINE_REASON, UNAUTHORIZED_REASON,
     parse_adb_devices, parse_avd_list,
 };
 pub use android_sdk::{AndroidSdk, locate_android_sdk};
+pub use device_windows::{
+    DeviceWindows, UnsupportedDeviceWindows, WindowAccess, WindowError, WindowFrame, WindowTarget,
+    is_emulator_for_avd, system_device_windows, title_matches,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use fake_device_windows::{FakeDeviceWindows, WindowCall};
 #[cfg(any(test, feature = "test-support"))]
 pub use fake_host::{FIRST_PROCESS_ID, FakeHost};
 pub use host::{
@@ -72,6 +89,7 @@ pub use input_validation::{
     validate_udid, validate_xcode_name,
 };
 pub use local_host::LocalHost;
+pub use ownership::{DeviceOwnership, OwnerId, SwitchPlan};
 pub use resources::{
     EMULATOR_LOG_MAX_AGE, EMULATOR_LOGS_KEPT, EMULATOR_LOGS_TOTAL_BYTES,
     LOW_MEMORY_THRESHOLD_BYTES, explain_emulator_failure, memory_status, prune_emulator_logs,

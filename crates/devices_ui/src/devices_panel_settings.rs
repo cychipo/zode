@@ -6,6 +6,8 @@ use ui::px;
 pub struct DevicesPanelSettings {
     pub button: bool,
     pub default_width: Pixels,
+    pub follow_project: bool,
+    pub pause_hidden_emulators: bool,
 }
 
 impl Settings for DevicesPanelSettings {
@@ -18,6 +20,8 @@ impl Settings for DevicesPanelSettings {
         Self {
             button: content.button.unwrap(),
             default_width: px(content.default_width.unwrap()),
+            follow_project: content.follow_project.unwrap(),
+            pause_hidden_emulators: content.pause_hidden_emulators.unwrap(),
         }
     }
 }

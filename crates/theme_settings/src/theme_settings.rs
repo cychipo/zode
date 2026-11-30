@@ -34,6 +34,7 @@ pub use crate::settings::{
     ThemeName, ThemeSelection, ThemeSettings, adjust_ui_font_size, adjusted_font_size,
     appearance_to_mode, clamp_font_size, default_theme, observe_buffer_font_size_adjustment,
     reset_buffer_font_size, reset_ui_font_size, set_icon_theme, set_mode, set_theme, setup_ui_font,
+    ui_font_and_size,
 };
 pub use theme::UiDensity;
 pub use window_effects::{WindowEffects, apply_window_effects};

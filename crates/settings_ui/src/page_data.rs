@@ -6042,7 +6042,7 @@ fn panels_page(cx: &App) -> SettingsPage {
         ]
     }
 
-    fn devices_panel_section() -> [SettingsPageItem; 3] {
+    fn devices_panel_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader("Devices Panel"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -6080,6 +6080,50 @@ fn panels_page(cx: &App) -> SettingsPage {
                             .devices_panel
                             .get_or_insert_default()
                             .default_width = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Devices Follow Project",
+                description: "Hide simulator and emulator windows of other projects when you switch projects; they keep running.",
+                field: Box::new(SettingField {
+                    json_path: Some("devices_panel.follow_project"),
+                    pick: |settings_content| {
+                        settings_content
+                            .devices_panel
+                            .as_ref()?
+                            .follow_project
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .devices_panel
+                            .get_or_insert_default()
+                            .follow_project = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Pause Hidden Emulators",
+                description: "Pause an emulator while its project is out of sight, so it stops using CPU.",
+                field: Box::new(SettingField {
+                    json_path: Some("devices_panel.pause_hidden_emulators"),
+                    pick: |settings_content| {
+                        settings_content
+                            .devices_panel
+                            .as_ref()?
+                            .pause_hidden_emulators
+                            .as_ref()
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .devices_panel
+                            .get_or_insert_default()
+                            .pause_hidden_emulators = value;
                     },
                 }),
                 metadata: None,

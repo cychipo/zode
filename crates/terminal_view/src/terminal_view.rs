@@ -1,7 +1,5 @@
 mod persistence;
-pub use terminal_font_scope::terminal_font_scope;
 pub mod terminal_element;
-mod terminal_font_scope;
 pub mod terminal_panel;
 mod terminal_path_like_target;
 pub mod terminal_scrollbar;

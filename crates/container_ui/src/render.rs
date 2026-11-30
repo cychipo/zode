@@ -1152,9 +1152,11 @@ pub(crate) fn action_is_useful(action: ResourceAction, state: RunState) -> bool 
 
 impl Render for ContainerPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // In the terminal's font, as every tool panel is, so a column of
-        // names and statuses reads the same as the shell beside it.
-        terminal_view::terminal_font_scope(cx)
+        // Scoped here rather than inherited from the workspace: the floating
+        // window this panel can open in has no workspace root above it.
+        let (ui_font, ui_font_size) = theme_settings::ui_font_and_size(cx);
+        ui::utils::WithRemSize::new(ui_font_size)
+            .font(ui_font)
             .size_full()
             .child(self.render_contents(window, cx))
     }

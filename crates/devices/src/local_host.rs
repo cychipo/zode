@@ -254,6 +254,20 @@ impl HostSystem for LocalHost {
         std::fs::remove_dir_all(path)
     }
 
+    /// Connects rather than binds: std sets SO_REUSEADDR on Unix, so binding
+    /// 127.0.0.1 can succeed while a server holds the port on every address.
+    fn is_local_port_listening(&self, port: u16) -> bool {
+        let timeout = std::time::Duration::from_millis(200);
+        [
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+        ]
+        .into_iter()
+        .any(|address| {
+            std::net::TcpStream::connect_timeout(&(address, port).into(), timeout).is_ok()
+        })
+    }
+
     fn available_memory_bytes(&self) -> Option<u64> {
         let mut system = sysinfo::System::new();
         system.refresh_memory();

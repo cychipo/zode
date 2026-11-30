@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,8 +9,8 @@ use devices::{
 };
 use futures::channel::oneshot;
 use gpui::{
-    App, AppContext as _, AsyncWindowContext, Context, Entity, FocusHandle, SharedString, Task,
-    WeakEntity,
+    App, AppContext as _, AsyncWindowContext, Context, Entity, FocusHandle, SharedString,
+    Subscription, Task, WeakEntity,
 };
 use project::Project;
 use util::ResultExt as _;
@@ -19,6 +19,7 @@ use workspace::Workspace;
 use crate::device_follow::StrayEmulator;
 use crate::device_operations::{DeviceError, OperationKind};
 use crate::device_snapshot::{SectionId, merge_snapshot};
+use crate::device_window_coordinator::DeviceWindowCoordinator;
 use crate::run_app::{ActiveRun, AppChoice, RunKey, StartingRun};
 use crate::run_terminals::{RunTerminals, WorkspaceTerminals};
 
@@ -59,6 +60,8 @@ pub struct DevicesPanel {
     reading: Option<Task<()>>,
     pub(crate) loaded_once: bool,
     pub(crate) operations: HashMap<DeviceKey, Operation>,
+    /// Devices whose deletion was confirmed and is running.
+    pub(crate) deleting: HashSet<DeviceKey>,
     pub(crate) device_errors: HashMap<DeviceKey, DeviceError>,
     /// Emulators whose start timed out without adb ever listing them.
     pub(crate) stray_emulators: HashMap<DeviceKey, StrayEmulator>,
@@ -73,6 +76,7 @@ pub struct DevicesPanel {
     read_generation: u64,
     /// The number of the read whose result is shown.
     applied_generation: u64,
+    _window_coordinator: Option<Subscription>,
 }
 
 impl DevicesPanel {
@@ -116,6 +120,7 @@ impl DevicesPanel {
             reading: None,
             loaded_once: false,
             operations: HashMap::new(),
+            deleting: HashSet::new(),
             device_errors: HashMap::new(),
             stray_emulators: HashMap::new(),
             detected_apps: Vec::new(),
@@ -126,6 +131,8 @@ impl DevicesPanel {
             run_terminals: Rc::new(WorkspaceTerminals { workspace }),
             read_generation: 0,
             applied_generation: 0,
+            _window_coordinator: DeviceWindowCoordinator::global(cx)
+                .map(|coordinator| cx.observe(&coordinator, |_, _, cx| cx.notify())),
         }
     }
 
@@ -165,6 +172,7 @@ impl DevicesPanel {
                 // are not.
                 this.detected_apps = apps;
                 this.apply_read(generation, snapshot);
+                this.forget_stopped_devices(cx);
                 cx.notify();
             })
             .log_err();

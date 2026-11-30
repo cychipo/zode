@@ -403,10 +403,6 @@ impl GithubView {
 
 impl Render for GithubView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // In the terminal's font, as every tool panel is, so a column of
-        // names and statuses reads the same as the shell beside it.
-        terminal_view::terminal_font_scope(cx)
-            .size_full()
-            .child(self.render_contents(window, cx))
+        div().size_full().child(self.render_contents(window, cx))
     }
 }

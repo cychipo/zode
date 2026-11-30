@@ -136,15 +136,18 @@ pub(crate) fn merge_snapshot(
     (merged, errors)
 }
 
-/// The text of the memory line and whether it is a warning.
-pub(crate) fn memory_line(memory: &MemoryStatus) -> (String, bool) {
-    let text = match memory.available_bytes {
-        Some(bytes) => format!(
-            "{} running · {:.1} GB free",
-            memory.running_count,
+/// The text of the memory line and whether it is a warning. Hidden devices
+/// keep running and keep their memory, so they are counted out loud.
+pub(crate) fn memory_line(memory: &MemoryStatus, hidden_count: usize) -> (String, bool) {
+    let mut text = format!("{} running", memory.running_count);
+    if hidden_count > 0 {
+        text.push_str(&format!(" · {hidden_count} hidden"));
+    }
+    if let Some(bytes) = memory.available_bytes {
+        text.push_str(&format!(
+            " · {:.1} GB free",
             bytes as f64 / (1024.0 * 1024.0 * 1024.0)
-        ),
-        None => format!("{} running", memory.running_count),
-    };
+        ));
+    }
     (text, memory.low)
 }
