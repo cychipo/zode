@@ -70,6 +70,11 @@ impl Panel for DevicesPanel {
     /// Showing the panel is what reads the devices, once. Hiding it stops
     /// nothing: a device being started is followed to its end either way.
     fn set_active(&mut self, active: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if active {
+            // Permission granted in System Settings shows up here, without a
+            // poll: the panel is opened again after granting it.
+            self.refresh_window_access(cx);
+        }
         if active && !self.loaded_once {
             self.reload(cx);
         }

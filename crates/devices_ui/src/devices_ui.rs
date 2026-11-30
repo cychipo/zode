@@ -9,6 +9,8 @@ mod device_list_render;
 mod device_operations;
 mod device_row_render;
 mod device_snapshot;
+mod device_window_coordinator;
+mod device_window_work;
 mod devices_panel;
 mod devices_panel_dock;
 mod devices_panel_settings;
@@ -25,6 +27,8 @@ mod wireless_modal_render;
 
 #[cfg(test)]
 mod device_actions_tests;
+#[cfg(test)]
+mod device_window_coordinator_tests;
 #[cfg(test)]
 mod devices_panel_tests;
 #[cfg(test)]
@@ -62,6 +66,13 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
+    let host = std::sync::Arc::new(devices::LocalHost::new());
+    device_window_coordinator::DeviceWindowCoordinator::install(
+        devices::system_device_windows(),
+        host.clone(),
+        host,
+        cx,
+    );
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             workspace.toggle_panel_focus::<DevicesPanel>(window, cx);

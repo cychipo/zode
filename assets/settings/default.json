@@ -873,6 +873,14 @@
     "button": true,
     // Default width of the Devices panel.
     "default_width": 320,
+    // Whether simulator and emulator windows follow the project that last
+    // booted, ran or showed them: switching projects hides the windows of the
+    // project left (they keep running) and brings back those of the project
+    // entered. macOS only; needs Accessibility permission.
+    "follow_project": true,
+    // Whether an emulator hidden by a project switch is also paused, so it
+    // stops using CPU until its project is back on screen.
+    "pause_hidden_emulators": false,
   },
   "github_panel": {
     // Whether to show the GitHub button in the sidebar rail.

@@ -221,6 +221,7 @@ pub(crate) async fn start(
     };
     let tasks = this
         .update(cx, |this, cx| {
+            this.claim_device(&device.key, cx);
             this.tasks_to_spawn(key, &app, &plan, metro, cx)
         })
         .map_err(|error| error.to_string())??;

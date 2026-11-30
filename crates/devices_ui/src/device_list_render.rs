@@ -64,7 +64,7 @@ impl DevicesPanel {
             };
             return note("devices-waiting", text);
         };
-        let (text, warn) = memory_line(&snapshot.memory);
+        let (text, warn) = memory_line(&snapshot.memory, self.hidden_device_count(cx));
         let memory = div()
             .id("devices-memory")
             .debug_selector(|| "devices-memory".to_string())
@@ -89,6 +89,9 @@ impl DevicesPanel {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .when(self.needs_window_access(cx), |list| {
+                list.child(self.render_window_access_callout(cx))
+            })
             .child(memory)
             .children(self.render_run_note(cx))
             .when(!ios_hidden, |list| {
@@ -114,6 +117,33 @@ impl DevicesPanel {
             .when(
                 matches!(snapshot.physical_android, SectionState::Ready(_)),
                 |list| list.child(self.render_wireless_button(cx)),
+            )
+            .into_any_element()
+    }
+
+    fn render_window_access_callout(&self, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .id("devices-window-access")
+            .debug_selector(|| "devices-window-access".to_string())
+            .mx_3()
+            .mb_2()
+            .p_2()
+            .gap_1()
+            .rounded_sm()
+            .border_1()
+            .border_color(cx.theme().colors().border)
+            .child(
+                Label::new(
+                    "Allow Accessibility so Zode can hide each device's window when you switch projects.",
+                )
+                .size(LabelSize::Small),
+            )
+            .child(
+                Button::new("devices-window-access-open", "Open Settings")
+                    .label_size(LabelSize::Small)
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.request_window_access(cx)
+                    })),
             )
             .into_any_element()
     }

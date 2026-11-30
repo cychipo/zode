@@ -159,6 +159,29 @@ pub async fn stop_emulator(
     ensure_success(&output, "could not stop the emulator")
 }
 
+/// Pausing stops the emulator's CPU while its window is out of sight; the
+/// device and its apps pick up where they were on resume.
+pub async fn set_emulator_paused(
+    runner: &dyn ToolRunner,
+    sdk: &AndroidSdk,
+    serial: &str,
+    paused: bool,
+) -> anyhow::Result<()> {
+    validate_serial(serial)?;
+    let command = if paused { "pause" } else { "resume" };
+    let output = runner
+        .run(ToolInvocation::new(
+            &sdk.adb,
+            ["-s", serial, "emu", "avd", command],
+        ))
+        .await?;
+    // The console reports a refused command as "KO" while adb exits 0.
+    if output.stdout.trim_start().starts_with("KO") {
+        anyhow::bail!("could not {command} the emulator: {}", output.stdout.trim());
+    }
+    ensure_success(&output, &format!("could not {command} the emulator"))
+}
+
 const PAIRING_PROMPT: &str = "Enter pairing code:";
 
 /// The code goes in on stdin, which adb reads when it is not an argument, so

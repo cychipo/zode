@@ -475,3 +475,42 @@ fn simctl_boot_and_shutdown_may_take_two_minutes() {
         .collect();
     assert_eq!(timeouts, [Duration::from_secs(120); 2]);
 }
+
+#[test]
+fn an_emulator_is_paused_and_resumed_through_its_console() {
+    let host = FakeHost::new(HostOs::MacOs);
+    host.script_output(
+        ADB,
+        ["-s", "emulator-5554", "emu", "avd", "pause"],
+        0,
+        "OK\r\n",
+        "",
+    );
+    host.script_output(
+        ADB,
+        ["-s", "emulator-5554", "emu", "avd", "resume"],
+        0,
+        "OK\r\n",
+        "",
+    );
+    // The console answers a refused command with "KO" and adb still exits 0.
+    host.script_output(
+        ADB,
+        ["-s", "emulator-5556", "emu", "avd", "pause"],
+        0,
+        "KO: unknown command\r\n",
+        "",
+    );
+
+    smol::block_on(set_emulator_paused(&host, &sdk(), "emulator-5554", true)).expect("pauses");
+    smol::block_on(set_emulator_paused(&host, &sdk(), "emulator-5554", false)).expect("resumes");
+    assert!(smol::block_on(set_emulator_paused(&host, &sdk(), "emulator-5556", true)).is_err());
+    let invocations = host.invocations().len();
+    assert!(smol::block_on(set_emulator_paused(&host, &sdk(), "-a", true)).is_err());
+    assert_eq!(
+        host.invocations().len(),
+        invocations,
+        "a bad serial never runs"
+    );
+}
+

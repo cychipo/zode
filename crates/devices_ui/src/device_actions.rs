@@ -184,6 +184,11 @@ impl DevicesPanel {
         let ready = self
             .find_device(key)
             .is_some_and(|device| device.state == DeviceState::Running);
+        if ready {
+            self.claim_device(key, cx);
+        } else {
+            self.forget_stopped_devices(cx);
+        }
         for waiter in operation.waiters {
             waiter.send(ready).ok();
         }

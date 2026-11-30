@@ -33,5 +33,9 @@ which.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation.workspace = true
+objc.workspace = true
+
 [dev-dependencies]
 devices = { path = ".", features = ["test-support"] }

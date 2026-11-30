@@ -89,6 +89,24 @@ impl DevicesPanel {
             .when_some(guidance_line(device, &id), |row, guidance| {
                 row.child(guidance)
             })
+            .when_some(
+                self.window_status(&device.key, cx),
+                |row, (text, problem)| {
+                    row.child(
+                        div()
+                            .id(SharedString::from(format!("{id}-window")))
+                            .debug_selector({
+                                let id = id.clone();
+                                move || format!("{id}-window")
+                            })
+                            .child(Label::new(text).size(LabelSize::XSmall).color(if problem {
+                                Color::Warning
+                            } else {
+                                Color::Muted
+                            })),
+                    )
+                },
+            )
             .when_some(self.render_app_choice(device, &id, cx), |row, choice| {
                 row.child(choice)
             })
