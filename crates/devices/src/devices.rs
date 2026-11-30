@@ -62,8 +62,9 @@ mod test_fixtures;
 mod tracking_tests;
 
 pub use actions::{
-    StartedEmulator, adb_connect, adb_disconnect, adb_pair, boot_simulator, open_simulator_window,
-    set_emulator_paused, shutdown_simulator, start_emulator, stop_detached_emulator, stop_emulator,
+    StartedEmulator, adb_connect, adb_disconnect, adb_pair, boot_simulator, delete_avd,
+    delete_simulator, open_simulator_window, set_emulator_paused, shutdown_simulator,
+    start_emulator, stop_detached_emulator, stop_emulator,
 };
 pub use android_devices::{
     AdbEntry, AdbState, NO_PERMISSIONS_REASON, OFFLINE_REASON, UNAUTHORIZED_REASON,

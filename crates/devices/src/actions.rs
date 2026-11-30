@@ -58,6 +58,74 @@ async fn change_simulator_state(
     }
 }
 
+/// Removes the simulator with its apps and data. The UDID is checked first,
+/// so a word simctl reads as "every device" (`all`, `unavailable`) never
+/// reaches it.
+pub async fn delete_simulator(runner: &dyn ToolRunner, udid: &str) -> anyhow::Result<()> {
+    validate_udid(udid)?;
+    let output = run_simctl(
+        runner,
+        ToolInvocation::new(XCRUN, ["simctl", "delete", udid]),
+    )
+    .await?;
+    ensure_success(&output, "could not delete the simulator")
+}
+
+/// Lock files a running emulator keeps in its AVD folder.
+const AVD_LOCK_FILES: [&str; 2] = ["hardware-qemu.ini.lock", "multiinstance.lock"];
+const AVD_INI_MAX_BYTES: u64 = 64 * 1024;
+
+/// What `avdmanager delete avd` does, without needing the command-line tools:
+/// the `<name>.avd` folder and the `<name>.ini` beside it. Synchronous file
+/// work; run it off the main thread. Refuses anything that could reach past
+/// those two: a link, files the `.ini` places elsewhere, or a running emulator.
+pub fn delete_avd(host: &dyn HostSystem, avd_home: &Path, avd_name: &str) -> anyhow::Result<()> {
+    validate_avd_name(avd_name)?;
+    let folder = avd_home.join(format!("{avd_name}.avd"));
+    let ini = avd_home.join(format!("{avd_name}.ini"));
+    if host.is_symlink(&folder) || host.is_symlink(&ini) {
+        bail!(
+            "{avd_name} is a link, so Zode leaves it alone. Delete it from Android Studio's Device Manager."
+        );
+    }
+    if AVD_LOCK_FILES.iter().any(|lock| {
+        let lock = folder.join(lock);
+        host.is_file(&lock) || host.is_dir(&lock)
+    }) {
+        bail!("{avd_name} is still running. Stop its emulator, then delete it.");
+    }
+    if host.is_file(&ini) {
+        let contents = host
+            .read_to_string_at_most(&ini, AVD_INI_MAX_BYTES)
+            .with_context(|| format!("could not read {}", ini.display()))?;
+        let placed = contents
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("path="))
+            .map(|path| PathBuf::from(path.trim()));
+        if let Some(placed) = placed.filter(|placed| *placed != folder) {
+            bail!(
+                "{avd_name} keeps its files in {}, outside {}. Delete it from Android Studio's Device Manager.",
+                placed.display(),
+                avd_home.display()
+            );
+        }
+    }
+    let has_folder = host.is_dir(&folder);
+    let has_ini = host.is_file(&ini);
+    if !has_folder && !has_ini {
+        bail!("{avd_name} was not found in {}.", avd_home.display());
+    }
+    if has_folder {
+        host.remove_dir_all(&folder)
+            .with_context(|| format!("could not delete {}", folder.display()))?;
+    }
+    if has_ini {
+        host.remove_file(&ini)
+            .with_context(|| format!("could not delete {}", ini.display()))?;
+    }
+    Ok(())
+}
+
 /// The one place to change if Xcode moves simulators into another app. When
 /// Simulator.app is already running this only brings it forward.
 pub async fn open_simulator_window(runner: &dyn ToolRunner, udid: &str) -> anyhow::Result<()> {

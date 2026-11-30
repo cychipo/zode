@@ -1,9 +1,10 @@
 use std::time::Duration;
 
-use devices::{DeviceKey, DeviceState};
+use devices::{DeviceKey, DeviceState, HostSystem as _};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use workspace::dock::Panel as _;
 
+use crate::device_actions::offers_delete;
 use crate::device_operations::{shorten_home, shorten_home_matching};
 use crate::devices_panel::DevicesPanel;
 use crate::test_support::{
@@ -912,4 +913,152 @@ fn every_offered_action_can_be_planned() {
             }
         }
     }
+}
+
+fn delete(panel: &Entity<DevicesPanel>, device: &DeviceKey, cx: &mut VisualTestContext) {
+    panel.update_in(cx, |panel, window, cx| {
+        panel.delete_device(device, window, cx)
+    });
+    cx.run_until_parked();
+}
+
+fn delete_count(rig: &Rig, udid: &str) -> usize {
+    rig.command_count(XCRUN, &["simctl", "delete", udid])
+}
+
+#[gpui::test]
+async fn a_simulator_is_deleted_only_after_the_user_confirms(cx: &mut TestAppContext) {
+    init_test(cx);
+    let rig = Rig::mac();
+    rig.script_simulator_list("Shutdown", "Shutdown");
+    rig.host
+        .script_output(XCRUN, ["simctl", "delete", SIMULATOR_A], 0, "", "");
+    let (panel, cx) = panel_in_window(cx, &rig, false).await;
+    open(&panel, cx);
+    assert!(panel.read_with(cx, |panel, _| {
+        panel
+            .find_device(&key(SIMULATOR_A))
+            .is_some_and(offers_delete)
+    }));
+
+    delete(&panel, &key(SIMULATOR_A), cx);
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(delete_count(&rig, SIMULATOR_A), 0);
+    assert!(state_of(&panel, &key(SIMULATOR_A), cx).is_some());
+
+    delete(&panel, &key(SIMULATOR_A), cx);
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+    assert_eq!(delete_count(&rig, SIMULATOR_A), 1);
+    assert_eq!(
+        state_of(&panel, &key(SIMULATOR_A), cx),
+        None,
+        "its row is gone"
+    );
+    assert!(state_of(&panel, &key(SIMULATOR_B), cx).is_some());
+}
+
+#[gpui::test]
+async fn a_refused_delete_keeps_the_row_and_says_why(cx: &mut TestAppContext) {
+    init_test(cx);
+    let rig = Rig::mac();
+    rig.script_simulator_list("Shutdown", "Shutdown");
+    rig.host.script_output(
+        XCRUN,
+        ["simctl", "delete", SIMULATOR_A],
+        164,
+        "",
+        "Invalid device state",
+    );
+    let (panel, cx) = panel_in_window(cx, &rig, false).await;
+    open(&panel, cx);
+
+    delete(&panel, &key(SIMULATOR_A), cx);
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+
+    assert_eq!(
+        state_of(&panel, &key(SIMULATOR_A), cx),
+        Some(DeviceState::Shutdown)
+    );
+    let error = error_of(&panel, &key(SIMULATOR_A), cx).expect("the reason is on the row");
+    assert!(error.contains("Invalid device state"), "{error}");
+}
+
+#[gpui::test]
+async fn only_a_shut_down_simulator_or_emulator_can_be_deleted(cx: &mut TestAppContext) {
+    init_test(cx);
+    let rig = Rig::mac();
+    rig.script_simulator_list("Booted", "Shutdown");
+    let (panel, cx) = panel_in_window(cx, &rig, false).await;
+    open(&panel, cx);
+
+    delete(&panel, &key(SIMULATOR_A), cx);
+    assert!(
+        !cx.has_pending_prompt(),
+        "a running simulator is not offered"
+    );
+    assert_eq!(delete_count(&rig, SIMULATOR_A), 0);
+    let phone = devices::Device {
+        key: DeviceKey::AndroidSerial("serial".to_string()),
+        name: "Pixel".to_string(),
+        kind: devices::DeviceKind::AndroidUsb,
+        state: DeviceState::Running,
+        detail: None,
+        family: None,
+        serial: Some("serial".to_string()),
+        run_id: None,
+        experimental: false,
+    };
+    assert!(!offers_delete(&phone));
+}
+
+#[gpui::test]
+async fn an_avd_is_deleted_from_the_avd_folder(cx: &mut TestAppContext) {
+    init_test(cx);
+    let rig = Rig::linux();
+    rig.script_adb_devices("");
+    let avd_home = "/home/tester/.android/avd";
+    rig.host.add_file(
+        format!("{avd_home}/Pixel_9.ini"),
+        &format!("path={avd_home}/Pixel_9.avd\n"),
+    );
+    rig.host
+        .add_file(format!("{avd_home}/Pixel_9.avd/config.ini"), "");
+    let (panel, cx) = panel_in_window(cx, &rig, false).await;
+    open(&panel, cx);
+    let pixel = DeviceKey::Avd("Pixel_9".to_string());
+
+    delete(&panel, &pixel, cx);
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+
+    assert!(
+        !rig.host
+            .is_file(std::path::Path::new(&format!("{avd_home}/Pixel_9.ini")))
+    );
+    assert_eq!(state_of(&panel, &pixel, cx), None);
+    assert!(state_of(&panel, &DeviceKey::Avd("Pixel_8".to_string()), cx).is_some());
+}
+
+#[gpui::test]
+async fn a_simulator_booted_while_the_prompt_is_open_is_not_deleted(cx: &mut TestAppContext) {
+    init_test(cx);
+    let rig = mac_where_a_boots();
+    rig.host
+        .script_output(XCRUN, ["simctl", "delete", SIMULATOR_A], 0, "", "");
+    let (panel, cx) = panel_in_window(cx, &rig, false).await;
+    open(&panel, cx);
+
+    delete(&panel, &key(SIMULATOR_A), cx);
+    boot(&panel, SIMULATOR_A, cx);
+    cx.simulate_prompt_answer("Delete");
+    advance(cx, Duration::from_secs(3));
+
+    assert_eq!(delete_count(&rig, SIMULATOR_A), 0);
+    assert_eq!(
+        state_of(&panel, &key(SIMULATOR_A), cx),
+        Some(DeviceState::Running)
+    );
 }

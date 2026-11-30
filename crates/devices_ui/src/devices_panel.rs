@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -60,6 +60,8 @@ pub struct DevicesPanel {
     reading: Option<Task<()>>,
     pub(crate) loaded_once: bool,
     pub(crate) operations: HashMap<DeviceKey, Operation>,
+    /// Devices whose deletion was confirmed and is running.
+    pub(crate) deleting: HashSet<DeviceKey>,
     pub(crate) device_errors: HashMap<DeviceKey, DeviceError>,
     /// Emulators whose start timed out without adb ever listing them.
     pub(crate) stray_emulators: HashMap<DeviceKey, StrayEmulator>,
@@ -118,6 +120,7 @@ impl DevicesPanel {
             reading: None,
             loaded_once: false,
             operations: HashMap::new(),
+            deleting: HashSet::new(),
             device_errors: HashMap::new(),
             stray_emulators: HashMap::new(),
             detected_apps: Vec::new(),
