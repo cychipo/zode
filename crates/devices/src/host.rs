@@ -237,4 +237,7 @@ pub trait HostSystem: Send + Sync {
     fn create_temp_dir(&self, stem: &str) -> std::io::Result<PathBuf>;
     fn remove_dir_all(&self, path: &Path) -> std::io::Result<()>;
     fn available_memory_bytes(&self) -> Option<u64>;
+    /// Whether something accepts connections on this port of this computer.
+    /// Blocks for up to a fraction of a second; call off the main thread.
+    fn is_local_port_listening(&self, port: u16) -> bool;
 }

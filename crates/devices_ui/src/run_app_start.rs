@@ -214,11 +214,20 @@ pub(crate) async fn start(
             return Ok(());
         }
     }
-    let metro = if plan.needs_metro {
+    let mut metro = if plan.needs_metro {
         plan_metro(&app, host_os(this, cx)?)
     } else {
         None
     };
+    if metro.is_some() && metro_port_taken_by_another(this, &app, cx).await? {
+        // Starting a second Metro would only fail in its terminal; the app
+        // still runs against whatever serves the port.
+        metro = None;
+        this.update(cx, |this, _| {
+            this.show_run_error(&device.key, METRO_PORT_TAKEN)
+        })
+        .map_err(|error| error.to_string())?;
+    }
     let tasks = this
         .update(cx, |this, cx| {
             this.claim_device(&device.key, cx);
@@ -262,6 +271,35 @@ pub(crate) async fn start(
         .map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+const METRO_PORT: u16 = 8081;
+const METRO_PORT_TAKEN: &str = "Metro's port 8081 is already in use, so Zode did not start \
+     another Metro. The app loads from whatever serves that port: if it is another project's \
+     Metro, stop it there first.";
+
+/// This project's own Metro holds the port too, and is simply reused.
+async fn metro_port_taken_by_another(
+    this: &WeakEntity<DevicesPanel>,
+    app: &AppProject,
+    cx: &mut AsyncWindowContext,
+) -> Result<bool, String> {
+    let metro_key = RunKey {
+        app_directory: app.directory.clone(),
+        target: RunTarget::Metro,
+    };
+    let (ours, host) = this
+        .update(cx, |this, cx| {
+            this.prune_finished_runs(cx);
+            (this.active_runs.contains_key(&metro_key), this.host.clone())
+        })
+        .map_err(|error| error.to_string())?;
+    if ours {
+        return Ok(false);
+    }
+    Ok(cx
+        .background_spawn(async move { host.is_local_port_listening(METRO_PORT) })
+        .await)
 }
 
 fn host_os(this: &WeakEntity<DevicesPanel>, cx: &mut AsyncWindowContext) -> Result<HostOs, String> {

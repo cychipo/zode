@@ -36,6 +36,7 @@ struct FakeState {
     detached_exits: Vec<Option<oneshot::Sender<Option<i32>>>>,
     reads: Vec<PathBuf>,
     available_memory: Option<u64>,
+    listening_ports: std::collections::HashSet<u16>,
     terminated_groups: Vec<u32>,
     terminate_failure: Option<String>,
 }
@@ -56,6 +57,7 @@ impl FakeHost {
                 detached_exits: Vec::new(),
                 reads: Vec::new(),
                 available_memory: Some(16 * 1024 * 1024 * 1024),
+                listening_ports: std::collections::HashSet::new(),
                 terminated_groups: Vec::new(),
                 terminate_failure: None,
             }),
@@ -95,6 +97,15 @@ impl FakeHost {
 
     pub fn set_available_memory(&self, bytes: Option<u64>) {
         self.state.lock().available_memory = bytes;
+    }
+
+    pub fn set_local_port_listening(&self, port: u16, listening: bool) {
+        let ports = &mut self.state.lock().listening_ports;
+        if listening {
+            ports.insert(port);
+        } else {
+            ports.remove(&port);
+        }
     }
 
     /// Each call adds one answer for this program and arguments. Answers are
@@ -332,5 +343,9 @@ impl HostSystem for FakeHost {
 
     fn available_memory_bytes(&self) -> Option<u64> {
         self.state.lock().available_memory
+    }
+
+    fn is_local_port_listening(&self, port: u16) -> bool {
+        self.state.lock().listening_ports.contains(&port)
     }
 }
