@@ -406,7 +406,9 @@ impl Render for LanguageServerPrompt {
                                 copy_button_visibility: CopyButtonVisibility::Hidden,
                                 border: false,
                             })
-                            .on_url_click(|link, _, cx| cx.open_url(&link)),
+                            .on_url_click(|link, window, cx| {
+                                crate::open_link(&link, crate::OpenLinkTarget::Default, window, cx)
+                            }),
                     )
                     .children(request.actions.iter().enumerate().map(|(ix, action)| {
                         let this_handle = cx.entity();

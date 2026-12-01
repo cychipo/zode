@@ -36,6 +36,7 @@ members = [
     "crates/database_drivers/mysql",
     "crates/database_drivers/postgres",
     "crates/database_drivers/sqlite",
+    "crates/browser_ui",
     "crates/database_ui",
     "crates/db",
     "crates/debug_adapter_extension",
@@ -52,6 +53,7 @@ members = [
     "crates/encoding_selector",
     "crates/env_var",
     "crates/etw_tracing",
+    "crates/execution_host",
     "crates/explorer_command_injector",
     "crates/extension",
     "crates/extension_api",
@@ -289,6 +291,7 @@ dap_adapters = { path = "crates/dap_adapters" }
 # alone; anything talking *to* a driver asks for `features = ["client"]`.
 database = { path = "crates/database", default-features = false }
 database_ui = { path = "crates/database_ui" }
+browser_ui = { path = "crates/browser_ui" }
 db = { path = "crates/db" }
 debug_adapter_extension = { path = "crates/debug_adapter_extension" }
 debugger_tools = { path = "crates/debugger_tools" }
@@ -303,6 +306,7 @@ editor = { path = "crates/editor" }
 encoding_selector = { path = "crates/encoding_selector" }
 env_var = { path = "crates/env_var" }
 etw_tracing = { path = "crates/etw_tracing" }
+execution_host = { path = "crates/execution_host" }
 extension = { path = "crates/extension" }
 extension_host = { path = "crates/extension_host" }
 extensions_ui = { path = "crates/extensions_ui" }
@@ -815,6 +819,9 @@ wasm-bindgen = "0.2.113"
 web-time = "1.1.0"
 wgpu = { git = "https://github.com/zed-industries/wgpu.git", branch = "v29" }
 windows-core = "0.61"
+# Pinned to a release that had been out two weeks when the in-IDE browser was
+# added. Default features only matter on Linux, where they link WebKitGTK.
+wry = { version = "=0.57.2", default-features = false, features = ["devtools"] }
 yawc = "0.2.5"
 zbus = { version = "5.13", default-features = false, features = ["async-io"] }
 zeroize = "1.8"

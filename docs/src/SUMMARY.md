@@ -31,6 +31,7 @@
 - [Overview](./remote-development.md)
 - [Environment Variables](./environment.md)
 - [Dev Containers](./dev-containers.md)
+- [Run on Another Machine](./execution-hosts.md)
 
 # Platform Support
 
@@ -172,6 +173,7 @@
 - [Project Footprint Indicator](./project-footprint-indicator.md)
 - [Reminders and the Focus Timer](./reminders.md)
 - [Devices](./devices.md)
+- [Browser](./browser.md)
 - [Translate](./translate.md)
 - [GitHub](./github.md)
 

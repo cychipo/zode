@@ -816,7 +816,7 @@ pub fn open_markdown_url(link: SharedString, window: &mut Window, cx: &mut App) 
         });
         return;
     }
-    cx.open_url(&link);
+    workspace::open_link(&link, workspace::OpenLinkTarget::Default, window, cx);
 }
 
 #[derive(Default)]

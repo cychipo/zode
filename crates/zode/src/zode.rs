@@ -2543,6 +2543,56 @@ mod tests {
         assert_eq!(cx.read(|cx| cx.windows().len()), 2);
     }
 
+    /// Every layer the real window draws over its panes -- the floating pane
+    /// spans the whole workspace -- has to leave a browser tab's page showing.
+    #[gpui::test]
+    async fn test_a_browser_tab_shows_its_page_in_the_full_workspace(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({"a": "hey"}))
+            .await;
+        cx.update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/root"))],
+                app_state.clone(),
+                workspace::OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+        let window = cx.update(|cx| {
+            cx.windows()
+                .into_iter()
+                .find_map(|window| window.downcast::<MultiWorkspace>())
+                .unwrap()
+        });
+
+        window
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(zode_actions::browser::ToggleBrowser), cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window.update(cx, |_, window, _| window.refresh()).unwrap();
+        cx.run_until_parked();
+
+        let shows_page = window
+            .update(cx, |multi_workspace, _, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                let views = workspace
+                    .items_of_type::<browser_ui::BrowserView>(cx)
+                    .collect::<Vec<_>>();
+                assert_eq!(views.len(), 1);
+                views[0].read(cx).shows_page()
+            })
+            .unwrap();
+        assert!(shows_page);
+    }
+
     #[gpui::test]
     async fn test_open_add_new(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
@@ -5141,6 +5191,7 @@ mod tests {
                 "branch_panel",
                 "branch_picker",
                 "branches",
+                "browser",
                 "buffer_search",
                 "cli",
                 "collab",
@@ -5158,6 +5209,7 @@ mod tests {
                 "editor",
                 "encoding_selector",
                 "env_sync",
+                "execution_host",
                 "feedback",
                 "file_finder",
                 "floating_pane",
@@ -5193,6 +5245,7 @@ mod tests {
                 "project_symbols",
                 "projects",
                 "recent_projects",
+                "reminders",
                 "remote_control",
                 "remote_debug",
                 "repl",
@@ -5404,6 +5457,9 @@ mod tests {
             git_graph::init(cx);
             agent_ui::init(cx);
             database_ui::init(cx);
+            // A test window has no native handle for a real webview to join.
+            browser_ui::init_with_fake_pages(cx);
+            execution_host::init(cx);
             container_ui::init(cx);
             devices_ui::init(cx);
             github_ui::init(cx);

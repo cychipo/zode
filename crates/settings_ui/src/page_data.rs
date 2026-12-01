@@ -8924,8 +8924,89 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
-    fn global_only_miscellaneous_sub_section() -> [SettingsPageItem; 2] {
+    fn global_only_miscellaneous_sub_section() -> [SettingsPageItem; 6] {
         [
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Open Links In",
+                description: "Where links clicked in the terminal, the editor and previews open: a browser tab inside Zode, or the system's default browser.",
+                field: Box::new(SettingField {
+                    json_path: Some("browser.open_links_in"),
+                    pick: |settings_content| {
+                        settings_content
+                            .browser
+                            .as_ref()
+                            .and_then(|browser| browser.open_links_in.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .browser
+                            .get_or_insert_default()
+                            .open_links_in = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Release Hidden Browser Tabs After",
+                description: "Minutes a hidden browser tab keeps its page alive before the page is released to free memory. 0 keeps hidden pages alive.",
+                field: Box::new(SettingField {
+                    json_path: Some("browser.unload_hidden_tabs_after_minutes"),
+                    pick: |settings_content| {
+                        settings_content
+                            .browser
+                            .as_ref()
+                            .and_then(|browser| browser.unload_hidden_tabs_after_minutes.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .browser
+                            .get_or_insert_default()
+                            .unload_hidden_tabs_after_minutes = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Browser Search Address",
+                description: "The search address for text typed into the browser's address bar that is not an address. %s is replaced with the query.",
+                field: Box::new(SettingField {
+                    json_path: Some("browser.search_url"),
+                    pick: |settings_content| {
+                        settings_content
+                            .browser
+                            .as_ref()
+                            .and_then(|browser| browser.search_url.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content.browser.get_or_insert_default().search_url = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Forward Remote Localhost Links",
+                description: "Forward a localhost link clicked in a remote project over its SSH connection, so it opens the remote server instead of this computer.",
+                field: Box::new(SettingField {
+                    json_path: Some("browser.forward_remote_localhost"),
+                    pick: |settings_content| {
+                        settings_content
+                            .browser
+                            .as_ref()
+                            .and_then(|browser| browser.forward_remote_localhost.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .browser
+                            .get_or_insert_default()
+                            .forward_remote_localhost = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Image Viewer",
                 description: "The unit for image file sizes.",

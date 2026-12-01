@@ -490,11 +490,18 @@ pub(crate) fn find_url(
     position: text::Anchor,
     cx: AsyncWindowContext,
 ) -> Option<(Range<text::Anchor>, String)> {
+    let snapshot = buffer.read_with(&cx, |buffer, _| buffer.snapshot());
+    find_url_in_snapshot(&snapshot, position)
+}
+
+/// The web address around `position`, read from a buffer snapshot.
+pub(crate) fn find_url_in_snapshot(
+    snapshot: &language::BufferSnapshot,
+    position: text::Anchor,
+) -> Option<(Range<text::Anchor>, String)> {
     const LIMIT: usize = 2048;
 
-    let snapshot = buffer.read_with(&cx, |buffer, _| buffer.snapshot());
-
-    let offset = position.to_offset(&snapshot);
+    let offset = position.to_offset(snapshot);
     let mut token_start = offset;
     let mut token_end = offset;
     let mut found_start = false;

@@ -1793,7 +1793,7 @@ impl PlatformWindow for MacWindow {
     }
 
     fn play_system_bell(&self) {
-        unsafe { NSBeep() }
+        NSBeep()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -1959,6 +1959,43 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
     let Some(event) = event else {
         return NO;
     };
+
+    // A native child view (a webview) holds the keyboard: its own typing, IME and
+    // editing commands must reach it, so GPUI only gets a chance at its key
+    // bindings here and never feeds the key to its own input context.
+    let native_child_has_keyboard = unsafe {
+        let native_window: id = msg_send![this, window];
+        let first_responder: id = msg_send![native_window, firstResponder];
+        let this_view = this as *const Object as id;
+        if first_responder.is_null() || first_responder == this_view {
+            false
+        } else {
+            let responds: BOOL = msg_send![first_responder, isKindOfClass: class!(NSView)];
+            let is_descendant: BOOL = if responds == YES {
+                msg_send![first_responder, isDescendantOf: this_view]
+            } else {
+                NO
+            };
+            is_descendant == YES
+        }
+    };
+    if native_child_has_keyboard {
+        drop(lock);
+        let PlatformInput::KeyDown(key_down_event) = event else {
+            return NO;
+        };
+        if !key_equivalent {
+            return NO;
+        }
+        let mut callback = window_state.as_ref().lock().event_callback.take();
+        let handled: BOOL = if let Some(callback) = callback.as_mut() {
+            !callback(PlatformInput::KeyDown(key_down_event)).propagate as BOOL
+        } else {
+            NO
+        };
+        window_state.as_ref().lock().event_callback = callback;
+        return handled;
+    }
 
     let run_callback = |event: PlatformInput| -> BOOL {
         let mut callback = window_state.as_ref().lock().event_callback.take();

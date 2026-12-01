@@ -1,0 +1,104 @@
+---
+title: Trình duyệt
+description: Mở trang web trong một tab ngay cạnh code, có công cụ cho dev, xem theo cỡ thiết bị, và link từ terminal hay editor mở thẳng vào đó.
+---
+
+# Trình duyệt
+
+Zode có một trình duyệt mở thành tab trong editor. Biểu tượng quả địa cầu trên rail bên trái, ngay trên biểu tượng database, mở nó (`browser: toggle browser` trong command palette). Bấm lần nữa để quay về tab đang đọc.
+
+Trình duyệt dùng nhân web có sẵn của hệ điều hành: WebKit trên macOS, Microsoft Edge WebView2 trên Windows. Không tải thêm gì, và không có gì chạy cho tới khi một tab trình duyệt được hiện ra.
+
+## Nền tảng
+
+| Nền tảng | Nhân                | Công cụ cho dev          |
+| -------- | ------------------- | ------------------------ |
+| macOS    | WebKit (như Safari) | Web Inspector của Safari |
+| Windows  | WebView2 (Chromium) | Edge DevTools            |
+| Linux    | Chưa có             | —                        |
+
+Trên Linux, và trên máy Windows chưa cài WebView2 Runtime, link mở bằng trình duyệt mặc định, còn tab trình duyệt có nút **Open in Default Browser**.
+
+Không dùng được extension của trình duyệt (như React DevTools) và Lighthouse. Khi cần, bấm **Open in Default Browser** trên thanh công cụ.
+
+## Mở link
+
+Link trong terminal, trong code, trong popup hover, trong Markdown preview và trong câu trả lời của agent mở trong trình duyệt của Zode khi bạn giữ `cmd` (macOS) hoặc `ctrl` (Linux, Windows) rồi bấm. Chuột phải vào link để chọn:
+
+- **Open in IDE Browser**: mở trong trình duyệt của Zode
+- **Open in Default Browser**: mở bằng trình duyệt mặc định
+- **Copy Link**: chép link
+
+Chỉ link `http` và `https` mở trong Zode. Đăng nhập Zode, GitHub và các dịch vụ khác luôn dùng trình duyệt mặc định, vì các trang đó cần phiên đăng nhập đã lưu ở đó.
+
+Muốn link mở bằng trình duyệt mặc định thì đặt:
+
+```json
+{
+  "browser": {
+    "open_links_in": "system"
+  }
+}
+```
+
+### Link từ project remote
+
+Trong project mở qua SSH, link tới `localhost` trỏ vào máy remote. Khi bạn mở link đó, Zode forward cổng qua kết nối SSH của project rồi mở địa chỉ đã forward, ví dụ `http://localhost:3000` thành `http://127.0.0.1:3000` trên máy bạn. Forward giữ tới khi project ngắt kết nối. Nếu server không cho forward cổng, Zode báo lỗi kèm nút **Open original URL** và không tự mở gì. Kết nối Docker và các kết nối không phải SSH thì mở link đúng như viết.
+
+Muốn mở link `localhost` đúng như viết, không forward, thì tắt đi:
+
+```json
+{
+  "browser": {
+    "forward_remote_localhost": false
+  }
+}
+```
+
+## Thanh công cụ
+
+Lùi, tiến, tải lại (thành nút dừng khi đang tải), ô địa chỉ, cỡ xem trước, công cụ cho dev và **Open in Default Browser**. Gõ vào ô địa chỉ thứ không phải địa chỉ thì Zode tìm kiếm, theo địa chỉ trong `browser.search_url` (`%s` là chỗ chèn chữ vừa gõ); để trống hoặc ghi địa chỉ tương đối thì dùng DuckDuckGo. `localhost` và địa chỉ IP mở bằng `http`, địa chỉ khác bằng `https`.
+
+| Việc                | macOS                                | Linux, Windows               |
+| ------------------- | ------------------------------------ | ---------------------------- |
+| Vào ô địa chỉ       | `cmd-l`                              | `ctrl-l`                     |
+| Tải lại             | `cmd-r`                              | `ctrl-r`, `f5`               |
+| Lùi / tiến          | `cmd-[` / `cmd-]`                    | `alt-left` / `alt-right`     |
+| Công cụ cho dev     | `cmd-alt-i`                          | `ctrl-shift-i`, `f12`        |
+| Tìm trong trang     | `cmd-f`, rồi `enter` / `shift-enter` | `ctrl-f`, `f3` / `shift-f3`  |
+| Phóng to, thu nhỏ   | `cmd-=`, `cmd--`, `cmd-0`            | `ctrl-=`, `ctrl--`, `ctrl-0` |
+| Tab trình duyệt mới | `cmd-t`                              | `ctrl-t`                     |
+
+In và xoá dữ liệu duyệt nằm trong command palette (`browser: print`, `browser: clear browsing data`).
+
+**Open in a Floating Window** trên thanh công cụ mở trang trong một cửa sổ riêng luôn nằm trên các cửa sổ khác, có trang riêng; tab cũ vẫn giữ nguyên. Link đòi mở cửa sổ mới thì mở ngay trong trang của cửa sổ đó. Browser cũng có trong menu `+` của floating dock.
+
+Công cụ cho dev luôn mở thành cửa sổ riêng, kể cả khi mở bằng **Inspect Element** trong menu chuột phải của trang. Nút ghim cạnh nút công cụ cho dev giữ cửa sổ công cụ luôn nằm trên cửa sổ Zode, bấm qua lại trên trang mà nó vẫn hiện. Nút áp cho mọi tab trình duyệt và giữ đến khi tắt Zode. Công cụ mở từ cửa sổ nổi luôn nằm trên cửa sổ đó, ghim hay không.
+
+Trang chỉ xin mở cửa sổ mới được với địa chỉ web (`http`, `https` hoặc trang trống); yêu cầu mở `file:`, `javascript:` và địa chỉ khác bị bỏ qua. Ô địa chỉ và địa chỉ lưu của tab luôn lấy từ chính trình duyệt, không bao giờ từ trang.
+
+## Cỡ thiết bị
+
+Menu cỡ trên thanh công cụ hiện trang theo cỡ điện thoại, máy tính bảng hoặc laptop, đặt giữa tab. Cỡ điện thoại và iPad còn gửi user agent di động, để trang nào dựa vào đó sẽ trả bản mobile; chuyển sang hoặc ra khỏi các cỡ này thì trang tải lại. Nút xoay đổi chiều thiết bị.
+
+## Cookie, tải xuống và quyền
+
+Cookie và dữ liệu trang dùng chung cho mọi tab trình duyệt của mọi project, và còn giữ khi bạn thoát app. **Clear browsing data** xoá hết.
+
+File tải xuống vào thư mục Downloads (tạo nếu chưa có), không bao giờ ghi đè file có sẵn. Tên mà hệ thống file từ chối, như `CON`, dấu chấm ở cuối hay `?`, được đổi đi. Thanh dưới trang hiện tiến độ và nút **Show in Folder**.
+
+Khi trang xin dùng camera hay micro, hệ điều hành hỏi bạn trước.
+
+## Bộ nhớ
+
+Tab trình duyệt không tốn gì cho tới khi được hiện ra. Tab bạn không xem trong 10 phút sẽ giải phóng trang, quay lại thì tải lại; tab đang tải xuống giữ trang cho tới khi tải xong. Đổi thời gian, hoặc tắt bằng `0`:
+
+```json
+{
+  "browser": {
+    "unload_hidden_tabs_after_minutes": 10
+  }
+}
+```
+
+Mở lại project thì tab trình duyệt được khôi phục, chỉ giữ địa chỉ; mỗi trang tải khi bạn hiện tab đó lần đầu.

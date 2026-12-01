@@ -494,6 +494,7 @@ impl TerminalView {
     pub fn deploy_context_menu(
         &mut self,
         position: Point<Pixels>,
+        link: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -504,6 +505,7 @@ impl TerminalView {
             .is_some_and(|terminal_panel| terminal_panel.read(cx).assistant_enabled());
         let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
             menu.context(self.focus_handle.clone())
+                .when_some(link, |menu, link| workspace::link_menu_entries(menu, &link))
                 .action("New Terminal", Box::new(NewTerminal::default()))
                 .action(
                     "New Center Terminal",
@@ -1099,6 +1101,13 @@ fn subscribe_for_terminal_events(
                             }
                         }
                         Some((MaybeNavigationTarget::PathLike(path_like_target), hovered_word)) => {
+                            let path_like_target = execution_host::local_path_like_target(
+                                terminal.entity_id(),
+                                path_like_target,
+                                cx,
+                            )
+                            .unwrap_or_else(|| path_like_target.clone());
+                            let path_like_target = &path_like_target;
                             if Some(hovered_word)
                                 != terminal_view
                                     .hover
@@ -1124,14 +1133,38 @@ fn subscribe_for_terminal_events(
                 }
 
                 Event::Open(maybe_navigation_target) => match maybe_navigation_target {
-                    MaybeNavigationTarget::Url(url) => cx.open_url(url),
-                    MaybeNavigationTarget::PathLike(path_like_target) => open_path_like_target(
-                        &workspace,
-                        terminal_view,
-                        path_like_target,
-                        window,
-                        cx,
-                    ),
+                    MaybeNavigationTarget::Url(url) => {
+                        if !execution_host::open_host_terminal_link(
+                            terminal.entity_id(),
+                            url,
+                            window,
+                            cx,
+                        ) {
+                            workspace::open_link(
+                                url,
+                                workspace::OpenLinkTarget::Default,
+                                window,
+                                cx,
+                            )
+                        }
+                    }
+                    MaybeNavigationTarget::PathLike(path_like_target) => {
+                        // A terminal on another machine prints that machine's
+                        // paths; the file to open is the one here.
+                        let path_like_target = execution_host::local_path_like_target(
+                            terminal.entity_id(),
+                            path_like_target,
+                            cx,
+                        )
+                        .unwrap_or_else(|| path_like_target.clone());
+                        open_path_like_target(
+                            &workspace,
+                            terminal_view,
+                            &path_like_target,
+                            window,
+                            cx,
+                        )
+                    }
                 },
                 Event::BreadcrumbsChanged => cx.emit(ItemEvent::UpdateBreadcrumbs),
                 Event::CloseTerminal => cx.emit(ItemEvent::CloseItem),
@@ -1284,12 +1317,15 @@ impl Render for TerminalView {
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     if !this.terminal.read(cx).mouse_mode(event.modifiers.shift) {
+                        let link = this
+                            .terminal
+                            .update(cx, |terminal, _| terminal.url_at_position(event.position));
                         if this.terminal.read(cx).last_content.selection.is_none() {
                             this.terminal.update(cx, |terminal, _| {
                                 terminal.select_word_at_event_position(event);
                             });
                         };
-                        this.deploy_context_menu(event.position, window, cx);
+                        this.deploy_context_menu(event.position, link, window, cx);
                         cx.notify();
                     }
                 }),
