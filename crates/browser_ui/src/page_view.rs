@@ -10,6 +10,11 @@ use std::sync::{
 /// What a page tells its tab. Native callbacks only queue these; the tab reads
 /// them on the foreground executor, so a callback can never reenter an entity
 /// that is mid-update.
+// Only webview pages send these, and Linux has no webview page yet.
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows", test)),
+    allow(dead_code)
+)]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PageEvent {
     TitleChanged(String),
@@ -46,6 +51,10 @@ pub(crate) enum DevToolsLevel {
 /// The sending half of a page's events, shared with its callbacks. A page can
 /// post the same message as fast as its script runs, so the kinds that only
 /// say "look again" are queued once until the tab has looked.
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows", test)),
+    allow(dead_code)
+)]
 #[derive(Clone)]
 pub(crate) struct PageEvents {
     sender: UnboundedSender<PageEvent>,
@@ -76,6 +85,10 @@ impl PageEvents {
         }
     }
 
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "windows", test)),
+        allow(dead_code)
+    )]
     pub(crate) fn send(&self, event: PageEvent) {
         if let Some(flag) = self.pending_flag(&event) {
             if flag.swap(true, Ordering::AcqRel) {

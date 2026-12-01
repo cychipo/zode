@@ -31,6 +31,7 @@ pub(crate) fn is_own_devtools_window(
 /// affected; call again once they have opened. `browser_process_id` is the
 /// process of the webview whose tools are meant, which Windows needs to tell
 /// them from other applications' tools.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn set_level(level: DevToolsLevel, browser_process_id: Option<u32>) {
     platform::set_level(level, browser_process_id);
 }
@@ -242,13 +243,6 @@ mod platform {
         }
         BOOL::from(true)
     }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-mod platform {
-    use super::DevToolsLevel;
-
-    pub(super) fn set_level(_level: DevToolsLevel, _browser_process_id: Option<u32>) {}
 }
 
 #[cfg(test)]
