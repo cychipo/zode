@@ -77,6 +77,8 @@ pub struct SpawnInTerminal {
     pub show_rerun: bool,
     /// Which edited buffers to save before running the task.
     pub save: SaveStrategy,
+    /// The other machine to run the task on, by name; `None` runs it here.
+    pub executor: Option<String>,
 }
 
 impl SpawnInTerminal {

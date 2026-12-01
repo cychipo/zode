@@ -510,6 +510,37 @@ pub fn is_absolute(path_like: &str, path_style: PathStyle) -> bool {
                         .is_some_and(|path| path.starts_with('/') || path.starts_with('\\')))
 }
 
+/// Whether `relative`, a path inside some folder written with `/`, names the
+/// same file on every platform: plain components only, none of which Windows
+/// would change or refuse. It drops a trailing dot or space, sends device names
+/// (`NUL`, `COM1`, `aux.txt`) to the device, and has no file whose name holds
+/// `<>"|?*:\` or a control character. A folder of copied files accepts only
+/// such paths so that it behaves the same on every machine.
+pub fn is_portable_relative_path(relative: &str) -> bool {
+    !relative.is_empty()
+        && !relative.contains(['\\', ':', '\0'])
+        && relative.split('/').all(|component| {
+            !matches!(component, "" | "." | "..") && is_portable_file_name(component)
+        })
+}
+
+fn is_portable_file_name(name: &str) -> bool {
+    if name.ends_with(['.', ' ']) || name.contains(['<', '>', '"', '|', '?', '*']) {
+        return false;
+    }
+    if name.chars().any(char::is_control) {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    let is_device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem[3..]
+                .chars()
+                .all(|character| character.is_ascii_digit()));
+    !is_device
+}
+
 #[derive(Debug, PartialEq)]
 #[non_exhaustive]
 pub struct NormalizeError;
@@ -1598,6 +1629,47 @@ mod tests {
     ) -> Vec<(&'static RelPath, bool)> {
         paths.sort_by(|&a, &b| compare_rel_paths_by(a, b, mode, order));
         paths
+    }
+
+    #[test]
+    fn a_portable_path_names_the_same_file_on_every_platform() {
+        for kept in [
+            "main.rs",
+            "src/main.rs",
+            "console.rs",
+            "COM10",
+            "auxiliary.txt",
+            ".gitignore",
+            "a.b.c",
+            "a b/c d",
+        ] {
+            assert!(is_portable_relative_path(kept), "{kept:?}");
+        }
+        for refused in [
+            "",
+            ".",
+            "..",
+            "a/../b",
+            "/abs",
+            "a//b",
+            "./a",
+            "a/",
+            "a\\b",
+            "C:x",
+            "a\0b",
+            "NUL",
+            "src/con",
+            "aux.txt",
+            "COM1",
+            "lpt9.log",
+            "notes.",
+            "dir /x",
+            "what?.txt",
+            "a|b",
+            "a\u{7}b",
+        ] {
+            assert!(!is_portable_relative_path(refused), "{refused:?}");
+        }
     }
 
     #[perf]

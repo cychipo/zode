@@ -158,6 +158,12 @@ pub struct LspSettings {
     #[serde(default = "default_true")]
     pub enable_lsp_tasks: bool,
     pub fetch: Option<FetchSettings>,
+    /// Another Zode of your account to run this language server on, by name,
+    /// against the copy of the project there. `binary.path` is then a command on
+    /// that machine; without it, the server's name is looked up in its `PATH`.
+    ///
+    /// Default: null (this machine)
+    pub executor: Option<String>,
 }
 
 impl Default for LspSettings {
@@ -168,6 +174,7 @@ impl Default for LspSettings {
             settings: None,
             enable_lsp_tasks: true,
             fetch: None,
+            executor: None,
         }
     }
 }

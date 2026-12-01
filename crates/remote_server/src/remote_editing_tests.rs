@@ -3140,7 +3140,7 @@ async fn test_hibernate_ignores_stale_zero_diagnostic_summary_from_host(
 }
 
 pub async fn init_test(
-    server_fs: &Arc<FakeFs>,
+    server_fs: &Arc<impl Fs + 'static>,
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
 ) -> (Entity<Project>, Entity<HeadlessProject>) {
@@ -3150,7 +3150,7 @@ pub async fn init_test(
 /// Like [`init_test`], with the connection saying whether its terminals are
 /// processes of the server (as over the relay) or of a local command.
 async fn init_test_routing_terminals(
-    server_fs: &Arc<FakeFs>,
+    server_fs: &Arc<impl Fs + 'static>,
     terminals_over_rpc: bool,
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
@@ -3171,7 +3171,7 @@ async fn init_test_routing_terminals(
 /// Like [`init_test`], with `configure` shaping the mock connection before the
 /// client connects over it.
 async fn init_test_with_connection(
-    server_fs: &Arc<FakeFs>,
+    server_fs: &Arc<impl Fs + 'static>,
     configure: impl FnOnce(&remote::RemoteConnectionOptions, &mut TestAppContext),
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
@@ -5158,4 +5158,1157 @@ fn test_remote_database_driver_at_a_path_that_is_not_utf8_is_refused() {
         database::install::store::DriverLocation::Override,
     ));
     assert!(reason.contains("not UTF-8"), "{reason}");
+}
+
+#[gpui::test]
+async fn test_probing_the_connection_answers_with_the_bytes_asked_for(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(server_cx.executor());
+    let (project, _headless) = init_test(&fs, cx, server_cx).await;
+    let client = project.read_with(cx, |project, cx| {
+        project.remote_client().unwrap().read(cx).proto_client()
+    });
+
+    let answered = client.request(proto::ProbeConnection {
+        project_id: proto::REMOTE_SERVER_PROJECT_ID,
+        payload: vec![7; 4096],
+        reply_bytes: 1000,
+        write_to_disk: true,
+    });
+    cx.run_until_parked();
+    assert_eq!(answered.await.unwrap().payload.len(), 1000);
+
+    // The server is the one that bounds what a probe may cost it.
+    let oversized = client.request(proto::ProbeConnection {
+        project_id: proto::REMOTE_SERVER_PROJECT_ID,
+        payload: Vec::new(),
+        reply_bytes: u64::MAX,
+        write_to_disk: false,
+    });
+    cx.run_until_parked();
+    assert!(oversized.await.is_err());
+}
+
+#[gpui::test]
+async fn test_an_execution_mirror_lives_where_the_server_puts_it(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(server_cx.executor());
+    let (project, _headless) = init_test(&fs, cx, server_cx).await;
+    let client = project.read_with(cx, |project, cx| {
+        project.remote_client().unwrap().read(cx).proto_client()
+    });
+    let resolve = |mirror_id: &str| {
+        client.request(proto::ResolveExecutionMirror {
+            project_id: proto::REMOTE_SERVER_PROJECT_ID,
+            mirror_id: mirror_id.to_string(),
+        })
+    };
+
+    let id = "0123456789abcdef0123456789abcdef";
+    let first = resolve(id);
+    cx.run_until_parked();
+    let path = PathBuf::from(first.await.unwrap().path);
+    assert!(path.ends_with(Path::new("execution-mirrors").join(id)));
+    assert!(fs.is_dir(&path).await, "the server creates the directory");
+
+    let again = resolve(id);
+    cx.run_until_parked();
+    assert_eq!(PathBuf::from(again.await.unwrap().path), path);
+
+    for hostile in [
+        "",
+        "../escape",
+        "abc/def",
+        "ABCDEF0123456789",
+        "0123456789abcde",
+        &"a".repeat(65),
+    ] {
+        let refused = resolve(hostile);
+        cx.run_until_parked();
+        assert!(refused.await.is_err(), "{hostile:?} must be refused");
+    }
+}
+
+mod execution_mirror_sync {
+    use super::*;
+    use sha2::{Digest as _, Sha256};
+
+    const MIRROR_ID: &str = "0123456789abcdef0123456789abcdef";
+
+    fn file(path: &str, content: &[u8]) -> proto::MirrorFile {
+        proto::MirrorFile {
+            path: path.to_string(),
+            content: content.to_vec(),
+            sha256: Sha256::digest(content).to_vec(),
+            mode: None,
+        }
+    }
+
+    struct Mirror {
+        client: rpc::AnyProtoClient,
+        root: PathBuf,
+        fs: Arc<FakeFs>,
+        _project: Entity<Project>,
+        _headless: Entity<HeadlessProject>,
+    }
+
+    impl Mirror {
+        fn write(
+            &self,
+            files: Vec<proto::MirrorFile>,
+        ) -> impl Future<Output = anyhow::Result<proto::Ack>> + use<> {
+            self.client.request(proto::WriteMirrorFiles {
+                project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                mirror_id: MIRROR_ID.to_string(),
+                files,
+            })
+        }
+
+        fn delete(
+            &self,
+            paths: &[&str],
+        ) -> impl Future<Output = anyhow::Result<proto::Ack>> + use<> {
+            self.client.request(proto::DeleteMirrorPaths {
+                project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                mirror_id: MIRROR_ID.to_string(),
+                paths: paths.iter().map(|path| path.to_string()).collect(),
+            })
+        }
+
+        async fn manifest(&self, cx: &mut TestAppContext) -> Vec<(String, Vec<u8>)> {
+            let response = self.client.request(proto::GetMirrorManifest {
+                project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                mirror_id: MIRROR_ID.to_string(),
+            });
+            cx.run_until_parked();
+            let mut entries = response
+                .await
+                .unwrap()
+                .entries
+                .into_iter()
+                .map(|entry| (entry.path, entry.sha256))
+                .collect::<Vec<_>>();
+            entries.sort();
+            entries
+        }
+
+        async fn read(&self, path: &str) -> Option<Vec<u8>> {
+            self.fs.load_bytes(&self.root.join(path)).await.ok()
+        }
+    }
+
+    async fn mirror(cx: &mut TestAppContext, server_cx: &mut TestAppContext) -> Mirror {
+        let fs = FakeFs::new(server_cx.executor());
+        let (project, headless) = init_test(&fs, cx, server_cx).await;
+        let client = project.read_with(cx, |project, cx| {
+            project.remote_client().unwrap().read(cx).proto_client()
+        });
+        let resolved = client.request(proto::ResolveExecutionMirror {
+            project_id: proto::REMOTE_SERVER_PROJECT_ID,
+            mirror_id: MIRROR_ID.to_string(),
+        });
+        cx.run_until_parked();
+        let root = PathBuf::from(resolved.await.unwrap().path);
+        Mirror {
+            client,
+            root,
+            fs,
+            _project: project,
+            _headless: headless,
+        }
+    }
+
+    #[gpui::test]
+    async fn written_files_land_in_the_copy_and_its_manifest(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let mirror = mirror(cx, server_cx).await;
+        let written = mirror.write(vec![
+            file("src/main.rs", b"fn main() {}\r\n"),
+            file("README", b"hi"),
+        ]);
+        cx.run_until_parked();
+        written.await.unwrap();
+
+        assert_eq!(
+            mirror.read("src/main.rs").await.unwrap(),
+            b"fn main() {}\r\n"
+        );
+        assert_eq!(mirror.read("README").await.unwrap(), b"hi");
+        assert_eq!(
+            mirror.manifest(cx).await,
+            vec![
+                ("README".to_string(), Sha256::digest(b"hi").to_vec()),
+                (
+                    "src/main.rs".to_string(),
+                    Sha256::digest(b"fn main() {}\r\n").to_vec()
+                ),
+            ]
+        );
+
+        let rewritten = mirror.write(vec![file("README", b"hello")]);
+        cx.run_until_parked();
+        rewritten.await.unwrap();
+        assert_eq!(mirror.read("README").await.unwrap(), b"hello");
+    }
+
+    #[gpui::test]
+    async fn a_file_whose_content_does_not_match_its_hash_is_refused(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let mirror = mirror(cx, server_cx).await;
+        let mut corrupt = file("a.txt", b"real");
+        corrupt.content = b"tampered".to_vec();
+        let written = mirror.write(vec![corrupt]);
+        cx.run_until_parked();
+        assert!(written.await.is_err());
+        assert_eq!(mirror.read("a.txt").await, None);
+        assert!(mirror.manifest(cx).await.is_empty());
+    }
+
+    #[gpui::test]
+    async fn paths_that_could_leave_the_copy_are_refused(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let mirror = mirror(cx, server_cx).await;
+        for hostile in [
+            "",
+            "../escape",
+            "a/../../b",
+            "/etc/passwd",
+            "a\\b",
+            "C:/x",
+            "a//b",
+            "./a",
+            "a/.",
+            "nul\0",
+        ] {
+            let written = mirror.write(vec![file(hostile, b"x")]);
+            cx.run_until_parked();
+            assert!(written.await.is_err(), "{hostile:?} must be refused");
+        }
+        assert!(mirror.manifest(cx).await.is_empty());
+        assert!(
+            !mirror
+                .fs
+                .is_file(&mirror.root.parent().unwrap().join("escape"))
+                .await
+        );
+    }
+
+    #[gpui::test]
+    async fn only_files_this_machine_wrote_are_deleted(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let mirror = mirror(cx, server_cx).await;
+        let written = mirror.write(vec![file("src/lib.rs", b"lib")]);
+        cx.run_until_parked();
+        written.await.unwrap();
+        // What a build made on this machine.
+        mirror
+            .fs
+            .write(&mirror.root.join("target/out.bin"), b"built")
+            .await
+            .unwrap();
+
+        let deleted = mirror.delete(&["src/lib.rs", "target/out.bin", "never/written.rs"]);
+        cx.run_until_parked();
+        deleted.await.unwrap();
+
+        assert_eq!(mirror.read("src/lib.rs").await, None);
+        assert_eq!(mirror.read("target/out.bin").await.unwrap(), b"built");
+        assert!(mirror.manifest(cx).await.is_empty());
+    }
+
+    #[gpui::test]
+    async fn writes_in_flight_together_all_reach_the_manifest(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let mirror = mirror(cx, server_cx).await;
+        let writes = (0..8)
+            .map(|index| {
+                mirror.write(vec![file(
+                    &format!("f{index}.txt"),
+                    index.to_string().as_bytes(),
+                )])
+            })
+            .collect::<Vec<_>>();
+        cx.run_until_parked();
+        for write in writes {
+            write.await.unwrap();
+        }
+        assert_eq!(mirror.manifest(cx).await.len(), 8);
+    }
+    #[gpui::test]
+    async fn one_file_that_cannot_be_kept_does_not_stop_the_others(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let mirror = mirror(cx, server_cx).await;
+        let mut corrupt = file("bad.txt", b"real");
+        corrupt.content = b"tampered".to_vec();
+        let written = mirror.write(vec![
+            file("a.txt", b"a"),
+            corrupt,
+            file("aux.rs", b"x"),
+            file("b.txt", b"b"),
+        ]);
+        cx.run_until_parked();
+        let error = format!("{:#}", written.await.unwrap_err());
+        assert!(error.contains("bad.txt"), "{error}");
+        assert!(error.contains("aux.rs"), "{error}");
+
+        assert_eq!(mirror.read("a.txt").await.unwrap(), b"a");
+        assert_eq!(mirror.read("b.txt").await.unwrap(), b"b");
+        let manifest = mirror.manifest(cx).await;
+        assert_eq!(
+            manifest
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .collect::<Vec<_>>(),
+            ["a.txt", "b.txt"]
+        );
+    }
+
+    #[gpui::test]
+    async fn names_windows_cannot_hold_are_refused_wherever_the_copy_lives(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let mirror = mirror(cx, server_cx).await;
+        for refused in [
+            "a<b",
+            "a>b",
+            "a\"b",
+            "a|b",
+            "a?b",
+            "a*b",
+            "dir/a*.rs",
+            "a\u{1}b",
+            "a\u{7f}b",
+            "a\nb",
+        ] {
+            let written = mirror.write(vec![file(refused, b"x")]);
+            cx.run_until_parked();
+            assert!(written.await.is_err(), "{refused:?} must be refused");
+        }
+        assert!(mirror.manifest(cx).await.is_empty());
+    }
+}
+
+mod execution_mirror_real_directory {
+    use super::*;
+    use sha2::{Digest as _, Sha256};
+
+    const MIRROR_ID: &str = "0123456789abcdef0123456789abcdef";
+
+    fn file(path: &str, content: &[u8]) -> proto::MirrorFile {
+        proto::MirrorFile {
+            path: path.to_string(),
+            content: content.to_vec(),
+            sha256: Sha256::digest(content).to_vec(),
+            mode: None,
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn the_executable_bits_of_a_file_are_kept(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        cx.executor().allow_parking();
+        let fs = Arc::new(fs::RealFs::new(None, server_cx.executor()));
+        let (project, headless) = init_test(&fs, cx, server_cx).await;
+        let mirrors = tempfile::tempdir().unwrap();
+        headless.update(server_cx, |headless, _| {
+            headless.set_execution_mirrors_root(mirrors.path().to_path_buf())
+        });
+        let client = project.read_with(cx, |project, cx| {
+            project.remote_client().unwrap().read(cx).proto_client()
+        });
+        let resolved = client
+            .request(proto::ResolveExecutionMirror {
+                project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                mirror_id: MIRROR_ID.to_string(),
+            })
+            .await
+            .unwrap();
+        let root = PathBuf::from(resolved.path);
+        let write = |files: Vec<proto::MirrorFile>| {
+            client.request(proto::WriteMirrorFiles {
+                project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                mirror_id: MIRROR_ID.to_string(),
+                files,
+            })
+        };
+        let with_mode = |path: &str, mode: Option<u32>| proto::MirrorFile {
+            mode,
+            ..file(path, b"#!/bin/sh\n")
+        };
+        let mode_of = |path: &str| {
+            std::fs::metadata(root.join(path))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777
+        };
+
+        write(vec![
+            with_mode("run.sh", Some(0o755)),
+            with_mode("private.sh", Some(0o700)),
+            with_mode("plain.txt", Some(0o644)),
+            with_mode("unspecified.txt", None),
+            with_mode("setuid.sh", Some(0o4755)),
+        ])
+        .await
+        .unwrap();
+        assert_eq!(mode_of("run.sh"), 0o755);
+        assert_eq!(mode_of("private.sh"), 0o700);
+        assert_eq!(mode_of("plain.txt"), 0o644);
+        assert_eq!(
+            mode_of("unspecified.txt") & 0o111,
+            0,
+            "a file with no mode is not made executable"
+        );
+        assert_eq!(
+            mode_of("setuid.sh"),
+            0o755,
+            "setuid and sticky bits are never applied"
+        );
+
+        // The same content sent again with another mode: the copy follows.
+        write(vec![with_mode("plain.txt", Some(0o755))])
+            .await
+            .unwrap();
+        assert_eq!(mode_of("plain.txt"), 0o755);
+    }
+
+    #[gpui::test]
+    async fn a_directory_that_becomes_a_file_leaves_no_empty_folders_behind(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let fs = Arc::new(fs::RealFs::new(None, server_cx.executor()));
+        let (project, headless) = init_test(&fs, cx, server_cx).await;
+        let mirrors = tempfile::tempdir().unwrap();
+        headless.update(server_cx, |headless, _| {
+            headless.set_execution_mirrors_root(mirrors.path().to_path_buf())
+        });
+        let client = project.read_with(cx, |project, cx| {
+            project.remote_client().unwrap().read(cx).proto_client()
+        });
+        let resolved = client
+            .request(proto::ResolveExecutionMirror {
+                project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                mirror_id: MIRROR_ID.to_string(),
+            })
+            .await
+            .unwrap();
+        let root = PathBuf::from(resolved.path);
+
+        let write = |files: Vec<proto::MirrorFile>| {
+            client.request(proto::WriteMirrorFiles {
+                project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                mirror_id: MIRROR_ID.to_string(),
+                files,
+            })
+        };
+        let delete = |paths: &[&str]| {
+            client.request(proto::DeleteMirrorPaths {
+                project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                mirror_id: MIRROR_ID.to_string(),
+                paths: paths.iter().map(|path| path.to_string()).collect(),
+            })
+        };
+
+        write(vec![
+            file("a/b.txt", b"b"),
+            file("x/y/z.txt", b"z"),
+            file("keep/file.txt", b"k"),
+        ])
+        .await
+        .unwrap();
+        // What a build made on this machine, which a deleted file's folder must not lose.
+        std::fs::write(root.join("keep/built.o"), b"object").unwrap();
+
+        delete(&["a/b.txt", "x/y/z.txt", "keep/file.txt"])
+            .await
+            .unwrap();
+        assert!(!root.join("a").exists(), "the emptied folder is removed");
+        assert!(
+            !root.join("x").exists(),
+            "emptied folders are removed up the way"
+        );
+        assert!(
+            root.join("keep/built.o").exists(),
+            "a folder with other files stays"
+        );
+        assert!(root.is_dir(), "the copy's own folder is never removed");
+
+        write(vec![file("a", b"now a file")]).await.unwrap();
+        assert_eq!(std::fs::read(root.join("a")).unwrap(), b"now a file");
+    }
+}
+
+mod execution_mirror_links {
+    use super::*;
+
+    #[gpui::test]
+    async fn a_link_inside_the_copy_is_never_written_or_deleted_through(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let fs = FakeFs::new(server_cx.executor());
+        fs.insert_tree("/outside", json!({ "kept.txt": "mine" }))
+            .await;
+        let (project, _headless) = init_test(&fs, cx, server_cx).await;
+        let client = project.read_with(cx, |project, cx| {
+            project.remote_client().unwrap().read(cx).proto_client()
+        });
+        let mirror_id = "0123456789abcdef0123456789abcdef";
+        let resolved = client.request(proto::ResolveExecutionMirror {
+            project_id: proto::REMOTE_SERVER_PROJECT_ID,
+            mirror_id: mirror_id.to_string(),
+        });
+        cx.run_until_parked();
+        let root = PathBuf::from(resolved.await.unwrap().path);
+        // A build in the copy left a link to somewhere else.
+        fs.create_symlink(&root.join("out"), PathBuf::from("/outside"))
+            .await
+            .unwrap();
+
+        let content = b"overwritten".to_vec();
+        let written = client.request(proto::WriteMirrorFiles {
+            project_id: proto::REMOTE_SERVER_PROJECT_ID,
+            mirror_id: mirror_id.to_string(),
+            files: vec![proto::MirrorFile {
+                path: "out/kept.txt".to_string(),
+                sha256: sha2::Digest::finalize(<sha2::Sha256 as sha2::Digest>::new_with_prefix(
+                    &content,
+                ))
+                .to_vec(),
+                content,
+                mode: None,
+            }],
+        });
+        cx.run_until_parked();
+        assert!(written.await.is_err());
+        assert_eq!(
+            fs.load(Path::new("/outside/kept.txt")).await.unwrap(),
+            "mine"
+        );
+    }
+}
+
+#[cfg(unix)]
+mod host_processes {
+    use super::*;
+    use gpui::AsyncApp;
+    use rpc::{AnyProtoClient, TypedEnvelope};
+    use std::{
+        io::{Read as _, Write as _},
+        net::TcpListener,
+        time::{Duration, Instant},
+    };
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Event {
+        Output {
+            id: u64,
+            stderr: bool,
+            data: Vec<u8>,
+        },
+        Exited {
+            id: u64,
+            code: Option<i32>,
+        },
+    }
+
+    /// The client's end of the processes' messages, in the order they arrive.
+    #[derive(Default)]
+    struct Collector {
+        events: Vec<Event>,
+    }
+
+    impl Collector {
+        async fn output(
+            this: Entity<Self>,
+            envelope: TypedEnvelope<proto::HostProcessOutput>,
+            mut cx: AsyncApp,
+        ) -> anyhow::Result<()> {
+            let message = envelope.payload;
+            this.update(&mut cx, |this, _| {
+                this.events.push(Event::Output {
+                    id: message.process_id,
+                    stderr: message.stderr,
+                    data: message.data,
+                })
+            });
+            Ok(())
+        }
+
+        async fn exited(
+            this: Entity<Self>,
+            envelope: TypedEnvelope<proto::HostProcessExited>,
+            mut cx: AsyncApp,
+        ) -> anyhow::Result<()> {
+            let message = envelope.payload;
+            this.update(&mut cx, |this, _| {
+                this.events.push(Event::Exited {
+                    id: message.process_id,
+                    code: message.code,
+                })
+            });
+            Ok(())
+        }
+    }
+
+    struct Host {
+        client: AnyProtoClient,
+        collector: Entity<Collector>,
+        _project: Entity<Project>,
+        headless: Entity<HeadlessProject>,
+    }
+
+    /// Process output comes from real threads, which the test scheduler cannot
+    /// see coming, so real time passes between turns.
+    fn wait_until(
+        cx: &mut TestAppContext,
+        what: &str,
+        mut done: impl FnMut(&mut TestAppContext) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn pid_in(file: &Path) -> Option<i32> {
+        std::fs::read_to_string(file).ok()?.trim().parse().ok()
+    }
+
+    fn is_alive(pid: i32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    /// Keeps a failing test from leaving a process behind.
+    struct KillOnDrop(i32);
+
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            // SAFETY: a plain signal to a process this test started.
+            unsafe { libc::kill(self.0, libc::SIGKILL) };
+        }
+    }
+
+    impl Host {
+        async fn new(cx: &mut TestAppContext, server_cx: &mut TestAppContext) -> Self {
+            let fs = FakeFs::new(server_cx.executor());
+            fs.insert_tree(path!("/code"), json!({ "note.txt": "read me", "dir": {} }))
+                .await;
+            fs.insert_file(path!("/code/big.bin"), vec![0; 16 * 1024 * 1024 + 1])
+                .await;
+            cx.executor().allow_parking();
+            let (project, headless) = init_test(&fs, cx, server_cx).await;
+            let client = project.read_with(cx, |project, cx| {
+                project.remote_client().unwrap().read(cx).proto_client()
+            });
+            let collector = cx.new(|_| Collector::default());
+            client.add_entity_message_handler(Collector::output);
+            client.add_entity_message_handler(Collector::exited);
+            client.subscribe_to_entity(proto::REMOTE_SERVER_PROJECT_ID, &collector);
+            Self {
+                client,
+                collector,
+                _project: project,
+                headless,
+            }
+        }
+
+        fn spawn(
+            &self,
+            id: u64,
+            command: &str,
+            args: &[&str],
+        ) -> impl Future<Output = anyhow::Result<proto::Ack>> + use<> {
+            self.client.request(proto::SpawnHostProcess {
+                project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                process_id: id,
+                command: command.to_string(),
+                args: args.iter().map(|arg| arg.to_string()).collect(),
+                env: Default::default(),
+                cwd: String::new(),
+            })
+        }
+
+        fn connect(
+            &self,
+            id: u64,
+            port: u32,
+        ) -> impl Future<Output = anyhow::Result<proto::Ack>> + use<> {
+            self.client.request(proto::ConnectHostPort {
+                project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                process_id: id,
+                port,
+            })
+        }
+
+        fn kill(&self, id: u64) {
+            self.client
+                .send(proto::KillHostProcess {
+                    project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                    process_id: id,
+                })
+                .unwrap();
+        }
+
+        fn input(&self, id: u64, data: Vec<u8>, close: bool) {
+            self.client
+                .send(proto::HostProcessInput {
+                    project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                    process_id: id,
+                    data,
+                    close,
+                })
+                .unwrap();
+        }
+
+        fn events(&self, cx: &TestAppContext) -> Vec<Event> {
+            self.collector
+                .read_with(cx, |collector, _| collector.events.clone())
+        }
+
+        fn output(&self, id: u64, stderr: bool, cx: &TestAppContext) -> Vec<u8> {
+            self.events(cx)
+                .into_iter()
+                .filter_map(|event| match event {
+                    Event::Output {
+                        id: event_id,
+                        stderr: event_stderr,
+                        data,
+                    } if event_id == id && event_stderr == stderr => Some(data),
+                    _ => None,
+                })
+                .flatten()
+                .collect()
+        }
+
+        fn exit(&self, id: u64, cx: &TestAppContext) -> Option<Option<i32>> {
+            self.events(cx).into_iter().find_map(|event| match event {
+                Event::Exited { id: event_id, code } if event_id == id => Some(code),
+                _ => None,
+            })
+        }
+
+        async fn read_file(&self, path: &str) -> anyhow::Result<Vec<u8>> {
+            Ok(self
+                .client
+                .request(proto::ReadHostFile {
+                    project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                    path: path.to_string(),
+                })
+                .await?
+                .content)
+        }
+    }
+
+    #[gpui::test]
+    async fn a_process_streams_its_output_and_reports_its_exit_code(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let host = Host::new(cx, server_cx).await;
+        host.spawn(1, "sh", &["-c", "echo hi; echo oops >&2; exit 3"])
+            .await
+            .unwrap();
+        wait_until(cx, "the exit", |cx| host.exit(1, cx).is_some());
+
+        assert_eq!(host.output(1, false, cx), b"hi\n");
+        assert_eq!(host.output(1, true, cx), b"oops\n");
+        assert_eq!(host.exit(1, cx), Some(Some(3)));
+        assert!(
+            matches!(host.events(cx).last(), Some(Event::Exited { .. })),
+            "the exit is the last thing said about a process"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_process_takes_input_until_it_is_closed(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let host = Host::new(cx, server_cx).await;
+        host.spawn(1, "sh", &["-c", "read line; echo got-$line"])
+            .await
+            .unwrap();
+        host.input(1, b"abc\n".to_vec(), true);
+        wait_until(cx, "the exit", |cx| host.exit(1, cx).is_some());
+        assert_eq!(host.output(1, false, cx), b"got-abc\n");
+        assert_eq!(host.exit(1, cx), Some(Some(0)));
+    }
+
+    #[gpui::test]
+    async fn a_process_that_cannot_start_is_an_error_and_leaves_no_entry(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let host = Host::new(cx, server_cx).await;
+        assert!(host.spawn(1, "/nonexistent/program", &[]).await.is_err());
+        host.spawn(1, "sh", &["-c", "exit 0"]).await.unwrap();
+        wait_until(cx, "the exit", |cx| host.exit(1, cx).is_some());
+    }
+
+    #[gpui::test]
+    async fn a_killed_process_is_reported_without_an_exit_code(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let host = Host::new(cx, server_cx).await;
+        host.spawn(1, "sleep", &["60"]).await.unwrap();
+        assert!(
+            host.spawn(1, "sleep", &["60"]).await.is_err(),
+            "an id that is running cannot be used again"
+        );
+        host.kill(1);
+        wait_until(cx, "the exit", |cx| host.exit(1, cx).is_some());
+        assert_eq!(host.exit(1, cx), Some(None));
+    }
+
+    #[gpui::test]
+    async fn killing_a_process_kills_what_it_started(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let host = Host::new(cx, server_cx).await;
+        let directory = tempfile::tempdir().unwrap();
+        let pid_file = directory.path().join("grandchild.pid");
+        host.spawn(
+            1,
+            "sh",
+            &[
+                "-c",
+                &format!("sleep 60 & echo $! > {}; wait", pid_file.display()),
+            ],
+        )
+        .await
+        .unwrap();
+        wait_until(cx, "the grandchild to start", |_| {
+            pid_in(&pid_file).is_some()
+        });
+        let grandchild = pid_in(&pid_file).unwrap();
+        let _cleanup = KillOnDrop(grandchild);
+
+        host.kill(1);
+        wait_until(cx, "the exit", |cx| host.exit(1, cx).is_some());
+        wait_until(cx, "the grandchild to be gone", |_| !is_alive(grandchild));
+    }
+
+    /// A table of its own, so that its end can be the test's to cause.
+    async fn start_in_a_table(
+        host: &Host,
+        server_cx: &TestAppContext,
+        script: &str,
+        pid_file: &Path,
+    ) -> (Arc<crate::host_processes::HostProcesses>, i32) {
+        let table = Arc::new(crate::host_processes::HostProcesses::default());
+        let session = host
+            .headless
+            .read_with(server_cx, |headless, _| headless.session.clone());
+        table
+            .spawn(
+                proto::SpawnHostProcess {
+                    project_id: proto::REMOTE_SERVER_PROJECT_ID,
+                    process_id: 1,
+                    command: "sh".to_string(),
+                    args: vec!["-c".to_string(), script.to_string()],
+                    env: Default::default(),
+                    cwd: String::new(),
+                },
+                session,
+                &server_cx.executor(),
+            )
+            .await
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let pid = loop {
+            if let Some(pid) = pid_in(pid_file) {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "the process never started");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        (table, pid)
+    }
+
+    #[gpui::test]
+    async fn dropping_the_table_kills_its_processes(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let host = Host::new(cx, server_cx).await;
+        let directory = tempfile::tempdir().unwrap();
+        let pid_file = directory.path().join("child.pid");
+        let (table, child) = start_in_a_table(
+            &host,
+            server_cx,
+            &format!("echo $$ > {}; exec sleep 60", pid_file.display()),
+            &pid_file,
+        )
+        .await;
+        let _cleanup = KillOnDrop(child);
+
+        drop(table);
+        wait_until(cx, "the process to be gone", |_| !is_alive(child));
+    }
+
+    #[gpui::test]
+    async fn ending_every_process_reaches_what_they_started(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let host = Host::new(cx, server_cx).await;
+        let directory = tempfile::tempdir().unwrap();
+        let shell_file = directory.path().join("shell.pid");
+        let grandchild_file = directory.path().join("grandchild.pid");
+        let (table, shell) = start_in_a_table(
+            &host,
+            server_cx,
+            &format!(
+                "sleep 60 & echo $! > {}; echo $$ > {}; wait",
+                grandchild_file.display(),
+                shell_file.display()
+            ),
+            &shell_file,
+        )
+        .await;
+        let grandchild = pid_in(&grandchild_file).unwrap();
+        let _cleanup = (KillOnDrop(shell), KillOnDrop(grandchild));
+
+        table.kill_all();
+        wait_until(cx, "the shell to be gone", |_| !is_alive(shell));
+        wait_until(cx, "what it started to be gone", |_| !is_alive(grandchild));
+    }
+
+    #[gpui::test]
+    async fn a_closed_connection_ends_what_it_started(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let host = Host::new(cx, server_cx).await;
+        let directory = tempfile::tempdir().unwrap();
+        let pid_file = directory.path().join("child.pid");
+        host.spawn(
+            1,
+            "sh",
+            &[
+                "-c",
+                &format!("echo $$ > {}; exec sleep 60", pid_file.display()),
+            ],
+        )
+        .await
+        .unwrap();
+        wait_until(cx, "the process to start", |_| pid_in(&pid_file).is_some());
+        let child = pid_in(&pid_file).unwrap();
+        let _cleanup = KillOnDrop(child);
+
+        let paths = ["in", "out", "err"].map(|name| directory.path().join(name));
+        let listeners =
+            crate::ServerListeners::new(paths[0].clone(), paths[1].clone(), paths[2].clone())
+                .unwrap();
+        let (_log, log_receiver) = smol::channel::unbounded();
+        let (_session, closed) =
+            server_cx.update(|cx| crate::start_server(listeners, log_receiver, cx, false));
+        server_cx.update(|cx| {
+            crate::kill_host_processes_when_connection_closes(host.headless.downgrade(), closed, cx)
+        });
+        let connection = paths.map(|path| std::os::unix::net::UnixStream::connect(path).unwrap());
+        cx.run_until_parked();
+        server_cx.run_until_parked();
+        assert!(is_alive(child), "the connection is still open");
+
+        drop(connection);
+        wait_until(cx, "the process to be gone", |_| {
+            server_cx.run_until_parked();
+            !is_alive(child)
+        });
+    }
+
+    #[gpui::test]
+    async fn a_connection_to_a_port_here_carries_bytes_both_ways(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let host = Host::new(cx, server_cx).await;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        host.connect(1, port.into()).await.unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+
+        peer.write_all(b"ping").unwrap();
+        wait_until(cx, "the bytes from the port", |cx| {
+            host.output(1, false, cx) == b"ping"
+        });
+        host.input(1, b"pong".to_vec(), false);
+        peer.set_nonblocking(true).unwrap();
+        let mut received = Vec::new();
+        wait_until(cx, "the bytes to the port", |_| {
+            let mut buffer = [0; 16];
+            if let Ok(read) = peer.read(&mut buffer) {
+                received.extend_from_slice(&buffer[..read]);
+            }
+            received == b"pong"
+        });
+
+        drop(peer);
+        wait_until(cx, "the end of the connection", |cx| {
+            host.exit(1, cx).is_some()
+        });
+        assert_eq!(host.exit(1, cx), Some(None));
+    }
+
+    #[gpui::test]
+    async fn a_server_listening_only_on_the_ipv6_loopback_is_reached_too(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let host = Host::new(cx, server_cx).await;
+        // A machine without an IPv6 loopback has no such server to reach.
+        let Ok(listener) = TcpListener::bind("[::1]:0") else {
+            return;
+        };
+        let port = listener.local_addr().unwrap().port();
+
+        host.connect(1, port.into())
+            .await
+            .expect("dev servers bound to ::1 are what `localhost` means on many machines");
+        listener.accept().unwrap();
+    }
+
+    #[gpui::test]
+    async fn only_a_port_on_this_machines_loopback_can_be_reached(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let host = Host::new(cx, server_cx).await;
+        let unused = {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        for refused in [u32::from(unused), 65_536, u32::MAX] {
+            assert!(
+                host.connect(9, refused).await.is_err(),
+                "port {refused} has nothing to connect to"
+            );
+        }
+        // A refused connection leaves nothing registered under its id.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        host.connect(9, listener.local_addr().unwrap().port().into())
+            .await
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn a_session_runs_only_so_many_processes_at_once(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let host = Host::new(cx, server_cx).await;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = u32::from(listener.local_addr().unwrap().port());
+        for id in 0..64 {
+            host.connect(id, port).await.unwrap();
+        }
+        assert!(
+            host.connect(64, port).await.is_err(),
+            "the 65th connection is refused"
+        );
+        host.kill(0);
+        wait_until(cx, "a slot to free up", |cx| host.exit(0, cx).is_some());
+        host.connect(64, port).await.unwrap();
+    }
+
+    #[gpui::test]
+    async fn a_process_that_never_reads_its_input_is_stopped_not_buffered_forever(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let host = Host::new(cx, server_cx).await;
+        host.spawn(1, "sleep", &["60"]).await.unwrap();
+        for _ in 0..40 {
+            host.input(1, vec![0; 1024 * 1024], false);
+        }
+        wait_until(cx, "the process to be stopped", |cx| {
+            host.exit(1, cx).is_some()
+        });
+        assert_eq!(host.exit(1, cx), Some(None));
+    }
+
+    #[gpui::test]
+    async fn output_after_the_exit_was_reported_is_not_sent(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let host = Host::new(cx, server_cx).await;
+        // The shell exits at once, but what it left behind keeps its output open.
+        host.spawn(1, "sh", &["-c", "(sleep 2; echo late) & exit 0"])
+            .await
+            .unwrap();
+        wait_until(cx, "the exit", |cx| {
+            cx.executor().advance_clock(Duration::from_secs(6));
+            host.exit(1, cx).is_some()
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let events = host.events(cx);
+        assert!(
+            matches!(events.last(), Some(Event::Exited { .. })),
+            "nothing follows the exit: {events:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn only_a_file_small_enough_on_this_machine_is_read(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let host = Host::new(cx, server_cx).await;
+        assert_eq!(host.read_file("/code/note.txt").await.unwrap(), b"read me");
+        for refused in [
+            "note.txt",
+            "relative/note.txt",
+            "",
+            "/code",
+            "/code/dir",
+            "/code/missing.txt",
+            "/code/big.bin",
+        ] {
+            assert!(
+                host.read_file(refused).await.is_err(),
+                "{refused:?} must be refused"
+            );
+        }
+    }
 }

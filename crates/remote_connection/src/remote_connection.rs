@@ -605,6 +605,16 @@ pub fn connect_reusing_pool(
     connection_options: RemoteConnectionOptions,
     cx: &mut App,
 ) -> Task<Result<Option<Entity<RemoteClient>>>> {
+    connect_in_background(connection_options, cx)
+}
+
+/// Creates a [`RemoteClient`] without showing anything, for connections that
+/// never prompt -- one reused from the pool, or one through the relay, whose
+/// pairing already happened.
+pub fn connect_in_background(
+    connection_options: RemoteConnectionOptions,
+    cx: &mut App,
+) -> Task<Result<Option<Entity<RemoteClient>>>> {
     let delegate: Arc<dyn remote::RemoteClientDelegate> = Arc::new(BackgroundRemoteClientDelegate);
 
     cx.spawn(async move |cx| {

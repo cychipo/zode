@@ -250,6 +250,9 @@ pub struct HeadlessProject {
     pub(crate) terminals: HeadlessTerminals,
     pub(crate) database_drivers: Arc<HostDatabaseDrivers>,
     pub(crate) footprint_meters: Arc<parking_lot::Mutex<FootprintMeters>>,
+    pub(crate) execution_mirrors: Arc<crate::execution_mirror::MirrorManifests>,
+    pub(crate) host_processes: Arc<crate::host_processes::HostProcesses>,
+    pub(crate) execution_mirrors_root: PathBuf,
 }
 
 pub struct HeadlessAppState {
@@ -471,6 +474,40 @@ impl HeadlessProject {
         session.add_request_handler(cx.weak_entity(), Self::handle_get_processes);
         session.add_request_handler(cx.weak_entity(), Self::handle_get_remote_profiling_data);
         session.add_request_handler(cx.weak_entity(), Self::handle_get_project_footprint);
+        session.add_request_handler(cx.weak_entity(), Self::handle_probe_connection);
+        // The handlers below let whoever holds the connection write files into
+        // copies here, run commands, read files and reach loopback ports: the
+        // connection is the paired peer's, and has the access a terminal does.
+        session.add_request_handler(
+            cx.weak_entity(),
+            crate::execution_mirror::handle_resolve_execution_mirror,
+        );
+        session.add_request_handler(
+            cx.weak_entity(),
+            crate::execution_mirror::handle_get_mirror_manifest,
+        );
+        session.add_request_handler(
+            cx.weak_entity(),
+            crate::execution_mirror::handle_write_mirror_files,
+        );
+        session.add_request_handler(
+            cx.weak_entity(),
+            crate::execution_mirror::handle_delete_mirror_paths,
+        );
+        session.add_request_handler(
+            cx.weak_entity(),
+            crate::host_processes::handle_spawn_host_process,
+        );
+        session.add_entity_message_handler(crate::host_processes::handle_host_process_input);
+        session.add_entity_message_handler(crate::host_processes::handle_kill_host_process);
+        session.add_request_handler(
+            cx.weak_entity(),
+            crate::host_processes::handle_read_host_file,
+        );
+        session.add_request_handler(
+            cx.weak_entity(),
+            crate::host_processes::handle_connect_host_port,
+        );
 
         session.add_entity_request_handler(Self::handle_add_worktree);
         session.add_entity_request_handler(Self::handle_rescan_worktree);
@@ -550,6 +587,9 @@ impl HeadlessProject {
                 http_client,
             )),
             footprint_meters: Arc::default(),
+            execution_mirrors: Arc::default(),
+            host_processes: Arc::default(),
+            execution_mirrors_root: crate::execution_mirror::default_mirrors_root(),
         }
     }
 
@@ -1469,6 +1509,45 @@ impl HeadlessProject {
         processes.sort_by_key(|p| p.name.clone());
 
         Ok(proto::GetProcessesResponse { processes })
+    }
+
+    /// Puts the copies of other machines' worktrees under `root`, for tests
+    /// whose processes need the copy to be a real directory.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_execution_mirrors_root(&mut self, root: PathBuf) {
+        self.execution_mirrors_root = root;
+    }
+
+    async fn handle_probe_connection(
+        _this: Entity<Self>,
+        envelope: TypedEnvelope<proto::ProbeConnection>,
+        cx: AsyncApp,
+    ) -> Result<proto::ProbeConnectionResponse> {
+        /// A probe is a measurement, never a way to make this side allocate or
+        /// write without bound.
+        const MAX_PROBE_BYTES: usize = 1024 * 1024;
+        let probe = envelope.payload;
+        let reply_bytes = usize::try_from(probe.reply_bytes)
+            .ok()
+            .filter(|bytes| *bytes <= MAX_PROBE_BYTES)
+            .context("a probe may ask for at most 1 MiB")?;
+        anyhow::ensure!(
+            probe.payload.len() <= MAX_PROBE_BYTES,
+            "a probe may carry at most 1 MiB"
+        );
+        if probe.write_to_disk {
+            let payload = probe.payload;
+            cx.background_spawn(async move {
+                let mut file = tempfile::NamedTempFile::new()?;
+                std::io::Write::write_all(&mut file, &payload)?;
+                file.as_file().sync_all()?;
+                anyhow::Ok(())
+            })
+            .await?;
+        }
+        Ok(proto::ProbeConnectionResponse {
+            payload: vec![0; reply_bytes],
+        })
     }
 
     async fn handle_get_project_footprint(

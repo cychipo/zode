@@ -485,16 +485,36 @@ impl LocalLspStore {
             });
         let update_binary_status = wait_until_worktree_trust.is_none();
 
-        let binary = self.get_language_server_binary(
-            worktree_abs_path.clone(),
-            adapter.clone(),
-            settings,
-            toolchain.clone(),
-            delegate.clone(),
-            true,
-            wait_until_worktree_trust,
-            cx,
-        );
+        // A server run on another machine is found there, not here: it may
+        // not be installed on this one at all.
+        let hosted = settings.executor.clone().map(|executor| {
+            let launcher = cx
+                .try_global::<GlobalLanguageServerLauncher>()
+                .map(|launcher| launcher.0.clone());
+            (launcher, executor)
+        });
+        let binary = if hosted.is_some() {
+            let binary = hosted_language_server_binary(&adapter.name, &settings);
+            let server_name = adapter.name.clone();
+            // The project's own settings can name the machine and the command,
+            // so a worktree not yet trusted runs nothing there either.
+            cx.background_spawn(hosted_binary_once_trusted(
+                binary,
+                wait_until_worktree_trust,
+                server_name,
+            ))
+        } else {
+            self.get_language_server_binary(
+                worktree_abs_path.clone(),
+                adapter.clone(),
+                settings,
+                toolchain.clone(),
+                delegate.clone(),
+                true,
+                wait_until_worktree_trust,
+                cx,
+            )
+        };
         let pending_workspace_folders = Arc::<Mutex<BTreeSet<Uri>>>::default();
 
         let pending_server = cx.spawn({
@@ -523,6 +543,38 @@ impl LocalLspStore {
                 }
 
                 let code_action_kinds = adapter.code_action_kinds();
+                if let Some((launcher, executor)) = hosted {
+                    let launcher = launcher.with_context(|| {
+                        format!(
+                            "{server_name} is set to run on {executor}, which this build cannot do"
+                        )
+                    })?;
+                    let launching = cx.update(|cx| {
+                        launcher(
+                            server_name.clone(),
+                            worktree_abs_path.clone(),
+                            binary.clone(),
+                            executor,
+                            cx,
+                        )
+                    });
+                    let streams = launching.await?;
+                    let root_uri = Uri::from_file_path(worktree_abs_path.as_ref())
+                        .map_err(|()| anyhow!("{worktree_abs_path:?} is not a valid URI"))?;
+                    return Ok(lsp::LanguageServer::new_with_streams(
+                        stderr_capture,
+                        server_id,
+                        server_name,
+                        binary,
+                        root_uri,
+                        streams.stdin,
+                        streams.stdout,
+                        streams.stderr,
+                        code_action_kinds,
+                        Some(pending_workspace_folders),
+                        cx,
+                    ));
+                }
                 lsp::LanguageServer::new(
                     stderr_capture,
                     server_id,
@@ -15291,4 +15343,135 @@ fn extend_formatting_transaction(
         }
         Ok(())
     })
+}
+
+/// The standard streams of a language server started on another machine.
+pub struct HostedLanguageServerStreams {
+    pub stdin: Box<dyn futures::AsyncWrite + Unpin + Send>,
+    pub stdout: Box<dyn futures::AsyncRead + Unpin + Send>,
+    pub stderr: Box<dyn futures::AsyncRead + Unpin + Send>,
+}
+
+/// Starts a language server on another machine: the server's name, the local
+/// worktree it serves, the command to run there, and the machine's name.
+pub type LaunchLanguageServer = Arc<
+    dyn Fn(
+            LanguageServerName,
+            Arc<Path>,
+            LanguageServerBinary,
+            String,
+            &mut App,
+        ) -> Task<Result<HostedLanguageServerStreams>>
+        + Send
+        + Sync,
+>;
+
+/// Set by whatever can run language servers on other machines; a server whose
+/// settings name a machine is started through it.
+#[derive(Clone)]
+pub struct GlobalLanguageServerLauncher(pub LaunchLanguageServer);
+
+impl gpui::Global for GlobalLanguageServerLauncher {}
+
+/// `binary`, once the worktree is trusted; an error when it never will be.
+async fn hosted_binary_once_trusted(
+    binary: LanguageServerBinary,
+    trust: Option<watch::Receiver<bool>>,
+    server_name: LanguageServerName,
+) -> Result<LanguageServerBinary> {
+    if let Some(mut trust) = trust
+        && !*trust.borrow()
+    {
+        log::info!(
+            "waiting for the worktree to be trusted before starting {server_name} on another machine"
+        );
+        loop {
+            match trust.recv().await {
+                Some(true) => break,
+                Some(false) => continue,
+                None => {
+                    anyhow::bail!("the worktree was not trusted, so {server_name} does not start")
+                }
+            }
+        }
+    }
+    Ok(binary)
+}
+
+/// The command for a server run on another machine: the configured one, read
+/// as a command there, or else the server's own name.
+fn hosted_language_server_binary(
+    server_name: &LanguageServerName,
+    settings: &LspSettings,
+) -> LanguageServerBinary {
+    let binary = settings.binary.as_ref();
+    LanguageServerBinary {
+        path: binary
+            .and_then(|binary| binary.path.clone())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(server_name.0.as_ref())),
+        arguments: binary
+            .and_then(|binary| binary.arguments.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+        env: binary
+            .and_then(|binary| binary.env.clone())
+            .map(|env| env.into_iter().collect()),
+    }
+}
+
+#[cfg(test)]
+mod hosted_language_server_tests {
+    use super::*;
+
+    #[test]
+    fn a_server_run_elsewhere_waits_for_the_worktree_to_be_trusted() {
+        let name = LanguageServerName("rust-analyzer".into());
+        let binary = || hosted_language_server_binary(&name, &LspSettings::default());
+
+        let trusted =
+            futures::executor::block_on(hosted_binary_once_trusted(binary(), None, name.clone()));
+        assert!(trusted.is_ok());
+
+        let (mut trust, receiver) = watch::channel::<bool>();
+        let mut waiting = Box::pin(hosted_binary_once_trusted(
+            binary(),
+            Some(receiver),
+            name.clone(),
+        ));
+        assert!(
+            (&mut waiting).now_or_never().is_none(),
+            "nothing starts before trust"
+        );
+        trust.blocking_send(true).unwrap();
+        assert!(futures::executor::block_on(waiting).is_ok());
+
+        let (trust, receiver) = watch::channel::<bool>();
+        drop(trust);
+        let never =
+            futures::executor::block_on(hosted_binary_once_trusted(binary(), Some(receiver), name));
+        assert!(never.is_err(), "a worktree never trusted starts nothing");
+    }
+
+    #[test]
+    fn a_server_run_elsewhere_uses_the_configured_command_or_its_own_name() {
+        let name = LanguageServerName("rust-analyzer".into());
+        let plain = hosted_language_server_binary(&name, &LspSettings::default());
+        assert_eq!(plain.path, PathBuf::from("rust-analyzer"));
+        assert!(plain.arguments.is_empty());
+
+        let configured = LspSettings {
+            binary: Some(BinarySettings {
+                path: Some(r"C:\tools\ra.exe".to_string()),
+                arguments: Some(vec!["--log".to_string()]),
+                ..BinarySettings::default()
+            }),
+            ..LspSettings::default()
+        };
+        let binary = hosted_language_server_binary(&name, &configured);
+        assert_eq!(binary.path, PathBuf::from(r"C:\tools\ra.exe"));
+        assert_eq!(binary.arguments, vec![std::ffi::OsString::from("--log")]);
+    }
 }
