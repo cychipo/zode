@@ -1,4 +1,7 @@
-use crate::Sidebar;
+use crate::{
+    Sidebar,
+    rail_visibility::{FOOTER_BUTTONS, rail_button_shown},
+};
 use gpui::{AnyElement, App, Context, Window, px};
 use ui::{Tooltip, prelude::*};
 use workspace::pane_group::SURFACE_ROUNDING;
@@ -71,6 +74,14 @@ impl Sidebar {
             .on_drop(
                 cx.listener(|this, _dragged: &workspace::DraggedProject, _window, cx| {
                     this.set_drop_gap(None, cx);
+                }),
+            )
+            // Squares and agent buttons keep their own menus: they stop the
+            // click before it reaches here.
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    this.deploy_rail_menu(event.position, window, cx);
                 }),
             )
             .h_full()
@@ -167,10 +178,19 @@ impl Sidebar {
                     .min_h_0()
                     .overflow_y_scroll()
                     .children(panels)
-                    .child(self.render_rail_tools(window, cx))
-                    .child(self.render_rail_agents(window, cx)),
+                    .children(self.render_rail_tools(window, cx))
+                    .children(self.render_rail_agents(window, cx)),
             )
-            .child(self.render_rail_footer(cx))
+            .children(self.render_rail_footer(cx))
+            .children(self.rail_menu.as_ref().map(|(menu, position, _)| {
+                gpui::deferred(
+                    gpui::anchored()
+                        .position(*position)
+                        .anchor(gpui::Anchor::TopLeft)
+                        .child(menu.clone()),
+                )
+                .with_priority(1)
+            }))
             .into_any_element()
     }
 
@@ -180,103 +200,142 @@ impl Sidebar {
     /// way the agent buttons below them do, and the person who asked for the
     /// container button asked for it here, beside the database. Neither is a
     /// panel of the tool dock, so `render_rail_panels` would never draw either.
-    fn render_rail_tools(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .flex_shrink_0()
-            .py(RAIL_BLOCK_PADDING)
-            .gap(RAIL_ICON_GAP)
-            .items_center()
-            .border_t_1()
-            .border_color(cx.theme().colors().border)
-            .child(self.render_rail_database(window, cx))
-            .child(self.render_rail_container(window, cx))
-            .when(Self::shows_github_button(cx), |block| {
-                block.child(self.render_rail_github(window, cx))
-            })
-            .into_any_element()
+    fn render_rail_tools(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let mut buttons = Vec::new();
+        if rail_button_shown("browser", cx) {
+            buttons.push(self.render_rail_browser(window, cx));
+        }
+        if rail_button_shown("database", cx) {
+            buttons.push(self.render_rail_database(window, cx));
+        }
+        if rail_button_shown("containers", cx) {
+            buttons.push(self.render_rail_container(window, cx));
+        }
+        if Self::shows_github_button(cx) && rail_button_shown("github", cx) {
+            buttons.push(self.render_rail_github(window, cx));
+        }
+        // A block with every button taken off draws nothing, not an empty rule.
+        if buttons.is_empty() {
+            return None;
+        }
+        Some(
+            v_flex()
+                .flex_shrink_0()
+                .py(RAIL_BLOCK_PADDING)
+                .gap(RAIL_ICON_GAP)
+                .items_center()
+                .border_t_1()
+                .border_color(cx.theme().colors().border)
+                .children(buttons)
+                .into_any_element(),
+        )
     }
 
     /// Toggle for the wide panel plus an "add project" button -- the rail
     /// alone shows no project names, so the panel needs a discoverable way
     /// in that isn't only the `cmd-alt-j` keybinding.
     ///
-    /// The seam above is unconditional: the agent block always draws, so there is
-    /// always a block between the project squares and this footer to rule off from.
-    fn render_rail_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// With all four buttons taken off the rail the footer is not drawn at all,
+    /// so no empty strip is left under the blocks above it.
+    fn render_rail_footer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if FOOTER_BUTTONS
+            .iter()
+            .all(|(name, _)| !rail_button_shown(name, cx))
+        {
+            return None;
+        }
         let panel_open = self.panel_open(cx);
         let border = cx.theme().colors().border;
 
-        v_flex()
-            .flex_shrink_0()
-            .py(RAIL_BLOCK_PADDING)
-            .gap(RAIL_ICON_GAP)
-            .items_center()
-            .border_t_1()
-            .border_color(border)
-            .child(
-                // Not a tree glyph: the panel switcher directly above already
-                // carries `ListTree` from the outline panel, and a second tree
-                // in the same column reads as a duplicate. (The project panel
-                // used to put a third one here; it stands in its own dock's
-                // header now, under a folder.)
-                rail_button("project-rail-toggle-panel", IconName::Menu)
-                    .toggle_state(panel_open)
-                    .tooltip(move |_window, cx| {
-                        Tooltip::for_action(
-                            if panel_open {
-                                "Hide Project List"
-                            } else {
-                                "Show Project List"
-                            },
-                            &workspace::ToggleWorkspaceSidebar,
-                            cx,
-                        )
-                    })
-                    // Dispatch rather than calling `MultiWorkspace::toggle_sidebar`
-                    // directly: a `cx.listener` body runs inside `Sidebar::update`,
-                    // and `toggle_sidebar` reaches back through `SidebarHandle`
-                    // (`prepare_for_focus`/`focus`), which borrows this very entity
-                    // again. `Window::dispatch_action` defers, so the borrow is
-                    // released before the action runs.
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(workspace::ToggleWorkspaceSidebar), cx);
-                    }),
-            )
-            .child(
-                rail_button("project-rail-open-project", IconName::Plus)
-                    .tooltip(move |_window, cx| {
-                        Tooltip::for_action("Open Project", &workspace::Open::DEFAULT, cx)
-                    })
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(workspace::Open::DEFAULT), cx);
-                    }),
-            )
-            .child(
-                // `OpenSettings` is the settings *window*; `OpenSettingsFile` is
-                // settings.json as a tab. Worth checking twice, because
-                // `OpenSettingsFile` claims the string "zed_actions::OpenSettings"
-                // as a deprecated alias -- so that old spelling now resolves to
-                // the JSON file, and a keymap copied from anywhere older wires
-                // the wrong one of the two.
-                rail_button("project-rail-open-settings", IconName::Settings)
-                    .tooltip(move |_window, cx| {
-                        Tooltip::for_action("Open Settings", &zode_actions::OpenSettings, cx)
-                    })
-                    // Dispatched rather than called, but not for the panel
-                    // toggle's reason above: `on_click` hands out `&mut App`, so
-                    // there is no `Sidebar` borrow here to be reentrant with.
-                    // This crate simply has no `settings_ui` dependency to call
-                    // into, and going through the action keeps the button on the
-                    // same path as the command palette and any keybinding.
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(zode_actions::OpenSettings), cx);
-                    }),
-            )
-            // Last, below the settings gear: every activity bar that has an
-            // account puts it at the bottom, and a user looking for it looks
-            // there first.
-            .child(self.render_rail_account(cx))
-            .into_any_element()
+        Some(
+            v_flex()
+                .flex_shrink_0()
+                .py(RAIL_BLOCK_PADDING)
+                .gap(RAIL_ICON_GAP)
+                .items_center()
+                .border_t_1()
+                .border_color(border)
+                .debug_selector(|| "project-rail-footer".into())
+                .when(rail_button_shown("projects", cx), |footer| {
+                    footer.child(
+                        // Not a tree glyph: the panel switcher directly above already
+                        // carries `ListTree` from the outline panel, and a second tree
+                        // in the same column reads as a duplicate. (The project panel
+                        // used to put a third one here; it stands in its own dock's
+                        // header now, under a folder.)
+                        rail_button("project-rail-toggle-panel", IconName::Menu)
+                            .toggle_state(panel_open)
+                            .tooltip(move |_window, cx| {
+                                Tooltip::for_action(
+                                    if panel_open {
+                                        "Hide Project List"
+                                    } else {
+                                        "Show Project List"
+                                    },
+                                    &workspace::ToggleWorkspaceSidebar,
+                                    cx,
+                                )
+                            })
+                            // Dispatch rather than calling `MultiWorkspace::toggle_sidebar`
+                            // directly: a `cx.listener` body runs inside `Sidebar::update`,
+                            // and `toggle_sidebar` reaches back through `SidebarHandle`
+                            // (`prepare_for_focus`/`focus`), which borrows this very entity
+                            // again. `Window::dispatch_action` defers, so the borrow is
+                            // released before the action runs.
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(
+                                    Box::new(workspace::ToggleWorkspaceSidebar),
+                                    cx,
+                                );
+                            }),
+                    )
+                })
+                .when(rail_button_shown("open", cx), |footer| {
+                    footer.child(
+                        rail_button("project-rail-open-project", IconName::Plus)
+                            .tooltip(move |_window, cx| {
+                                Tooltip::for_action("Open Project", &workspace::Open::DEFAULT, cx)
+                            })
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(workspace::Open::DEFAULT), cx);
+                            }),
+                    )
+                })
+                .when(rail_button_shown("settings", cx), |footer| {
+                    footer.child(
+                        // `OpenSettings` is the settings *window*; `OpenSettingsFile` is
+                        // settings.json as a tab. Worth checking twice, because
+                        // `OpenSettingsFile` claims the string "zed_actions::OpenSettings"
+                        // as a deprecated alias -- so that old spelling now resolves to
+                        // the JSON file, and a keymap copied from anywhere older wires
+                        // the wrong one of the two.
+                        rail_button("project-rail-open-settings", IconName::Settings)
+                            .tooltip(move |_window, cx| {
+                                Tooltip::for_action(
+                                    "Open Settings",
+                                    &zode_actions::OpenSettings,
+                                    cx,
+                                )
+                            })
+                            // Dispatched rather than called, but not for the panel
+                            // toggle's reason above: `on_click` hands out `&mut App`, so
+                            // there is no `Sidebar` borrow here to be reentrant with.
+                            // This crate simply has no `settings_ui` dependency to call
+                            // into, and going through the action keeps the button on the
+                            // same path as the command palette and any keybinding.
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(zode_actions::OpenSettings), cx);
+                            }),
+                    )
+                })
+                // Last, below the settings gear: every activity bar that has an
+                // account puts it at the bottom, and a user looking for it looks
+                // there first.
+                .when(rail_button_shown("account", cx), |footer| {
+                    footer.child(self.render_rail_account(cx))
+                })
+                .into_any_element(),
+        )
     }
 }
 
@@ -319,6 +378,150 @@ mod tests {
             assert_eq!(bounds.size.height, large, "{selector} height");
             assert_eq!(bounds.size.width, large, "{selector} width");
         }
+    }
+
+    /// A right click on the rail lists its buttons, each ticked while shown;
+    /// unticking one takes it off the rail, ticking it brings it back.
+    #[gpui::test]
+    async fn a_right_click_on_the_rail_hides_and_shows_its_buttons(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point, px};
+        let (TwoProjects { sidebar, .. }, cx) = two_projects(cx).await;
+        assert!(
+            cx.debug_bounds("ICON-Public").is_some(),
+            "the browser button starts shown"
+        );
+
+        // The empty space under the project squares.
+        let list = cx
+            .debug_bounds("project-rail-items")
+            .expect("the list is drawn");
+        let empty = point(list.center().x, list.bottom() - px(8.));
+        cx.simulate_mouse_down(empty, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(empty, MouseButton::Right, Modifiers::none());
+        crate::rail_test_support::redraw(cx);
+
+        let menu = sidebar
+            .read_with(cx, |sidebar, _| {
+                sidebar.rail_menu.as_ref().map(|(menu, _, _)| menu.clone())
+            })
+            .expect("the menu opens");
+        menu.read_with(cx, |menu, _| {
+            let labels = menu.entry_labels();
+            for expected in ["Browser", "Database", "Containers", "Settings", "Account"] {
+                assert!(
+                    labels.iter().any(|label| label == expected),
+                    "{expected} in {labels:?}"
+                );
+            }
+            assert_eq!(menu.entry_toggled("Browser"), Some(true));
+        });
+
+        cx.update(|window, cx| {
+            assert!(ui::ContextMenu::activate_entry(
+                &menu, "Browser", window, cx
+            ));
+        });
+        crate::rail_test_support::redraw(cx);
+        assert!(
+            cx.debug_bounds("ICON-Public").is_none(),
+            "unticked, it leaves the rail"
+        );
+        assert!(cx.update(|_, cx| {
+            <workspace::WorkspaceSettings as settings::Settings>::get_global(cx)
+                .hidden_rail_buttons
+                .iter()
+                .any(|name| name == "browser")
+        }));
+
+        cx.update(|window, cx| {
+            assert!(ui::ContextMenu::activate_entry(
+                &menu, "Browser", window, cx
+            ));
+        });
+        crate::rail_test_support::redraw(cx);
+        assert!(
+            cx.debug_bounds("ICON-Public").is_some(),
+            "ticked again, it is back"
+        );
+
+        // A project square keeps its own menu.
+        sidebar.update(cx, |sidebar, _| sidebar.rail_menu = None);
+        let square = cx
+            .debug_bounds("project-rail-item:0")
+            .expect("a square is drawn");
+        cx.simulate_mouse_down(square.center(), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(square.center(), MouseButton::Right, Modifiers::none());
+        crate::rail_test_support::redraw(cx);
+        assert!(
+            sidebar.read_with(cx, |sidebar, _| sidebar.rail_menu.is_none()),
+            "a right click on a project square is that project's menu"
+        );
+    }
+
+    fn hide_rail_buttons(
+        project: &gpui::Entity<project::Project>,
+        names: &[&str],
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        let fs = project.read_with(cx, |project, _| project.fs().clone());
+        cx.update(|_, cx| {
+            for name in names {
+                workspace::set_rail_button_shown(name, false, fs.clone(), cx);
+            }
+        });
+        crate::rail_test_support::redraw(cx);
+    }
+
+    /// A block with every button taken off draws nothing, not an empty rule.
+    #[gpui::test]
+    async fn hiding_every_tool_button_removes_the_tool_block(cx: &mut TestAppContext) {
+        let (TwoProjects { project_a, .. }, cx) = two_projects(cx).await;
+        assert!(cx.debug_bounds("ICON-Database").is_some());
+        hide_rail_buttons(
+            &project_a,
+            &["browser", "database", "containers", "github"],
+            cx,
+        );
+        for selector in ["ICON-Public", "ICON-Database", "ICON-Docker"] {
+            assert!(cx.debug_bounds(selector).is_none(), "{selector} is gone");
+        }
+        assert!(
+            cx.debug_bounds("ICON-AiClaude").is_some(),
+            "the agents block is a block of its own and stays"
+        );
+    }
+
+    #[gpui::test]
+    async fn hiding_every_footer_button_removes_the_footer(cx: &mut TestAppContext) {
+        let (TwoProjects { project_a, .. }, cx) = two_projects(cx).await;
+        assert!(cx.debug_bounds("project-rail-footer").is_some());
+        hide_rail_buttons(&project_a, &["projects", "open", "settings"], cx);
+        assert!(
+            cx.debug_bounds("project-rail-footer").is_some(),
+            "the account button still holds the footer up"
+        );
+        hide_rail_buttons(&project_a, &["account"], cx);
+        assert!(
+            cx.debug_bounds("project-rail-footer").is_none(),
+            "no empty strip is left behind"
+        );
+    }
+
+    /// Panels are hidden under a `panel:` name, apart from the fixed buttons.
+    #[gpui::test]
+    async fn a_panel_name_hides_only_its_own_button(cx: &mut TestAppContext) {
+        let (TwoProjects { project_a, .. }, cx) = two_projects(cx).await;
+        hide_rail_buttons(
+            &project_a,
+            &[&crate::rail_visibility::panel_button_name("Outline Panel")],
+            cx,
+        );
+        cx.update(|_, cx| {
+            use crate::rail_visibility::{panel_button_name, rail_button_shown};
+            assert!(!rail_button_shown(&panel_button_name("Outline Panel"), cx));
+            assert!(rail_button_shown(&panel_button_name("Git Panel"), cx));
+            assert!(rail_button_shown("browser", cx));
+        });
     }
 
     /// One glyph per meaning: the database tool is `Database` here and in every
