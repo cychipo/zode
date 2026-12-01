@@ -6,6 +6,7 @@
 //! window is raised together, which matches the one switch that controls them
 //! all.
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use crate::page_view::DevToolsLevel;
 
 /// Whether a window of this process is WebKit's detached inspector.
