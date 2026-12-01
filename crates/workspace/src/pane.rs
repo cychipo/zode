@@ -1,7 +1,7 @@
 use crate::{
-    CloseWindow, NewCenterTerminal, NewFile, NewTerminal, OpenInTerminal, OpenOptions,
-    OpenTerminal, OpenVisible, SplitDirection, ToggleFileFinder, ToggleProjectSymbols, ToggleZoom,
-    Workspace, WorkspaceItemBuilder, ZoomIn, ZoomOut,
+    CloseWindow, NewCenterTerminal, NewFile, OpenInTerminal, OpenOptions, OpenTerminal,
+    OpenVisible, SplitDirection, ToggleFileFinder, ToggleProjectSymbols, ToggleZoom, Workspace,
+    WorkspaceItemBuilder, ZoomIn, ZoomOut,
     focus_follows_mouse::FocusFollowsMouse as _,
     invalid_item_view::InvalidItemView,
     item::{
@@ -4279,45 +4279,7 @@ fn default_render_tab_bar_buttons(
                 .with_handle(pane.new_item_context_menu_handle.clone())
                 .menu(move |window, cx| {
                     Some(ContextMenu::build(window, cx, |menu, _, _| {
-                        let menu = menu
-                            .action("New File", NewFile.boxed_clone())
-                            .action("Open File", ToggleFileFinder::default().boxed_clone())
-                            .separator()
-                            .action("Search Project", DeploySearch::default().boxed_clone())
-                            .action("Search Symbols", ToggleProjectSymbols.boxed_clone())
-                            .separator()
-                            .action("New Terminal", NewTerminal::default().boxed_clone())
-                            .action(
-                                "New Center Terminal",
-                                NewCenterTerminal::default().boxed_clone(),
-                            );
-
-                        // The agents belong on this menu because they open into
-                        // this pane: an agent is an item of the centre panes, so
-                        // "New Claude Code" lands exactly where "New File" does.
-                        // This is also the only place a second session of an
-                        // agent already running can be started -- a rail press
-                        // comes back to the one that is there.
-                        //
-                        // Named actions rather than a call into the agent crate,
-                        // so `workspace` gains no dependency on it: `NewTerminal`
-                        // above is dispatched the same way. Built from
-                        // `BUILTIN_AGENTS`, so a third agent appears here the day
-                        // it is added rather than the day someone remembers this
-                        // list.
-                        project::BUILTIN_AGENTS
-                            .iter()
-                            .fold(menu.separator(), |menu, agent| {
-                                menu.action(
-                                    format!("New {}", agent.display_name),
-                                    zode_actions::agent::NewAgent {
-                                        agent: agent.id.to_string(),
-                                        mode: None,
-                                        permission_prompts: Default::default(),
-                                    }
-                                    .boxed_clone(),
-                                )
-                            })
+                        new_item_menu(menu)
                     }))
                 }),
         )
@@ -5090,6 +5052,46 @@ impl Render for DraggedTab {
             .render(window, cx)
             .font(ui_font)
     }
+}
+
+/// What the "+" of a centre pane offers: everything opens into that pane.
+pub(crate) fn new_item_menu(menu: ContextMenu) -> ContextMenu {
+    let menu = menu
+        .action("New File", NewFile.boxed_clone())
+        .action("Open File", ToggleFileFinder::default().boxed_clone())
+        .separator()
+        .action("Search Project", DeploySearch::default().boxed_clone())
+        .action("Search Symbols", ToggleProjectSymbols.boxed_clone())
+        .separator()
+        // The bottom panel's own "+" opens terminals there.
+        .action("New Terminal", NewCenterTerminal::default().boxed_clone());
+
+    // The agents belong on this menu because they open into
+    // this pane: an agent is an item of the centre panes, so
+    // "New Claude Code" lands exactly where "New File" does.
+    // This is also the only place a second session of an
+    // agent already running can be started -- a rail press
+    // comes back to the one that is there.
+    //
+    // Named actions rather than a call into the agent crate,
+    // so `workspace` gains no dependency on it: the terminal
+    // above is dispatched the same way. Built from
+    // `BUILTIN_AGENTS`, so a third agent appears here the day
+    // it is added rather than the day someone remembers this
+    // list.
+    project::BUILTIN_AGENTS
+        .iter()
+        .fold(menu.separator(), |menu, agent| {
+            menu.action(
+                format!("New {}", agent.display_name),
+                zode_actions::agent::NewAgent {
+                    agent: agent.id.to_string(),
+                    mode: None,
+                    permission_prompts: Default::default(),
+                }
+                .boxed_clone(),
+            )
+        })
 }
 
 #[cfg(test)]
@@ -9344,5 +9346,49 @@ mod tests {
                 assert_pane_ids_on_axis(&workspace, expected_ids, expected_axis, cx);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod new_item_menu_tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use project::FakeFs;
+    use settings::SettingsStore;
+
+    /// The "+" of a pane among the editors opens what it lists into that pane:
+    /// a terminal asked for there must not land in the bottom panel.
+    #[gpui::test]
+    async fn a_terminal_from_a_centre_pane_opens_in_that_pane(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (_, cx) =
+            cx.add_window_view(|window, cx| crate::MultiWorkspace::test_new(project, window, cx));
+        let menu = cx
+            .update(|window, cx| ContextMenu::build(window, cx, |menu, _, _| new_item_menu(menu)));
+
+        menu.read_with(cx, |menu, _| {
+            let terminal = menu
+                .entry_action("New Terminal")
+                .expect("the menu offers a terminal");
+            assert!(
+                terminal.partial_eq(&NewCenterTerminal::default()),
+                "it opens in this pane, not the bottom panel"
+            );
+            let labels = menu.entry_labels();
+            assert_eq!(
+                labels
+                    .iter()
+                    .filter(|label| label.contains("Terminal"))
+                    .count(),
+                1,
+                "one terminal entry: {labels:?}"
+            );
+        });
     }
 }
