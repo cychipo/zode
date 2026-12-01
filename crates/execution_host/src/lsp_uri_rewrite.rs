@@ -413,9 +413,36 @@ mod tests {
     use std::path::Path;
     use util::paths::PathStyle;
 
+    /// The project here, written as this machine writes paths.
+    fn local_root() -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(r"D:\Users\a\my app")
+        } else {
+            PathBuf::from("/Users/a/my app")
+        }
+    }
+
+    fn cache_root() -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(r"D:\tmp\hosts\win")
+        } else {
+            PathBuf::from("/tmp/hosts/win")
+        }
+    }
+
+    fn under(root: PathBuf, relative: &str) -> PathBuf {
+        relative.split('/').fold(root, |path, name| path.join(name))
+    }
+
+    fn local_uri(relative: &str) -> String {
+        Url::from_file_path(under(local_root(), relative))
+            .unwrap()
+            .to_string()
+    }
+
     fn mapping() -> PathMapping {
         PathMapping::new(
-            PathBuf::from("/Users/a/my app"),
+            local_root(),
             Path::new(r"C:\Users\b\mirrors\abc"),
             PathStyle::Windows,
         )
@@ -427,28 +454,19 @@ mod tests {
 
     #[test]
     fn a_file_only_there_is_copied_here_and_named_back_there() {
-        let rewriter = UriRewriter::new(
-            vec![mapping()],
-            Some(HostFileCache::new(PathBuf::from("/tmp/hosts/win"))),
-        );
+        let rewriter = UriRewriter::new(vec![mapping()], Some(HostFileCache::new(cache_root())));
         let remote = "file:///C:/Users/b/.cargo/registry/serde/src/lib.rs";
+        let copy = under(cache_root(), "C/Users/b/.cargo/registry/serde/src/lib.rs");
         let local = rewriter.rewrite_uri(remote, Direction::FromHost).unwrap();
-        assert_eq!(
-            local,
-            "file:///tmp/hosts/win/C/Users/b/.cargo/registry/serde/src/lib.rs"
-        );
+        assert_eq!(local, Url::from_file_path(&copy).unwrap().to_string());
         assert_eq!(
             rewriter.take_files_to_fetch(),
             vec![(
                 "C:/Users/b/.cargo/registry/serde/src/lib.rs".to_string(),
-                PathBuf::from("/tmp/hosts/win/C/Users/b/.cargo/registry/serde/src/lib.rs"),
+                copy.clone(),
             )]
         );
-        rewriter.finish_fetch(
-            "C:/Users/b/.cargo/registry/serde/src/lib.rs",
-            Path::new("/tmp/hosts/win/C/Users/b/.cargo/registry/serde/src/lib.rs"),
-            true,
-        );
+        rewriter.finish_fetch("C:/Users/b/.cargo/registry/serde/src/lib.rs", &copy, true);
         // Asked for again, it is not fetched twice.
         rewriter.rewrite_uri(remote, Direction::FromHost).unwrap();
         assert!(rewriter.take_files_to_fetch().is_empty());
@@ -468,7 +486,8 @@ mod tests {
     #[test]
     fn uris_cross_to_the_host_and_back() {
         let rewriter = rewriter();
-        let local = "file:///Users/a/my%20app/src/main.rs";
+        let local = local_uri("src/main.rs");
+        let local = local.as_str();
         let remote = rewriter.rewrite_uri(local, Direction::ToHost).unwrap();
         assert_eq!(remote, "file:///C:/Users/b/mirrors/abc/src/main.rs");
         assert_eq!(
@@ -534,10 +553,10 @@ mod tests {
                 "id": 1,
                 "result": {
                     "changes": {
-                        "file:///Users/a/my%20app/src/a.rs": [{ "newText": "file:///C:/elsewhere" }]
+                        (local_uri("src/a.rs")): [{ "newText": "file:///C:/elsewhere" }]
                     },
-                    "locations": [{ "uri": "file:///Users/a/my%20app/src/b.rs" }],
-                    "rootPath": "/Users/a/my app"
+                    "locations": [{ "uri": local_uri("src/b.rs") }],
+                    "rootPath": local_root().to_string_lossy()
                 }
             })
         );
@@ -576,10 +595,7 @@ mod tests {
     }
 
     fn cached_rewriter() -> UriRewriter {
-        UriRewriter::new(
-            vec![mapping()],
-            Some(HostFileCache::new(PathBuf::from("/tmp/hosts/win"))),
-        )
+        UriRewriter::new(vec![mapping()], Some(HostFileCache::new(cache_root())))
     }
 
     #[test]
@@ -637,9 +653,9 @@ mod tests {
         let body = serde_json::json!({
             "method": "textDocument/didChange",
             "params": {
-                "textDocument": { "uri": "file:///Users/a/my%20app/src/main.rs", "text": "file:///Users/a/my%20app/src/other.rs" },
-                "contentChanges": [{ "text": "file:///Users/a/my%20app/src/other.rs" }],
-                "edit": { "newText": "file:///Users/a/my%20app/src/other.rs" }
+                "textDocument": { "uri": local_uri("src/main.rs"), "text": local_uri("src/other.rs") },
+                "contentChanges": [{ "text": local_uri("src/other.rs") }],
+                "edit": { "newText": local_uri("src/other.rs") }
             }
         });
         let rewritten: Value = serde_json::from_slice(
@@ -655,7 +671,7 @@ mod tests {
             &rewritten["params"]["contentChanges"][0]["text"],
             &rewritten["params"]["edit"]["newText"],
         ] {
-            assert_eq!(text, "file:///Users/a/my%20app/src/other.rs");
+            assert_eq!(text, &Value::String(local_uri("src/other.rs")));
         }
     }
 

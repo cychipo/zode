@@ -311,17 +311,20 @@ mod tests {
     fn a_position_after_a_windows_path_is_kept() {
         let mapping = windows_mapping();
         let translate = |path: &str| mapping.to_local(path);
+        // Joined as this machine joins paths: with `\` when the tests run on Windows.
+        let main = Path::new("/Users/a/app").join("src").join("main.rs");
+        let main = main.display();
         assert_eq!(
-            translate_with_position(r"C:\mirrors\abc\src\main.rs:10:5", translate).as_deref(),
-            Some("/Users/a/app/src/main.rs:10:5")
+            translate_with_position(r"C:\mirrors\abc\src\main.rs:10:5", translate),
+            Some(format!("{main}:10:5"))
         );
         assert_eq!(
-            translate_with_position(r"C:\mirrors\abc\src\main.rs:10", translate).as_deref(),
-            Some("/Users/a/app/src/main.rs:10")
+            translate_with_position(r"C:\mirrors\abc\src\main.rs:10", translate),
+            Some(format!("{main}:10"))
         );
         assert_eq!(
-            translate_with_position(r"C:\mirrors\abc\src\main.rs", translate).as_deref(),
-            Some("/Users/a/app/src/main.rs")
+            translate_with_position(r"C:\mirrors\abc\src\main.rs", translate),
+            Some(main.to_string())
         );
         assert_eq!(translate_with_position(r"D:\other\x.rs:3", translate), None);
         assert_eq!(translate_with_position("src/main.rs:3", translate), None);
