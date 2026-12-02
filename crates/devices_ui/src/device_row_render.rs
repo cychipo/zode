@@ -2,7 +2,7 @@ use devices::{Device, DeviceKey, DeviceKind, DeviceState};
 use gpui::{AnyElement, Context};
 use ui::{Indicator, Tooltip, prelude::*};
 
-use crate::device_actions::offers;
+use crate::device_actions::{offers, offers_delete};
 use crate::device_operations::OperationKind;
 use crate::devices_panel::DevicesPanel;
 use crate::physical_device_guidance::guidance_line;
@@ -89,6 +89,24 @@ impl DevicesPanel {
             .when_some(guidance_line(device, &id), |row, guidance| {
                 row.child(guidance)
             })
+            .when_some(
+                self.window_status(&device.key, cx),
+                |row, (text, problem)| {
+                    row.child(
+                        div()
+                            .id(SharedString::from(format!("{id}-window")))
+                            .debug_selector({
+                                let id = id.clone();
+                                move || format!("{id}-window")
+                            })
+                            .child(Label::new(text).size(LabelSize::XSmall).color(if problem {
+                                Color::Warning
+                            } else {
+                                Color::Muted
+                            })),
+                    )
+                },
+            )
             .when_some(self.render_app_choice(device, &id, cx), |row, choice| {
                 row.child(choice)
             })
@@ -151,7 +169,8 @@ impl DevicesPanel {
 
     fn render_actions(&self, device: &Device, id: &str, cx: &mut Context<Self>) -> AnyElement {
         let key = device.key.clone();
-        let busy = self.operations.contains_key(&key);
+        let deleting = self.deleting.contains(&key);
+        let busy = self.operations.contains_key(&key) || deleting;
         let mut actions = h_flex().gap_1();
         let button =
             |kind: OperationKind, icon: IconName, tooltip: &'static str, suffix: &'static str| {
@@ -195,6 +214,29 @@ impl DevicesPanel {
         }
         if let Some(run) = self.render_run_button(device, id, cx) {
             actions = actions.child(run);
+        }
+        if offers_delete(device) && !deleting {
+            let key = key.clone();
+            let element_id = format!("{id}-delete");
+            actions = actions.child(
+                div()
+                    .debug_selector({
+                        let element_id = element_id.clone();
+                        move || element_id
+                    })
+                    .child(
+                        IconButton::new(SharedString::from(element_id), IconName::Trash)
+                            .icon_size(IconSize::Small)
+                            .tooltip(Tooltip::text("Delete…"))
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.delete_device(&key, window, cx)
+                            })),
+                    ),
+            );
+        }
+        if deleting {
+            return actions.child(busy_label("Deleting…")).into_any_element();
         }
         match device.state {
             DeviceState::Starting => actions.child(busy_label("Starting…")),

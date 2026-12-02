@@ -300,7 +300,9 @@ pub(crate) fn render_items(
                     menu,
                     format!("Open {}", links[0].label),
                     item.icon(),
-                    move |_window, cx| cx.open_url(&url),
+                    move |window, cx| {
+                        workspace::open_link(&url, workspace::OpenLinkTarget::Default, window, cx)
+                    },
                 );
             }
             MenuItem::OpenPorts(links) => {
@@ -315,7 +317,14 @@ pub(crate) fn render_items(
                                 submenu,
                                 link.label.clone(),
                                 IconName::ArrowUpRight,
-                                move |_window, cx| cx.open_url(&url),
+                                move |window, cx| {
+                                    workspace::open_link(
+                                        &url,
+                                        workspace::OpenLinkTarget::Default,
+                                        window,
+                                        cx,
+                                    )
+                                },
                             );
                         }
                         submenu

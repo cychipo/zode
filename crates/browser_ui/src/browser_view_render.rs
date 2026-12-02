@@ -1,0 +1,348 @@
+use crate::browser_view::BrowserView;
+use crate::browser_viewport::ViewportPreset;
+use gpui::{Context, Focusable as _, IntoElement, Render, Window, canvas};
+use ui::{ContextMenu, IconButton, IconButtonShape, PopoverMenu, Tooltip, prelude::*};
+use zode_actions::browser::{
+    ClearBrowsingData, FindInPage, FindNext, FindPrevious, FocusAddressBar, GoBack, GoForward,
+    OpenInFloatingWindow, OpenInSystemBrowser, Print, Reload, ResetZoom, RotateViewport, Stop,
+    ToggleDevTools, ToggleDevToolsOnTop, ZoomIn, ZoomOut,
+};
+
+impl BrowserView {
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let loading = self.loading;
+        let zoom_label = (self.zoom - 1.0).abs() > f64::EPSILON;
+        h_flex()
+            .flex_none()
+            .h_9()
+            .px_1()
+            .gap_1()
+            .border_b_1()
+            .border_color(cx.theme().colors().border)
+            .bg(cx.theme().colors().toolbar_background)
+            .child(toolbar_button(
+                "browser-back",
+                IconName::ArrowLeft,
+                "Back",
+                &GoBack,
+            ))
+            .child(toolbar_button(
+                "browser-forward",
+                IconName::ArrowRight,
+                "Forward",
+                &GoForward,
+            ))
+            .child(if loading {
+                toolbar_button("browser-stop", IconName::Close, "Stop", &Stop)
+            } else {
+                toolbar_button("browser-reload", IconName::RotateCw, "Reload", &Reload)
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_md()
+                    .bg(cx.theme().colors().editor_background)
+                    .border_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .key_context("BrowserAddressBar")
+                    .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
+                        this.confirm_address(window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
+                        window.focus(&this.page_focus, cx)
+                    }))
+                    .child(self.address_bar.clone()),
+            )
+            .when(zoom_label, |this| {
+                this.child(
+                    Button::new("browser-zoom", format!("{:.0}%", self.zoom * 100.))
+                        .label_size(LabelSize::Small)
+                        .tooltip(Tooltip::text("Reset Zoom"))
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(ResetZoom), cx)),
+                )
+            })
+            .child(self.render_viewport_menu(cx))
+            .when(self.viewport != ViewportPreset::Responsive, |this| {
+                this.child(toolbar_button(
+                    "browser-rotate",
+                    IconName::RotateCcw,
+                    "Rotate",
+                    &RotateViewport,
+                ))
+            })
+            .child(toolbar_button(
+                "browser-devtools",
+                IconName::Code,
+                "Developer Tools",
+                &ToggleDevTools,
+            ))
+            .child(
+                toolbar_button(
+                    "browser-devtools-on-top",
+                    IconName::Pin,
+                    "Keep Developer Tools on Top",
+                    &ToggleDevToolsOnTop,
+                )
+                .toggle_state(self.devtools_on_top(cx)),
+            )
+            .child(toolbar_button(
+                "browser-open-in-window",
+                IconName::OpenNewWindow,
+                "Open in a Floating Window",
+                &OpenInFloatingWindow,
+            ))
+            .child(toolbar_button(
+                "browser-open-external",
+                IconName::ArrowUpRight,
+                "Open in Default Browser",
+                &OpenInSystemBrowser,
+            ))
+    }
+
+    fn render_viewport_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        let current = self.viewport;
+        PopoverMenu::new("browser-viewport-menu")
+            .trigger_with_tooltip(
+                Button::new("browser-viewport", current.label()).label_size(LabelSize::Small),
+                Tooltip::text("Preview Size"),
+            )
+            .anchor(gpui::Anchor::TopRight)
+            .menu(move |window, cx| {
+                let this = this.clone();
+                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                    for preset in ViewportPreset::ALL {
+                        let this = this.clone();
+                        menu = menu.toggleable_entry(
+                            preset.label(),
+                            preset == current,
+                            ui::IconPosition::Start,
+                            None,
+                            move |window, cx| {
+                                this.update(cx, |view, cx| view.set_viewport(preset, window, cx))
+                                    .ok();
+                            },
+                        );
+                    }
+                    menu
+                }))
+            })
+    }
+
+    fn render_find_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let find_bar = self.find_bar.clone()?;
+        Some(
+            h_flex()
+                .flex_none()
+                .h_8()
+                .px_2()
+                .gap_1()
+                .border_b_1()
+                .border_color(cx.theme().colors().border)
+                .bg(cx.theme().colors().toolbar_background)
+                .key_context("BrowserFindBar")
+                .on_action(cx.listener(|this, _: &menu::Confirm, _window, cx| this.find(false, cx)))
+                .on_action(
+                    cx.listener(|this, _: &menu::Cancel, window, cx| {
+                        this.close_find_bar(window, cx)
+                    }),
+                )
+                .child(div().flex_1().child(find_bar))
+                .child(toolbar_button(
+                    "browser-find-previous",
+                    IconName::ArrowLeft,
+                    "Previous Match",
+                    &FindPrevious,
+                ))
+                .child(toolbar_button(
+                    "browser-find-next",
+                    IconName::ArrowRight,
+                    "Next Match",
+                    &FindNext,
+                ))
+                .child(
+                    IconButton::new("browser-find-close", IconName::Close)
+                        .icon_size(IconSize::Small)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.close_find_bar(window, cx)),
+                        ),
+                ),
+        )
+    }
+
+    fn render_download_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let download = self.download.clone()?;
+        let name = download
+            .path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".to_string());
+        let (message, color) = match download.succeeded {
+            None => (format!("Downloading {name}…"), Color::Muted),
+            Some(true) => (format!("Downloaded {name}"), Color::Default),
+            Some(false) => (format!("Download of {name} failed"), Color::Error),
+        };
+        let reveal_path = download.path.filter(|_| download.succeeded == Some(true));
+        Some(
+            h_flex()
+                .flex_none()
+                .h_8()
+                .px_2()
+                .gap_2()
+                .border_t_1()
+                .border_color(cx.theme().colors().border)
+                .bg(cx.theme().colors().toolbar_background)
+                .child(Label::new(message).size(LabelSize::Small).color(color))
+                .child(div().flex_1())
+                .when_some(reveal_path, |this, path| {
+                    this.child(
+                        Button::new("browser-download-reveal", "Show in Folder")
+                            .label_size(LabelSize::Small)
+                            .on_click(move |_, _window, cx| cx.reveal_path(&path)),
+                    )
+                })
+                .child(
+                    IconButton::new("browser-download-dismiss", IconName::Close)
+                        .icon_size(IconSize::Small)
+                        .on_click(cx.listener(|this, _, _window, cx| this.dismiss_download(cx))),
+                ),
+        )
+    }
+
+    fn render_page_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = self.native_view_id();
+        let listener = self.native_view_listener(cx);
+        let shows_page = self.shows_page();
+        div()
+            .id("browser-page")
+            .track_focus(&self.page_focus)
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .bg(cx.theme().colors().editor_background)
+            .child(
+                canvas(
+                    move |bounds, window, _cx| window.insert_native_view(id, bounds, listener),
+                    |_, _, _, _| {},
+                )
+                .size_full(),
+            )
+            .when(!shows_page, |this| this.child(self.render_placeholder(cx)))
+    }
+
+    /// What GPUI draws where the page is when the page cannot be shown: before
+    /// it loads, while something is drawn on top of it, or when it failed.
+    fn render_placeholder(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = if let Some(error) = &self.error {
+            v_flex()
+                .gap_2()
+                .items_center()
+                .child(Label::new(error.clone()).color(Color::Error))
+                .child(
+                    Button::new("browser-error-open-external", "Open in Default Browser")
+                        .start_icon(Icon::new(IconName::ArrowUpRight))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(OpenInSystemBrowser), cx)
+                        }),
+                )
+                .into_any_element()
+        } else {
+            Label::new(self.tab_label())
+                .color(Color::Muted)
+                .into_any_element()
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(cx.theme().colors().editor_background)
+            .child(content)
+    }
+}
+
+fn toolbar_button(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    action: &dyn gpui::Action,
+) -> IconButton {
+    let action = action.boxed_clone();
+    IconButton::new(id, icon)
+        .shape(IconButtonShape::Square)
+        .icon_size(IconSize::Small)
+        .tooltip({
+            let action = action.boxed_clone();
+            move |_window, cx| Tooltip::for_action(label, action.as_ref(), cx)
+        })
+        .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+}
+
+impl Render for BrowserView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .key_context("BrowserView")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .on_action(
+                cx.listener(|this, _: &Reload, _window, _cx| this.with_page(|page| page.reload())),
+            )
+            .on_action(
+                cx.listener(|this, _: &Stop, _window, _cx| this.with_page(|page| page.stop())),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoBack, _window, _cx| this.with_page(|page| page.go_back())),
+            )
+            .on_action(cx.listener(|this, _: &GoForward, _window, _cx| {
+                this.with_page(|page| page.go_forward())
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDevToolsOnTop, _window, cx| {
+                this.toggle_devtools_on_top(cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleDevTools, _window, cx| this.toggle_devtools(cx)),
+            )
+            .on_action(cx.listener(|this, _: &OpenInFloatingWindow, _window, cx| {
+                crate::browser_window::open_in_floating_window(this.url.clone(), this.zoom, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenInSystemBrowser, _window, cx| {
+                if crate::browser_url::is_web_url(&this.url) {
+                    cx.open_url(&this.url);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusAddressBar, window, cx| {
+                let address_bar = this.address_bar.clone();
+                window.focus(&address_bar.focus_handle(cx), cx);
+                address_bar.update(cx, |editor, cx| {
+                    editor.select_all(&Default::default(), window, cx)
+                });
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _window, cx| this.zoom_in(cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _window, cx| this.zoom_out(cx)))
+            .on_action(cx.listener(|this, _: &ResetZoom, _window, cx| this.change_zoom(1.0, cx)))
+            .on_action(
+                cx.listener(|this, _: &FindInPage, window, cx| this.open_find_bar(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &FindNext, _window, cx| this.find(false, cx)))
+            .on_action(cx.listener(|this, _: &FindPrevious, _window, cx| this.find(true, cx)))
+            .on_action(
+                cx.listener(|this, _: &Print, _window, _cx| this.with_page(|page| page.print())),
+            )
+            .on_action(
+                cx.listener(|this, _: &RotateViewport, _window, cx| this.rotate_viewport(cx)),
+            )
+            .on_action(cx.listener(|this, _: &ClearBrowsingData, _window, _cx| {
+                this.with_page(|page| page.clear_browsing_data())
+            }))
+            .child(self.render_toolbar(cx))
+            .children(self.render_find_bar(cx))
+            .child(self.render_page_area(cx))
+            .children(self.render_download_bar(cx))
+    }
+}

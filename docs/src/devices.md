@@ -35,9 +35,27 @@ The three exceptions are things you just did in the panel. After **Boot** or **S
 
 Quitting Zode does not shut down the devices you started; they keep running until you stop them. You can boot as many as you like at once. If an emulator fails to start, the message under its row says why when Zode recognises the cause, and **Open log** opens the emulator's own log. Zode keeps the last five logs of each AVD in the `devices` folder inside its log folder.
 
+### Deleting a device
+
+A shut-down simulator or emulator has a trash button. Zode asks first, then deletes the device with every app and all the data on it; this cannot be undone. A simulator is deleted with `xcrun simctl delete`. For an emulator, Zode removes the AVD's `<name>.avd` folder and `<name>.ini` file from the AVD folder, as Android Studio's Device Manager does. It refuses an AVD that is still running, that is a link, or whose files live outside the AVD folder; delete those from Android Studio.
+
 ## Memory
 
-The line under the header counts the running simulators and emulators and the free memory, for example _2 running · 9.5 GB free_. Each one takes about 3 GB. Below 4 GB free the line turns to a warning colour. It is only a warning: Zode never stops you from starting another.
+The line under the header counts the running simulators and emulators and the free memory, for example _2 running · 9.5 GB free_. Each one takes about 3 GB. Below 4 GB free the line turns to a warning colour. It is only a warning: Zode never stops you from starting another. Devices hidden with their project (see below) still run and still use memory; the line counts them, for example _2 running · 1 hidden · 9.5 GB free_.
+
+## Devices follow your project
+
+On macOS, a simulator or emulator belongs to the project that last booted it, ran an app on it, or showed its window. When you switch to another project in the same window, its window is minimized; when you switch back, it returns where it was. The device keeps running the whole time, so the app on it does not restart.
+
+- A device used by two projects belongs to the one that used it last.
+- Closing a project brings its hidden devices back.
+- A hidden device's row says _Hidden — belongs to_ and the project's name.
+- Zode needs **Accessibility** permission to minimize and place each window. Until you allow it, the panel shows **Open Settings**; after you allow Zode in System Settings › Privacy & Security › Accessibility, open the panel again. Zode uses the permission only to read the titles and positions of the Simulator and emulator windows and to minimize and move those windows; it does not read anything else on screen.
+- Without the permission, an emulator is still hidden, as a whole application. Simulators all live in one Simulator application, so they stay on screen.
+- Two simulators with the same name and iOS version cannot be told apart by their windows; they are left as they are, and the row says so.
+- An emulator running inside Android Studio's Running Devices tool has no window of its own, so there is nothing to hide.
+- Turn on `devices_panel.pause_hidden_emulators` to also pause a hidden emulator, so it stops using CPU until its project is back. Turn off `devices_panel.follow_project` to keep every device on screen.
+- Windows and Linux do not have this yet: devices stay on screen there.
 
 ## Physical devices
 
@@ -97,7 +115,7 @@ A run runs the project's own code: the Gradle wrapper (which can download Gradle
 
 - **Expo prebuild**: when the project has no `ios` or `android` folder for the device, Zode asks first. Expo then runs prebuild, which creates the folder and edits `app.json` and `package.json`.
 - **One device per project**: Expo and React Native share Metro's port, so one of their apps runs on one device at a time. Zode checks this inside one window only: two windows on the same project can still collide.
-- **Metro**: for React Native, Zode starts Metro (`npx react-native start`) in its own tab, once per project.
+- **Metro**: for React Native, Zode starts Metro (`npx react-native start`) in its own tab, once per project. When port 8081 is already taken, for example by another project's Metro still running in the background, Zode does not start a second one and says so on the device's row; stop the other Metro first if the app should load this project. Only port 8081 is checked.
 - **Flutter** runs on several devices at once. Pressing Ctrl-C in its tab stops `flutter run` and closes the app on the device; press `d` instead to detach and leave the app running.
 
 ### Android (Gradle) and Xcode
@@ -113,7 +131,7 @@ Stopping the task or closing its tab stops the command line tool, not always the
 
 ## Limits
 
-- The devices are not embedded in Zode; they open in their own windows.
+- The devices are not embedded in Zode; they open in their own windows, which Zode hides and brings back as you switch projects on macOS.
 - iOS simulators and iPhones need macOS. On Windows and Linux the iOS groups are hidden.
 - Only projects on this computer are supported.
 - Zode does not install SDKs, create AVDs or accept licences.
@@ -121,10 +139,12 @@ Stopping the task or closing its tab stops the command line tool, not always the
 
 ## Settings
 
-| Setting                       | Default | What it does                                |
-| ----------------------------- | ------- | ------------------------------------------- |
-| `devices_panel.button`        | `true`  | Show the phone icon in the right dock.      |
-| `devices_panel.default_width` | `320`   | The width of the panel when it first opens. |
+| Setting                                | Default | What it does                                                                |
+| -------------------------------------- | ------- | --------------------------------------------------------------------------- |
+| `devices_panel.button`                 | `true`  | Show the phone icon in the right dock.                                      |
+| `devices_panel.default_width`          | `320`   | The width of the panel when it first opens.                                 |
+| `devices_panel.follow_project`         | `true`  | Hide the device windows of other projects when you switch projects (macOS). |
+| `devices_panel.pause_hidden_emulators` | `false` | Also pause an emulator while it is hidden.                                  |
 
 See [All Settings](./reference/all-settings.md) for how to change them.
 

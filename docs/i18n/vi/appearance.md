@@ -139,6 +139,19 @@ hiện **99+** khi trên chín mươi chín, và rê chuột lên ô sẽ nêu s
 không theo dõi thì không được đếm. Chấm báo dự án đang đánh chỉ mục lại sau
 khi thức dậy nằm ở góc dưới bên phải.
 
+### Chọn nút hiện trên rail
+
+Chuột phải vào chỗ trống trên rail, hoặc vào một nút, để thấy danh sách mọi nút
+rail có thể hiện. Bỏ tick để gỡ nút khỏi rail, tick lại để nó quay về; khối nào
+bị gỡ hết nút thì biến mất. Ô project và nút agent vẫn giữ menu chuột phải
+riêng. Lựa chọn được lưu ở `hidden_rail_buttons`:
+
+```json [settings]
+{
+  "hidden_rail_buttons": ["containers", "github"]
+}
+```
+
 ## Tiếp theo
 
 - [All Settings](./reference/all-settings.md) — Tài liệu tham khảo đầy đủ về cài đặt

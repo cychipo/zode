@@ -272,6 +272,16 @@ impl FloatingPane {
         });
     }
 
+    /// A blank browser, as a tab of this window. Its page is drawn above the
+    /// window like any native view, and hidden while a menu covers it.
+    pub(crate) fn open_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.active_pane.clone();
+        let view = browser_ui::new_blank_browser(window, cx);
+        pane.update(cx, |pane, cx| {
+            pane.add_item(Box::new(view), true, true, None, window, cx);
+        });
+    }
+
     /// One of the container engines, pre-selected, as a tab of this window.
     ///
     /// `self.workspace.clone()` is passed through rather than left `None`:

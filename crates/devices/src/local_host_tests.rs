@@ -1,7 +1,9 @@
 #[cfg(unix)]
 use std::time::Duration;
 
-use crate::host::{ToolFailure, ToolInvocation, ToolRunner, ensure_absolute_program};
+use crate::host::{
+    HostSystem as _, ToolFailure, ToolInvocation, ToolRunner, ensure_absolute_program,
+};
 use crate::local_host::LocalHost;
 
 /// The tests describe Mac and Linux hosts with paths like `/usr/bin/xcrun`
@@ -277,4 +279,16 @@ fn ids_that_would_signal_zode_itself_or_everything_are_refused() {
             "{process_id}"
         );
     }
+}
+
+/// Only the listening half: once the listener is dropped the port can still
+/// be held by a child another test forks meanwhile, since macOS marks a new
+/// socket close-on-exec in a second step. The panel tests cover a free port.
+#[test]
+fn a_port_with_a_server_on_it_counts_as_listening() {
+    let host = LocalHost::new();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("binds a free port");
+    let port = listener.local_addr().expect("has an address").port();
+
+    assert!(host.is_local_port_listening(port));
 }

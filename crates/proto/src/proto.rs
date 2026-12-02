@@ -402,6 +402,22 @@ messages!(
     (GetRemoteProfilingDataResponse, Background),
     (GetProjectFootprint, Background),
     (GetProjectFootprintResponse, Background),
+    (ProbeConnection, Background),
+    (ProbeConnectionResponse, Background),
+    (ResolveExecutionMirror, Background),
+    (ResolveExecutionMirrorResponse, Background),
+    (GetMirrorManifest, Background),
+    (GetMirrorManifestResponse, Background),
+    (WriteMirrorFiles, Background),
+    (DeleteMirrorPaths, Background),
+    (SpawnHostProcess, Background),
+    (HostProcessInput, Background),
+    (HostProcessOutput, Background),
+    (HostProcessExited, Background),
+    (KillHostProcess, Background),
+    (ReadHostFile, Background),
+    (ReadHostFileResponse, Background),
+    (ConnectHostPort, Background),
 );
 
 request_messages!(
@@ -627,6 +643,14 @@ request_messages!(
     (KillKernel, Ack),
     (GetRemoteProfilingData, GetRemoteProfilingDataResponse),
     (GetProjectFootprint, GetProjectFootprintResponse),
+    (ProbeConnection, ProbeConnectionResponse),
+    (ResolveExecutionMirror, ResolveExecutionMirrorResponse),
+    (GetMirrorManifest, GetMirrorManifestResponse),
+    (WriteMirrorFiles, Ack),
+    (DeleteMirrorPaths, Ack),
+    (SpawnHostProcess, Ack),
+    (ReadHostFile, ReadHostFileResponse),
+    (ConnectHostPort, Ack),
 );
 
 lsp_messages!(
@@ -840,7 +864,19 @@ entity_messages!(
     FindSearchCandidatesCancelled,
     DownloadFileByPath,
     GetRemoteProfilingData,
-    GetProjectFootprint
+    GetProjectFootprint,
+    ProbeConnection,
+    ResolveExecutionMirror,
+    GetMirrorManifest,
+    WriteMirrorFiles,
+    DeleteMirrorPaths,
+    SpawnHostProcess,
+    HostProcessInput,
+    HostProcessOutput,
+    HostProcessExited,
+    KillHostProcess,
+    ReadHostFile,
+    ConnectHostPort
 );
 
 entity_messages!(

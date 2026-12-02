@@ -391,6 +391,25 @@ async fn react_native_starts_metro_once_per_project(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn metro_is_not_started_again_when_its_port_is_taken(cx: &mut TestAppContext) {
+    init_test(cx);
+    let rig = both_booted();
+    add_react_native_app(&rig.host, "/app");
+    // Another project's Metro, or one started by hand, holds the port.
+    rig.host.set_local_port_listening(8081, true);
+    let (panel, terminals, cx) = run_panel(cx, &rig, &["/app"], Trust::Only(&["/app"])).await;
+    open(&panel, cx);
+
+    click_run(&panel, &key(SIMULATOR_A), cx);
+
+    let lines = terminals.command_lines();
+    assert_eq!(lines.len(), 1, "only the run, no second Metro: {lines:?}");
+    assert!(lines[0].contains(&"run-ios".to_string()));
+    let note = error_of(&panel, &key(SIMULATOR_A), cx);
+    assert!(note.contains("8081"), "{note}");
+}
+
+#[gpui::test]
 async fn no_fitting_app_means_no_run_button(cx: &mut TestAppContext) {
     init_test(cx);
     let rig = both_booted();

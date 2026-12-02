@@ -139,6 +139,20 @@ reads **99+** above ninety-nine, and hovering the square names the exact count. 
 is not tracking are not counted. The dot that shows a project re-indexing after
 it wakes sits in the bottom-right corner.
 
+### Choosing the rail's buttons
+
+Right-click an empty part of the rail, or one of its buttons, to list every
+button it can show. Untick a button to take it off the rail and tick it to bring
+it back; a block with all its buttons taken off disappears. Project squares and
+agent buttons keep their own right-click menus. The choice is saved as
+`hidden_rail_buttons`:
+
+```json [settings]
+{
+  "hidden_rail_buttons": ["containers", "github"]
+}
+```
+
 ## What's Next
 
 - [All Settings](./reference/all-settings.md) — Complete settings reference

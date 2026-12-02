@@ -35,9 +35,27 @@ Ba ngoại lệ là những việc bạn vừa làm ngay trong bảng. Sau **Boo
 
 Thoát Zode không tắt các máy bạn đã bật; chúng chạy tiếp cho tới khi bạn tắt. Bạn bật được bao nhiêu máy cùng lúc cũng được. Nếu emulator không khởi động được, thông báo dưới dòng của nó nêu nguyên nhân khi Zode nhận ra, và **Open log** mở log của chính emulator. Zode giữ năm log gần nhất của mỗi AVD trong thư mục `devices` nằm trong thư mục log của Zode.
 
+### Xóa máy
+
+Simulator hoặc emulator đang tắt có nút thùng rác. Zode hỏi lại trước, rồi xóa máy cùng mọi app và toàn bộ dữ liệu trên đó; không thể hoàn tác. Simulator được xóa bằng `xcrun simctl delete`. Với emulator, Zode xóa thư mục `<tên>.avd` và file `<tên>.ini` trong thư mục AVD, như Device Manager của Android Studio vẫn làm. Zode từ chối xóa AVD đang chạy, AVD là symlink, hoặc AVD có file nằm ngoài thư mục AVD; những máy đó hãy xóa trong Android Studio.
+
 ## Bộ nhớ
 
-Dòng dưới đầu bảng đếm số simulator và emulator đang chạy cùng bộ nhớ còn trống, ví dụ _2 running · 9.5 GB free_. Mỗi máy ngốn khoảng 3 GB. Còn dưới 4 GB thì dòng này chuyển sang màu cảnh báo. Chỉ là cảnh báo: Zode không bao giờ cản bạn bật thêm máy.
+Dòng dưới đầu bảng đếm số simulator và emulator đang chạy cùng bộ nhớ còn trống, ví dụ _2 running · 9.5 GB free_. Mỗi máy ngốn khoảng 3 GB. Còn dưới 4 GB thì dòng này chuyển sang màu cảnh báo. Chỉ là cảnh báo: Zode không bao giờ cản bạn bật thêm máy. Máy bị ẩn theo project (xem bên dưới) vẫn chạy và vẫn chiếm bộ nhớ; dòng này đếm cả chúng, ví dụ _2 running · 1 hidden · 9.5 GB free_.
+
+## Máy đi theo project
+
+Trên macOS, mỗi simulator hoặc emulator thuộc về project gần nhất đã bật nó, chạy app trên nó, hoặc mở cửa sổ của nó. Khi bạn chuyển sang project khác trong cùng cửa sổ Zode, cửa sổ máy đó được thu nhỏ xuống Dock; quay lại thì nó hiện về đúng chỗ cũ. Máy vẫn chạy suốt, nên app trên máy không phải khởi động lại.
+
+- Máy mà hai project cùng dùng thuộc về project dùng sau cùng.
+- Đóng một project thì các máy đang ẩn của nó hiện lại.
+- Dòng của máy đang ẩn ghi _Hidden — belongs to_ kèm tên project.
+- Zode cần quyền **Accessibility** để thu nhỏ và đặt lại vị trí từng cửa sổ. Khi chưa có quyền, bảng hiện nút **Open Settings**; cấp quyền cho Zode trong System Settings › Privacy & Security › Accessibility xong thì mở lại bảng. Zode chỉ dùng quyền này để đọc tiêu đề và vị trí cửa sổ Simulator và emulator, rồi thu nhỏ hoặc di chuyển đúng các cửa sổ đó; nó không đọc gì khác trên màn hình.
+- Không có quyền thì emulator vẫn được ẩn, nhưng ẩn cả ứng dụng. Mọi simulator nằm chung một ứng dụng Simulator, nên chúng vẫn ở trên màn hình.
+- Hai simulator trùng cả tên lẫn phiên bản iOS thì không phân biệt được qua cửa sổ; Zode để nguyên chúng và ghi rõ trên dòng của máy.
+- Emulator chạy bên trong Running Devices của Android Studio không có cửa sổ riêng, nên không có gì để ẩn.
+- Bật `devices_panel.pause_hidden_emulators` để tạm dừng luôn emulator bị ẩn, cho nó thôi tốn CPU tới khi project của nó quay lại. Tắt `devices_panel.follow_project` nếu muốn mọi máy luôn ở trên màn hình.
+- Windows và Linux chưa có tính năng này: máy vẫn ở trên màn hình như cũ.
 
 ## Máy thật
 
@@ -97,7 +115,7 @@ Chạy app là chạy mã của chính project: Gradle wrapper (có thể tải 
 
 - **Expo prebuild**: project chưa có thư mục `ios` hoặc `android` cho máy đó thì Zode hỏi trước. Sau đó Expo chạy prebuild, tạo thư mục ấy và sửa `app.json`, `package.json`.
 - **Mỗi project một máy**: Expo và React Native dùng chung cổng của Metro, nên app của chúng chỉ chạy trên một máy mỗi lúc. Zode chỉ kiểm điều này trong một cửa sổ: hai cửa sổ cùng mở một project vẫn có thể giành nhau.
-- **Metro**: với React Native, Zode tự bật Metro (`npx react-native start`) ở tab riêng, mỗi project một lần.
+- **Metro**: với React Native, Zode tự bật Metro (`npx react-native start`) ở tab riêng, mỗi project một lần. Khi cổng 8081 đã bị chiếm, chẳng hạn bởi Metro của project khác còn chạy nền, Zode không bật Metro thứ hai và ghi lý do trên dòng của máy; muốn app tải đúng project này thì tắt Metro kia trước. Zode chỉ kiểm cổng 8081.
 - **Flutter** chạy được trên nhiều máy cùng lúc. Bấm Ctrl-C trong tab sẽ dừng `flutter run` và tắt luôn app trên máy; muốn giữ app chạy thì bấm `d` để tách ra.
 
 ### Android (Gradle) và Xcode
@@ -113,7 +131,7 @@ Dừng task hay đóng tab chỉ dừng công cụ dòng lệnh, không phải l
 
 ## Giới hạn
 
-- Máy không được nhúng vào Zode; chúng mở trong cửa sổ riêng.
+- Máy không được nhúng vào Zode; chúng mở trong cửa sổ riêng, và trên macOS Zode ẩn hoặc hiện lại các cửa sổ đó khi bạn đổi project.
 - Simulator iOS và iPhone cần macOS. Trên Windows và Linux, các nhóm iOS bị ẩn.
 - Chỉ hỗ trợ dự án nằm trên máy này.
 - Zode không cài SDK, không tạo AVD và không chấp nhận giấy phép.
@@ -121,10 +139,12 @@ Dừng task hay đóng tab chỉ dừng công cụ dòng lệnh, không phải l
 
 ## Cài đặt
 
-| Cài đặt                       | Mặc định | Tác dụng                              |
-| ----------------------------- | -------- | ------------------------------------- |
-| `devices_panel.button`        | `true`   | Hiện icon điện thoại ở dock bên phải. |
-| `devices_panel.default_width` | `320`    | Chiều rộng của bảng khi mở lần đầu.   |
+| Cài đặt                                | Mặc định | Tác dụng                                                    |
+| -------------------------------------- | -------- | ----------------------------------------------------------- |
+| `devices_panel.button`                 | `true`   | Hiện icon điện thoại ở dock bên phải.                       |
+| `devices_panel.default_width`          | `320`    | Chiều rộng của bảng khi mở lần đầu.                         |
+| `devices_panel.follow_project`         | `true`   | Ẩn cửa sổ máy của project khác khi bạn đổi project (macOS). |
+| `devices_panel.pause_hidden_emulators` | `false`  | Tạm dừng luôn emulator trong lúc nó bị ẩn.                  |
 
 Xem [Tất cả cài đặt](./reference/all-settings.md) để biết cách đổi.
 

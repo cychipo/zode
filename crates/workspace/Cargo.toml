@@ -67,6 +67,7 @@ telemetry.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
 ui.workspace = true
+url.workspace = true
 util.workspace = true
 uuid.workspace = true
 vim_mode_setting.workspace = true
@@ -76,6 +77,7 @@ zode_actions.workspace = true
 windows.workspace = true
 
 [dev-dependencies]
+ui = { workspace = true, features = ["test-support"] }
 client = { workspace = true, features = ["test-support"] }
 db = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }

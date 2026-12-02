@@ -528,14 +528,19 @@ pub fn reset_buffer_font_size(cx: &mut App) {
 
 #[allow(missing_docs)]
 pub fn setup_ui_font(window: &mut Window, cx: &mut App) -> gpui::Font {
-    let (ui_font, ui_font_size) = {
-        let theme_settings = ThemeSettings::get_global(cx);
-        let font = theme_settings.ui_font.clone();
-        (font, theme_settings.ui_font_size(cx))
-    };
-
+    let (ui_font, ui_font_size) = ui_font_and_size(cx);
     window.set_rem_size(ui_font_size);
     ui_font
+}
+
+/// The UI font and its size, for a view that scopes them itself rather than
+/// setting the window's rem the way the workspace root does.
+pub fn ui_font_and_size(cx: &App) -> (gpui::Font, Pixels) {
+    let theme_settings = ThemeSettings::get_global(cx);
+    (
+        theme_settings.ui_font.clone(),
+        theme_settings.ui_font_size(cx),
+    )
 }
 
 /// Sets the adjusted UI font size.

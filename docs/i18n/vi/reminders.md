@@ -20,6 +20,11 @@ Linux) rồi bật **Zode Reminders**, hoặc đặt trong file settings:
 }
 ```
 
+Windows để icon của ứng dụng mới trong phần khay bị ẩn, dưới mũi tên **^**
+cạnh đồng hồ; kéo nó ra thanh tác vụ để luôn thấy. Lệnh
+`reminders: toggle reminders panel` trong command palette mở đúng bảng đó trên
+mọi hệ điều hành, có icon hay không đều được.
+
 Bảng mở ra gồm đồng hồ tập trung và mỗi loại nhắc một thẻ, thẻ nào
 cũng có công tắc và chu kỳ riêng. Bảng không nhận bàn phím, nên
 chu kỳ được chỉnh bằng nút **−** và **+**, mỗi lần năm phút;

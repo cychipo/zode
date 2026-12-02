@@ -9,7 +9,7 @@ use devices::{
     AndroidSdk, Device, DeviceKey, DeviceKind, DeviceState, HostSystem, PairingCode,
     WirelessAddress,
 };
-use gpui::{AppContext as _, Context, Task, Window};
+use gpui::{AppContext as _, Context, PromptLevel, Task, Window};
 use util::ResultExt as _;
 use workspace::OpenOptions;
 
@@ -34,6 +34,17 @@ pub(crate) fn offers(kind: &OperationKind, device: &Device) -> bool {
         }
     };
     offered && plan_for(kind, device, Vec::new()).is_some()
+}
+
+/// Only a simulator or an AVD that is shut down: a running one holds its
+/// files, and a phone is not Zode's to remove.
+pub(crate) fn offers_delete(device: &Device) -> bool {
+    device.state == DeviceState::Shutdown
+        && matches!(
+            (&device.key, device.kind),
+            (DeviceKey::Simulator(_), DeviceKind::IosSimulator)
+                | (DeviceKey::Avd(_), DeviceKind::AndroidEmulator)
+        )
 }
 
 fn locate_sdk(host: &dyn HostSystem) -> anyhow::Result<AndroidSdk> {
@@ -82,6 +93,88 @@ impl DevicesPanel {
 
     pub(crate) fn show_simulator_window(&mut self, key: &DeviceKey, cx: &mut Context<Self>) {
         self.begin(key, OperationKind::ShowWindow, cx);
+    }
+
+    /// Asks first: deleting removes the device with every app and all its data.
+    pub(crate) fn delete_device(
+        &mut self,
+        key: &DeviceKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_supported(cx)
+            || self.deleting.contains(key)
+            || self.operations.contains_key(key)
+            || self.has_running_stray(key)
+        {
+            return;
+        }
+        let Some(device) = self.find_device(key).filter(|device| offers_delete(device)) else {
+            return;
+        };
+        let what = match device.kind {
+            DeviceKind::IosSimulator => "simulator",
+            _ => "emulator",
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Delete {}?", device.name),
+            Some(&format!(
+                "This removes the {what} with every app and all the data on it. It cannot be undone."
+            )),
+            &["Delete", "Cancel"],
+            cx,
+        );
+        let key = key.clone();
+        let host = self.host.clone();
+        let runner = self.runner.clone();
+        cx.spawn(async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let started = this
+                .update(cx, |this, cx| {
+                    // The device may have been booted, or deleted from a second
+                    // prompt, while this one was open.
+                    let still_offered = this.find_device(&key).is_some_and(offers_delete)
+                        && !this.operations.contains_key(&key);
+                    if !still_offered || !this.deleting.insert(key.clone()) {
+                        return false;
+                    }
+                    this.device_errors.remove(&key);
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !started {
+                return;
+            }
+            let deleted = cx
+                .background_spawn({
+                    let key = key.clone();
+                    async move { delete(&*host, &*runner, &key).await }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.deleting.remove(&key);
+                match deleted {
+                    Ok(()) => {
+                        this.remove_device(&key);
+                        this.recount_running(None);
+                    }
+                    Err(error) => {
+                        let home = this.host.home_dir();
+                        this.device_errors.insert(
+                            key.clone(),
+                            DeviceError::new(shorten_home(&format!("{error:#}"), home.as_deref())),
+                        );
+                    }
+                }
+                cx.notify();
+            })
+            .log_err();
+        })
+        .detach();
     }
 
     fn begin(&mut self, key: &DeviceKey, kind: OperationKind, cx: &mut Context<Self>) {
@@ -184,6 +277,11 @@ impl DevicesPanel {
         let ready = self
             .find_device(key)
             .is_some_and(|device| device.state == DeviceState::Running);
+        if ready {
+            self.claim_device(key, cx);
+        } else {
+            self.forget_stopped_devices(cx);
+        }
         for waiter in operation.waiters {
             waiter.send(ready).ok();
         }
@@ -212,5 +310,25 @@ impl DevicesPanel {
                     .detach_and_log_err(cx);
             })
             .log_err();
+    }
+}
+
+async fn delete(
+    host: &dyn HostSystem,
+    runner: &dyn devices::ToolRunner,
+    key: &DeviceKey,
+) -> anyhow::Result<()> {
+    match key {
+        DeviceKey::Simulator(udid) => devices::delete_simulator(runner, udid).await,
+        DeviceKey::Avd(avd_name) => {
+            let avd_home = locate_sdk(host)
+                .ok()
+                .and_then(|sdk| sdk.avd_home)
+                .context("The folder of the Android virtual devices was not found.")?;
+            devices::delete_avd(host, &avd_home, avd_name)
+        }
+        DeviceKey::AndroidSerial(_) | DeviceKey::IosDevice(_) => {
+            anyhow::bail!("Only simulators and emulators can be deleted.")
+        }
     }
 }

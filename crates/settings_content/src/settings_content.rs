@@ -142,6 +142,9 @@ pub struct SettingsContent {
     /// The settings for the image viewer.
     pub image_viewer: Option<ImageViewerSettingsContent>,
 
+    /// The settings for the in-IDE browser.
+    pub browser: Option<BrowserSettingsContent>,
+
     pub repl: Option<ReplSettingsContent>,
 
     /// Whether or not to enable Helix mode.
@@ -1233,6 +1236,57 @@ pub enum ImageFileSizeUnit {
     Binary,
     /// Displays file size in decimal units (e.g., KB, MB).
     Decimal,
+}
+
+/// The settings for the in-IDE browser.
+#[with_fallible_options]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, Default, PartialEq)]
+pub struct BrowserSettingsContent {
+    /// Where links clicked in the terminal, the editor and previews open.
+    ///
+    /// Default: "ide"
+    pub open_links_in: Option<OpenLinksIn>,
+    /// Minutes a hidden browser tab keeps its page alive before the page is
+    /// released to free memory; it reloads when the tab is shown again. 0 keeps
+    /// hidden pages alive.
+    ///
+    /// Default: 10
+    pub unload_hidden_tabs_after_minutes: Option<u64>,
+    /// The search address for text typed into the address bar that is not an
+    /// address. `%s` is replaced with the query.
+    ///
+    /// Default: "https://duckduckgo.com/?q=%s"
+    pub search_url: Option<String>,
+    /// Whether a link to `localhost` clicked in a remote project is forwarded
+    /// over the project's SSH connection, so it opens the remote server rather
+    /// than whatever runs on this computer.
+    ///
+    /// Default: true
+    pub forward_remote_localhost: Option<bool>,
+}
+
+#[with_fallible_options]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    Default,
+    PartialEq,
+    Eq,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenLinksIn {
+    /// Opens links in a browser tab inside the IDE.
+    #[default]
+    Ide,
+    /// Opens links in the system's default browser.
+    System,
 }
 
 #[with_fallible_options]

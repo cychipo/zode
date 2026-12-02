@@ -52,10 +52,15 @@ actions!(
     ]
 );
 
+/// Makes the terminal a task runs in, for the project it belongs to.
+type CreateTaskTerminal =
+    Box<dyn FnOnce(&Entity<Project>, &mut App) -> Task<Result<Entity<Terminal>>>>;
+
 pub fn init(cx: &mut App) {
     cx.observe_new(
         |workspace: &mut Workspace, _window, _: &mut Context<Workspace>| {
             workspace.register_action(TerminalPanel::new_terminal);
+            workspace.register_action(TerminalPanel::new_terminal_on_host);
             workspace.register_action(TerminalPanel::open_terminal);
             workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
                 if is_enabled_in_workspace(workspace, cx) {
@@ -157,19 +162,42 @@ impl TerminalPanel {
                     .child(
                         PopoverMenu::new("terminal-tab-bar-popover-menu")
                             .trigger_with_tooltip(
-                                IconButton::new("plus", IconName::Plus).icon_size(IconSize::Small),
+                                IconButton::new("plus", IconName::Plus)
+                                    .icon_size(IconSize::Small)
+                                    .icon_color(Color::Muted),
                                 Tooltip::text("New…"),
                             )
                             .anchor(Anchor::TopRight)
                             .with_handle(pane.new_item_context_menu_handle.clone())
                             .menu(move |window, cx| {
                                 let focus_handle = focus_handle.clone();
+                                let host_names = execution_host::ExecutionHosts::try_global(cx)
+                                    .map(|hosts| {
+                                        hosts.update(cx, |hosts, cx| {
+                                            // Read now, refreshed for the next time the menu opens.
+                                            let names = hosts.paired_host_names().to_vec();
+                                            hosts.refresh_paired_hosts(cx);
+                                            names
+                                        })
+                                    })
+                                    .unwrap_or_default();
                                 let menu = ContextMenu::build(window, cx, |menu, _, _| {
                                     menu.context(focus_handle.clone())
                                         .action(
                                             "New Terminal",
                                             workspace::NewTerminal::default().boxed_clone(),
                                         )
+                                        .map(|menu| {
+                                            host_names.into_iter().fold(menu, |menu, host| {
+                                                menu.action(
+                                                    format!("New Terminal on {host}"),
+                                                    zode_actions::execution_host::NewTerminalOnHost {
+                                                        host,
+                                                    }
+                                                    .boxed_clone(),
+                                                )
+                                            })
+                                        })
                                         // We want the focus to go back to terminal panel once task modal is dismissed,
                                         // hence we focus that first. Otherwise, we'd end up without a focused element, as
                                         // context menu will be gone the moment we spawn the modal.
@@ -187,7 +215,8 @@ impl TerminalPanel {
                         PopoverMenu::new("terminal-pane-tab-bar-split")
                             .trigger_with_tooltip(
                                 IconButton::new("terminal-pane-split", IconName::Split)
-                                    .icon_size(IconSize::Small),
+                                    .icon_size(IconSize::Small)
+                                    .icon_color(Color::Muted),
                                 Tooltip::text("Split Pane"),
                             )
                             .anchor(Anchor::TopRight)
@@ -212,6 +241,7 @@ impl TerminalPanel {
                         let zoomed = pane.is_zoomed();
                         IconButton::new("toggle_zoom", IconName::Maximize)
                             .icon_size(IconSize::Small)
+                            .icon_color(Color::Muted)
                             .toggle_state(zoomed)
                             .selected_icon(IconName::Minimize)
                             .on_click(cx.listener(|pane, _, window, cx| {
@@ -568,35 +598,93 @@ impl TerminalPanel {
             return Task::ready(Err(anyhow!("cannot spawn tasks as a guest")));
         }
 
-        let remote_client = project.remote_client();
-        let is_windows = project.path_style(cx).is_windows();
-        let remote_shell = remote_client
-            .as_ref()
-            .and_then(|remote_client| remote_client.read(cx).shell());
+        let on_host = task.executor.clone().map(|host| (host, task.clone()));
+        let (task, create_terminal): (SpawnInTerminal, CreateTaskTerminal) =
+            if let Some((host, task)) = on_host.clone() {
+                // The reuse and replace rules below are the same for a task that
+                // runs on another machine; only the way its terminal is made
+                // differs, and the machine's own shell prepares its command.
+                let creating = task.clone();
+                (
+                    task,
+                    Box::new(move |project, cx| {
+                        execution_host::spawn_task_on_host(
+                            project,
+                            &host,
+                            creating,
+                            Box::new(prepare_task_for_spawn),
+                            cx,
+                        )
+                    }),
+                )
+            } else {
+                let remote_client = project.remote_client();
+                let is_windows = project.path_style(cx).is_windows();
+                let remote_shell = remote_client
+                    .as_ref()
+                    .and_then(|remote_client| remote_client.read(cx).shell());
 
-        let shell = if let Some(remote_shell) = remote_shell
-            && task.shell == Shell::System
-        {
-            Shell::Program(remote_shell)
-        } else {
-            task.shell.clone()
+                let shell = if let Some(remote_shell) = remote_shell
+                    && task.shell == Shell::System
+                {
+                    Shell::Program(remote_shell)
+                } else {
+                    task.shell.clone()
+                };
+
+                let task = prepare_task_for_spawn(task, &shell, is_windows);
+                let creating = task.clone();
+                (
+                    task,
+                    Box::new(move |project, cx| {
+                        project.update(cx, |project, cx| project.create_terminal_task(creating, cx))
+                    }),
+                )
+            };
+
+        let spawning = self.spawn_prepared_task(task, create_terminal, window, cx);
+        let Some((host, task)) = on_host else {
+            return spawning;
         };
+        // When that machine cannot be used, say why and offer to run it here.
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let error = match spawning.await {
+                Ok(terminal) => return Ok(terminal),
+                Err(error) => error,
+            };
+            workspace
+                .update(cx, |workspace, cx| {
+                    show_host_failure(workspace, &host, task, &error, cx)
+                })
+                .ok();
+            Err(error)
+        })
+    }
 
-        let task = prepare_task_for_spawn(task, &shell, is_windows);
-
+    /// Runs `task` in the terminal `create_terminal` makes: a new one, or the
+    /// one of an earlier run of the same task, as the task's settings say.
+    fn spawn_prepared_task(
+        &mut self,
+        task: SpawnInTerminal,
+        create_terminal: CreateTaskTerminal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<WeakEntity<Terminal>>> {
         if task.allow_concurrent_runs && task.use_new_terminal {
-            return self.spawn_in_new_terminal(task, window, cx);
+            return self.spawn_in_new_terminal(task, create_terminal, window, cx);
         }
 
         let mut terminals_for_task = self.terminals_for_task(&task.full_label, cx);
         let Some(existing) = terminals_for_task.pop() else {
-            return self.spawn_in_new_terminal(task, window, cx);
+            return self.spawn_in_new_terminal(task, create_terminal, window, cx);
         };
 
         let (existing_item_index, task_pane, existing_terminal) = existing;
         if task.allow_concurrent_runs {
             return self.replace_terminal(
                 task,
+                create_terminal,
                 task_pane,
                 existing_item_index,
                 existing_terminal,
@@ -613,10 +701,11 @@ impl TerminalPanel {
                 wait_for_terminals_tasks(terminals_for_task, cx).await;
                 let task = terminal_panel.update_in(cx, |terminal_panel, window, cx| {
                     if task.use_new_terminal {
-                        terminal_panel.spawn_in_new_terminal(task, window, cx)
+                        terminal_panel.spawn_in_new_terminal(task, create_terminal, window, cx)
                     } else {
                         terminal_panel.replace_terminal(
                             task,
+                            create_terminal,
                             task_pane,
                             existing_item_index,
                             existing_terminal,
@@ -637,6 +726,7 @@ impl TerminalPanel {
     fn spawn_in_new_terminal(
         &mut self,
         spawn_task: SpawnInTerminal,
+        create_terminal: CreateTaskTerminal,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<WeakEntity<Terminal>>> {
@@ -646,12 +736,10 @@ impl TerminalPanel {
             RevealTarget::Center => self
                 .workspace
                 .update(cx, |workspace, cx| {
-                    Self::add_center_terminal(workspace, window, cx, |project, cx| {
-                        project.create_terminal_task(spawn_task, cx)
-                    })
+                    Self::add_center_terminal_with(workspace, window, cx, create_terminal)
                 })
                 .unwrap_or_else(|e| Task::ready(Err(e))),
-            RevealTarget::Dock => self.add_terminal_task(spawn_task, reveal, window, cx),
+            RevealTarget::Dock => self.add_terminal_with(create_terminal, reveal, window, cx),
         }
     }
 
@@ -768,6 +856,18 @@ impl TerminalPanel {
         ) -> Task<Result<Entity<Terminal>>>
         + 'static,
     ) -> Task<Result<WeakEntity<Terminal>>> {
+        Self::add_center_terminal_with(workspace, window, cx, move |project, cx| {
+            project.update(cx, create_terminal)
+        })
+    }
+
+    fn add_center_terminal_with(
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+        create_terminal: impl FnOnce(&Entity<Project>, &mut App) -> Task<Result<Entity<Terminal>>>
+        + 'static,
+    ) -> Task<Result<WeakEntity<Terminal>>> {
         if !is_enabled_in_workspace(workspace, cx) {
             return Task::ready(Err(anyhow!(
                 "terminal not yet supported for remote projects"
@@ -775,7 +875,10 @@ impl TerminalPanel {
         }
         let project = workspace.project().downgrade();
         cx.spawn_in(window, async move |workspace, cx| {
-            let terminal = project.update(cx, create_terminal)?.await?;
+            let project = project
+                .upgrade()
+                .ok_or_else(|| anyhow!("the project was closed"))?;
+            let terminal = cx.update(|_, cx| create_terminal(&project, cx))?.await?;
 
             workspace.update_in(cx, |workspace, window, cx| {
                 let terminal_view = cx.new(|cx| {
@@ -801,6 +904,25 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<WeakEntity<Terminal>>> {
+        self.add_terminal_with(
+            move |project, cx| {
+                project.update(cx, |project, cx| project.create_terminal_task(task, cx))
+            },
+            reveal_strategy,
+            window,
+            cx,
+        )
+    }
+
+    /// Adds to the panel the terminal `create_terminal` makes for the project.
+    fn add_terminal_with(
+        &mut self,
+        create_terminal: impl FnOnce(&Entity<Project>, &mut App) -> Task<Result<Entity<Terminal>>>
+        + 'static,
+        reveal_strategy: RevealStrategy,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<WeakEntity<Terminal>>> {
         let workspace = self.workspace.clone();
         cx.spawn_in(window, async move |terminal_panel, cx| {
             if workspace.update(cx, |workspace, cx| !is_enabled_in_workspace(workspace, cx))? {
@@ -811,9 +933,17 @@ impl TerminalPanel {
                 terminal_panel.active_pane.clone()
             })?;
             let project = workspace.read_with(cx, |workspace, _| workspace.project().clone())?;
-            let terminal = project
-                .update(cx, |project, cx| project.create_terminal_task(task, cx))
-                .await?;
+            let created = cx.update(|_, cx| create_terminal(&project, cx))?.await;
+            let terminal = match created {
+                Ok(terminal) => terminal,
+                Err(error) => {
+                    terminal_panel.update(cx, |terminal_panel, _| {
+                        terminal_panel.pending_terminals_to_add =
+                            terminal_panel.pending_terminals_to_add.saturating_sub(1);
+                    })?;
+                    return Err(error);
+                }
+            };
             let result = workspace.update_in(cx, |workspace, window, cx| {
                 let terminal_view = Box::new(cx.new(|cx| {
                     TerminalView::new(
@@ -850,6 +980,45 @@ impl TerminalPanel {
             })?;
             result
         })
+    }
+
+    fn new_terminal_on_host(
+        workspace: &mut Workspace,
+        action: &zode_actions::execution_host::NewTerminalOnHost,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let Some(terminal_panel) = workspace.panel::<Self>(cx) else {
+            return;
+        };
+        let host = action.host.clone();
+        let directory = default_working_directory(workspace, cx);
+        let opened = terminal_panel.update(cx, |terminal_panel, cx| {
+            terminal_panel.add_terminal_with(
+                {
+                    let host = host.clone();
+                    move |project, cx| {
+                        execution_host::open_shell_on_host(project, &host, directory, cx)
+                    }
+                },
+                RevealStrategy::Always,
+                window,
+                cx,
+            )
+        });
+        cx.spawn(async move |workspace, cx| {
+            if let Err(error) = opened.await {
+                workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.show_error(
+                            &format!("Couldn't open a terminal on {host}: {error:#}"),
+                            cx,
+                        )
+                    })
+                    .ok();
+            }
+        })
+        .detach();
     }
 
     fn add_terminal_shell(
@@ -999,6 +1168,7 @@ impl TerminalPanel {
     fn replace_terminal(
         &self,
         spawn_task: SpawnInTerminal,
+        create_terminal: CreateTaskTerminal,
         task_pane: Entity<Pane>,
         terminal_item_index: usize,
         terminal_to_replace: Entity<TerminalView>,
@@ -1012,11 +1182,7 @@ impl TerminalPanel {
                 this.workspace
                     .update(cx, |workspace, _| workspace.project().clone())
             })??;
-            let new_terminal = project
-                .update(cx, |project, cx| {
-                    project.create_terminal_task(spawn_task, cx)
-                })
-                .await?;
+            let new_terminal = cx.update(|_, cx| create_terminal(&project, cx))?.await?;
             terminal_to_replace.update_in(cx, |terminal_to_replace, window, cx| {
                 terminal_to_replace.set_terminal(new_terminal.clone(), window, cx);
             })?;
@@ -1181,6 +1347,51 @@ impl TerminalPanel {
             cx.notify();
         }
     }
+}
+
+struct HostFailure;
+
+/// Tells why a task could not run on another machine, with the way out of
+/// running it on this one instead.
+fn show_host_failure(
+    workspace: &mut Workspace,
+    host: &str,
+    task: SpawnInTerminal,
+    error: &anyhow::Error,
+    cx: &mut Context<Workspace>,
+) {
+    let message = format!("Couldn't run \"{}\" on {host}: {error:#}", task.label);
+    let id = workspace::notifications::NotificationId::composite::<HostFailure>(
+        SharedString::from(task.full_label.clone()),
+    );
+    let weak_workspace = workspace.weak_handle();
+    let local_task = SpawnInTerminal {
+        executor: None,
+        ..task
+    };
+    workspace.show_notification(id, cx, move |cx| {
+        cx.new(move |cx| {
+            workspace::notifications::simple_message_notification::MessageNotification::new(
+                message, cx,
+            )
+            .primary_message("Run on This Machine")
+            .primary_on_click(move |window, cx| {
+                let local_task = local_task.clone();
+                weak_workspace
+                    .update(cx, |workspace, cx| {
+                        if let Some(panel) = workspace.panel::<TerminalPanel>(cx) {
+                            panel.update(cx, |panel, cx| {
+                                panel
+                                    .spawn_task(&local_task, window, cx)
+                                    .detach_and_log_err(cx)
+                            });
+                        }
+                    })
+                    .ok();
+                cx.emit(gpui::DismissEvent);
+            })
+        })
+    });
 }
 
 /// Prepares a `SpawnInTerminal` by computing the command, args, and command_label
@@ -1734,6 +1945,7 @@ impl Render for InlineAssistTabBarButton {
         let focus_handle = self.focus_handle.clone();
         IconButton::new("terminal_inline_assistant", IconName::ZedAssistant)
             .icon_size(IconSize::Small)
+            .icon_color(Color::Muted)
             .on_click(cx.listener(|_, _, window, cx| {
                 window.dispatch_action(InlineAssist::default().boxed_clone(), cx);
             }))
@@ -1959,6 +2171,94 @@ mod tests {
             .expect("Failed to initialize workspace with terminal panel");
 
         (window_handle, terminal_panel)
+    }
+
+    #[gpui::test]
+    async fn a_task_whose_machine_cannot_be_used_offers_to_run_here(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+        let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+
+        let task = SpawnInTerminal {
+            label: "build".to_string(),
+            full_label: "build".to_string(),
+            command: Some("cargo".to_string()),
+            executor: Some("win".to_string()),
+            ..SpawnInTerminal::default()
+        };
+        let spawned = window_handle
+            .update(cx, |_, window, cx| {
+                terminal_panel.update(cx, |panel, cx| panel.spawn_task(&task, window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(spawned.await.is_err());
+
+        let (panel_items, notifications) = window_handle
+            .update(cx, |multi_workspace, _, cx| {
+                let workspace = multi_workspace.workspace().read(cx);
+                (
+                    terminal_panel.read(cx).active_pane.read(cx).items_len(),
+                    workspace.notification_ids(),
+                )
+            })
+            .unwrap();
+        assert_eq!(panel_items, 0, "no terminal opens here on its own");
+        assert!(
+            notifications.contains(&workspace::notifications::NotificationId::composite::<
+                HostFailure,
+            >(SharedString::from("build"))),
+            "the failure is shown with the way to run it here"
+        );
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn a_task_for_another_machine_waits_for_the_run_it_would_replace(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        init_test(cx);
+        let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+
+        let running = SpawnInTerminal {
+            id: TaskId("serve".to_string()),
+            label: "serve".to_string(),
+            full_label: "serve".to_string(),
+            command: Some("sleep".to_string()),
+            args: vec!["30".to_string()],
+            ..SpawnInTerminal::default()
+        };
+        window_handle
+            .update(cx, |_, window, cx| {
+                terminal_panel.update(cx, |panel, cx| panel.spawn_task(&running, window, cx))
+            })
+            .unwrap()
+            .await
+            .unwrap();
+
+        // The same task, run again for another machine, is still the same
+        // task: it waits for the run in the panel instead of starting beside it.
+        let again = SpawnInTerminal {
+            executor: Some("win".to_string()),
+            ..running.clone()
+        };
+        let _spawning = window_handle
+            .update(cx, |_, window, cx| {
+                terminal_panel.update(cx, |panel, cx| panel.spawn_task(&again, window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        let waiting = window_handle
+            .update(cx, |_, _, cx| {
+                terminal_panel
+                    .read(cx)
+                    .deferred_tasks
+                    .contains_key(&running.id)
+            })
+            .unwrap();
+        assert!(waiting, "the rerun is deferred behind the running one");
     }
 
     #[gpui::test]

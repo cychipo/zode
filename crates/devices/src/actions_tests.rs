@@ -475,3 +475,138 @@ fn simctl_boot_and_shutdown_may_take_two_minutes() {
         .collect();
     assert_eq!(timeouts, [Duration::from_secs(120); 2]);
 }
+
+#[test]
+fn an_emulator_is_paused_and_resumed_through_its_console() {
+    let host = FakeHost::new(HostOs::MacOs);
+    host.script_output(
+        ADB,
+        ["-s", "emulator-5554", "emu", "avd", "pause"],
+        0,
+        "OK\r\n",
+        "",
+    );
+    host.script_output(
+        ADB,
+        ["-s", "emulator-5554", "emu", "avd", "resume"],
+        0,
+        "OK\r\n",
+        "",
+    );
+    // The console answers a refused command with "KO" and adb still exits 0.
+    host.script_output(
+        ADB,
+        ["-s", "emulator-5556", "emu", "avd", "pause"],
+        0,
+        "KO: unknown command\r\n",
+        "",
+    );
+
+    smol::block_on(set_emulator_paused(&host, &sdk(), "emulator-5554", true)).expect("pauses");
+    smol::block_on(set_emulator_paused(&host, &sdk(), "emulator-5554", false)).expect("resumes");
+    assert!(smol::block_on(set_emulator_paused(&host, &sdk(), "emulator-5556", true)).is_err());
+    let invocations = host.invocations().len();
+    assert!(smol::block_on(set_emulator_paused(&host, &sdk(), "-a", true)).is_err());
+    assert_eq!(
+        host.invocations().len(),
+        invocations,
+        "a bad serial never runs"
+    );
+}
+
+#[test]
+fn a_simulator_is_deleted_through_simctl_and_a_refusal_is_an_error() {
+    let host = FakeHost::new(HostOs::MacOs);
+    host.script_output(XCRUN, ["simctl", "delete", UDID], 0, "", "");
+    smol::block_on(delete_simulator(&host, UDID)).expect("deletes");
+
+    let other = "00000000-0000-4000-8000-000000000006";
+    host.script_output(
+        XCRUN,
+        ["simctl", "delete", other],
+        164,
+        "",
+        "Invalid device: 00000000-0000-4000-8000-000000000006",
+    );
+    let error = smol::block_on(delete_simulator(&host, other)).expect_err("refused");
+    assert!(error.to_string().contains("Invalid device"), "{error}");
+
+    let invocations = host.invocations().len();
+    assert!(smol::block_on(delete_simulator(&host, "all")).is_err());
+    assert_eq!(
+        host.invocations().len(),
+        invocations,
+        "never `simctl delete all`"
+    );
+}
+
+const AVD_HOME: &str = "/home/me/.android/avd";
+
+fn host_with_avd(name: &str) -> FakeHost {
+    let host = FakeHost::new(HostOs::Linux);
+    host.add_file(
+        format!("{AVD_HOME}/{name}.ini"),
+        &format!("avd.ini.encoding=UTF-8\npath={AVD_HOME}/{name}.avd\ntarget=android-35\n"),
+    );
+    host.add_file(
+        format!("{AVD_HOME}/{name}.avd/config.ini"),
+        "hw.lcd.width=1080\n",
+    );
+    host.add_file(format!("{AVD_HOME}/{name}.avd/userdata-qemu.img"), "");
+    host
+}
+
+#[test]
+fn an_avd_is_deleted_by_removing_its_folder_and_its_ini() {
+    let host = host_with_avd("Pixel_9");
+    host.add_file(
+        format!("{AVD_HOME}/Pixel_8.ini"),
+        "path=/home/me/.android/avd/Pixel_8.avd\n",
+    );
+    host.add_file(format!("{AVD_HOME}/Pixel_8.avd/config.ini"), "");
+
+    delete_avd(&host, Path::new(AVD_HOME), "Pixel_9").expect("deletes");
+
+    assert!(!host.is_file(Path::new(&format!("{AVD_HOME}/Pixel_9.ini"))));
+    assert!(!host.is_dir(Path::new(&format!("{AVD_HOME}/Pixel_9.avd"))));
+    assert!(host.is_file(Path::new(&format!("{AVD_HOME}/Pixel_8.ini"))));
+    assert!(host.is_file(Path::new(&format!("{AVD_HOME}/Pixel_8.avd/config.ini"))));
+}
+
+#[test]
+fn an_avd_is_left_alone_when_deleting_it_could_reach_anything_else() {
+    // A running emulator keeps lock files in its folder.
+    let running = host_with_avd("Pixel_9");
+    running.add_file(format!("{AVD_HOME}/Pixel_9.avd/hardware-qemu.ini.lock"), "");
+    let error = delete_avd(&running, Path::new(AVD_HOME), "Pixel_9").expect_err("running");
+    assert!(error.to_string().contains("running"), "{error}");
+    assert!(running.is_file(Path::new(&format!("{AVD_HOME}/Pixel_9.ini"))));
+
+    // Its files live somewhere else, which Zode will not delete.
+    let elsewhere = host_with_avd("Pixel_9");
+    elsewhere.add_file(
+        format!("{AVD_HOME}/Pixel_9.ini"),
+        "path=/data/avds/Pixel_9.avd\n",
+    );
+    let error = delete_avd(&elsewhere, Path::new(AVD_HOME), "Pixel_9").expect_err("elsewhere");
+    assert!(
+        error.to_string().contains("/data/avds/Pixel_9.avd"),
+        "{error}"
+    );
+    assert!(elsewhere.is_file(Path::new(&format!("{AVD_HOME}/Pixel_9.avd/config.ini"))));
+
+    // A link could point anywhere.
+    let linked = host_with_avd("Pixel_9");
+    linked.add_symlink(format!("{AVD_HOME}/Pixel_9.avd"));
+    assert!(delete_avd(&linked, Path::new(AVD_HOME), "Pixel_9").is_err());
+    assert!(linked.is_file(Path::new(&format!("{AVD_HOME}/Pixel_9.avd/config.ini"))));
+
+    // A name that walks out of the folder never reaches the disk.
+    let host = host_with_avd("Pixel_9");
+    assert!(delete_avd(&host, Path::new(AVD_HOME), "../Pixel_9").is_err());
+    assert!(delete_avd(&host, Path::new(AVD_HOME), "").is_err());
+    assert!(host.is_file(Path::new(&format!("{AVD_HOME}/Pixel_9.ini"))));
+
+    // Nothing there: say so rather than succeed.
+    assert!(delete_avd(&host, Path::new(AVD_HOME), "Missing").is_err());
+}

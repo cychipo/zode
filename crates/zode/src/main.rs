@@ -654,6 +654,8 @@ fn main() {
         git_graph::init(cx);
         agent_ui::init(cx);
         database_ui::init(cx);
+        browser_ui::init(cx);
+        execution_host::init(cx);
         container_ui::init(cx);
         devices_ui::init(cx);
         github_ui::init(cx);

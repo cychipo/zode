@@ -893,6 +893,12 @@ pub mod database {
             ToggleDatabase,
             /// Opens the dialog for adding a database connection.
             AddConnection,
+            /// Picks SQLite database files and adds each as a connection,
+            /// opening the first.
+            OpenDatabaseFile,
+            /// Picks a folder and adds the SQLite database files found directly
+            /// inside it.
+            OpenDatabaseFolder,
             /// Opens a second database tab beside the code, where `ToggleDatabase`
             /// brings the existing one forward.
             OpenInEditorTab,
@@ -1012,6 +1018,9 @@ pub mod floating_pane {
             /// bar: minimising hides the window and leaves everything running,
             /// this ends it. Asks first whenever there is anything to lose.
             CloseFloatingPane,
+            /// Fills the area the floating window floats over with it, or
+            /// puts it back where it was.
+            ToggleMaximizeFloatingPane,
             /// Opens a terminal as a tab in the floating window.
             NewTerminal,
             /// Opens an unsaved markdown note as a tab in the floating window.
@@ -1024,7 +1033,7 @@ pub mod floating_pane {
             /// focus sits inside a pane, so this is not a second code path —
             /// it is a window-scoped name a user can bind under the
             /// `FloatingPane` context without touching the editor's own split
-            /// bindings, matching the five siblings above.
+            /// bindings, matching the six siblings above.
             SplitRight,
             /// Splits the floating window's active pane to the left. See
             /// `SplitRight` for why this exists alongside `pane::SplitLeft`.
@@ -1103,4 +1112,119 @@ pub mod translate {
             EditShortcuts,
         ]
     );
+}
+
+pub mod execution_host {
+    use gpui::{Action, actions};
+    use schemars::JsonSchema;
+    use serde::Deserialize;
+
+    /// Opens a terminal on another Zode of your account, in the copy of this
+    /// project's files there.
+    #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+    #[action(namespace = execution_host)]
+    #[serde(deny_unknown_fields)]
+    pub struct NewTerminalOnHost {
+        pub host: String,
+    }
+
+    /// Makes a port of another Zode's machine reachable at this machine's
+    /// loopback, for a server or debug adapter running there.
+    #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+    #[action(namespace = execution_host)]
+    #[serde(deny_unknown_fields)]
+    pub struct ForwardPort {
+        pub host: String,
+        pub port: u16,
+    }
+
+    actions!(
+        execution_host,
+        [
+            /// Measures whether the connection to the machine this project is
+            /// open on is fast enough to build and run there, and copies the
+            /// result to the clipboard.
+            MeasureConnection,
+        ]
+    );
+}
+
+pub mod reminders {
+    use gpui::actions;
+
+    actions!(
+        reminders,
+        [
+            /// Opens the reminders panel, or closes it. The same panel the tray
+            /// icon opens, for when the tray hides the icon (Windows keeps new
+            /// icons in its overflow) or it is turned off.
+            ToggleRemindersPanel,
+        ]
+    );
+}
+
+pub mod browser {
+    use gpui::{Action, actions};
+    use schemars::JsonSchema;
+    use serde::Deserialize;
+
+    actions!(
+        browser,
+        [
+            /// Opens the in-IDE browser, or steps back to the tab that was being
+            /// read.
+            ToggleBrowser,
+            /// Opens a new in-IDE browser tab.
+            NewBrowserTab,
+            /// Moves the keyboard to the address bar of the browser tab.
+            FocusAddressBar,
+            /// Reloads the page.
+            Reload,
+            /// Reloads the page without using the cache.
+            HardReload,
+            /// Stops loading the page.
+            Stop,
+            /// Goes back one page in the tab's history.
+            GoBack,
+            /// Goes forward one page in the tab's history.
+            GoForward,
+            /// Opens or closes the developer tools for the page.
+            ToggleDevTools,
+            /// Keeps the developer tools' window above the editor, or lets it
+            /// fall behind like any other window.
+            ToggleDevToolsOnTop,
+            /// Opens the page in the system's default browser.
+            OpenInSystemBrowser,
+            /// Opens the page in a window of its own that floats above other
+            /// windows; a blank one when no browser tab is in front.
+            OpenInFloatingWindow,
+            /// Makes the page bigger.
+            ZoomIn,
+            /// Makes the page smaller.
+            ZoomOut,
+            /// Shows the page at its normal size.
+            ResetZoom,
+            /// Opens the bar for finding text in the page.
+            FindInPage,
+            /// Finds the next match in the page.
+            FindNext,
+            /// Finds the previous match in the page.
+            FindPrevious,
+            /// Prints the page.
+            Print,
+            /// Turns the previewed device between portrait and landscape.
+            RotateViewport,
+            /// Deletes the browser's cookies, cache and site storage, for every
+            /// project.
+            ClearBrowsingData,
+        ]
+    );
+
+    /// Opens a URL in a new in-IDE browser tab.
+    #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+    #[action(namespace = browser)]
+    #[serde(deny_unknown_fields)]
+    pub struct OpenUrlInBrowser {
+        pub url: String,
+    }
 }

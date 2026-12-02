@@ -5263,10 +5263,15 @@ You can define these in user or project settings; project settings are merged on
 {
   "devices_panel": {
     "button": true,
-    "default_width": 320
+    "default_width": 320,
+    "follow_project": true,
+    "pause_hidden_emulators": false
   }
 }
 ```
+
+- `follow_project`: on macOS, hide the simulator and emulator windows of other projects when you switch projects; they keep running and come back where they were. Needs Accessibility permission.
+- `pause_hidden_emulators`: also pause an emulator while it is hidden, so it stops using CPU.
 
 ## GitHub Panel
 

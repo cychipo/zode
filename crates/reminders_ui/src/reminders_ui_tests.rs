@@ -210,6 +210,26 @@ mod tray {
         assert!(cx.windows().is_empty());
     }
 
+    /// The tray may keep the icon out of sight, or it may be turned off; the
+    /// panel must still be reachable.
+    #[gpui::test]
+    async fn the_command_toggles_the_panel_without_the_tray_icon(cx: &mut TestAppContext) {
+        init(cx);
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| content.tray_icon = Some(false));
+            })
+        });
+        assert!(cx.tray_icon().is_none());
+
+        cx.update(|cx| cx.dispatch_action(&zode_actions::reminders::ToggleRemindersPanel));
+        assert!(cx.update(|cx| panel_is_open(cx)));
+        assert_eq!(cx.windows().len(), 1);
+
+        cx.update(|cx| cx.dispatch_action(&zode_actions::reminders::ToggleRemindersPanel));
+        assert!(!cx.update(|cx| panel_is_open(cx)));
+    }
+
     #[gpui::test]
     async fn a_click_outside_closes_the_panel(cx: &mut TestAppContext) {
         init(cx);

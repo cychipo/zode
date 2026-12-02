@@ -33,6 +33,12 @@ pub struct WorkspaceSettingsContent {
     pub pane_split_direction_vertical: Option<PaneSplitDirectionVertical>,
     /// Centered layout related settings.
     pub centered_layout: Option<CenteredLayoutSettings>,
+    /// Buttons left off the rail beside the editor, by name: "browser",
+    /// "database", "containers", "github", "projects", "open", "settings",
+    /// "account", "agent:<id>" or "panel:<name>".
+    ///
+    /// Default: []
+    pub hidden_rail_buttons: Option<Vec<String>>,
     /// Whether or not to prompt the user to confirm before closing the application.
     ///
     /// Default: false
@@ -759,6 +765,18 @@ pub struct DevicesPanelSettingsContent {
     /// Default: 320
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
     pub default_width: Option<f32>,
+    /// Whether simulator and emulator windows follow the project that last
+    /// booted, ran or showed them: switching projects hides the windows of the
+    /// project left, which keep running, and brings back those of the project
+    /// entered. macOS only; needs Accessibility permission.
+    ///
+    /// Default: true
+    pub follow_project: Option<bool>,
+    /// Whether an emulator hidden by a project switch is also paused, so it
+    /// stops using CPU until its project is back on screen.
+    ///
+    /// Default: false
+    pub pause_hidden_emulators: Option<bool>,
 }
 
 #[with_fallible_options]

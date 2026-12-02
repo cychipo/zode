@@ -105,6 +105,7 @@ zode_actions.workspace = true
 zlog.workspace = true
 
 [dev-dependencies]
+ui = { workspace = true, features = ["test-support"] }
 criterion.workspace = true
 ctor.workspace = true
 gpui = { workspace = true, features = ["test-support"] }

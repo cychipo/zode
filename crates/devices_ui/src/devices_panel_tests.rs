@@ -146,7 +146,7 @@ async fn the_memory_line_counts_running_devices_and_warns_when_low(cx: &mut Test
     let memory = memory.expect("the panel read the devices");
     assert_eq!(memory.running_count, 1);
     assert_eq!(
-        memory_line(&memory),
+        memory_line(&memory, 0),
         ("1 running · 1.0 GB free".to_string(), true)
     );
     assert!(cx.debug_bounds("devices-memory").is_some());
@@ -160,15 +160,20 @@ fn the_memory_line_is_calm_with_room_and_still_shown_without_a_figure() {
         low: false,
     };
     assert_eq!(
-        memory_line(&roomy),
+        memory_line(&roomy, 0),
         ("2 running · 16.0 GB free".to_string(), false)
+    );
+    // Hidden devices still run and still use memory; the line says how many.
+    assert_eq!(
+        memory_line(&roomy, 1),
+        ("2 running · 1 hidden · 16.0 GB free".to_string(), false)
     );
     let unknown = MemoryStatus {
         running_count: 0,
         available_bytes: None,
         low: false,
     };
-    assert_eq!(memory_line(&unknown), ("0 running".to_string(), false));
+    assert_eq!(memory_line(&unknown, 0), ("0 running".to_string(), false));
 }
 
 #[gpui::test]

@@ -1,0 +1,934 @@
+use crate::{
+    BrowserView,
+    browser_item::persistence::BrowserTabsDb,
+    page_view::{
+        DevToolsLevel, GlobalPageViewFactory, PageEvent,
+        fake::{FakePageLog, FakePageViewFactory},
+    },
+};
+use fs::FakeFs;
+use gpui::{
+    AppContext as _, BorrowAppContext as _, Entity, Focusable as _, TestAppContext,
+    VisualTestContext,
+};
+use project::Project;
+use settings::{Settings as _, SettingsStore};
+use std::{cell::RefCell, rc::Rc, time::Duration};
+use workspace::{InIdeBrowser, MultiWorkspace, Workspace, item::test::TestItem};
+use zode_actions::browser::{OpenUrlInBrowser, ToggleBrowser};
+
+fn init_test(cx: &mut TestAppContext, fail: bool) -> Rc<RefCell<FakePageLog>> {
+    let log = Rc::new(RefCell::new(FakePageLog::default()));
+    cx.update(|cx| {
+        let settings_store = SettingsStore::test(cx);
+        cx.set_global(settings_store);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        editor::init(cx);
+        cx.set_global(GlobalPageViewFactory(Rc::new(FakePageViewFactory {
+            log: log.clone(),
+            fail,
+        })));
+        crate::init_without_platform_factory(cx);
+    });
+    log
+}
+
+async fn test_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    let fs = FakeFs::new(cx.executor());
+    let project = Project::test(fs, [], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    (workspace, cx)
+}
+
+fn add_tab(
+    workspace: &Entity<Workspace>,
+    url: &str,
+    cx: &mut VisualTestContext,
+) -> Entity<BrowserView> {
+    let view = workspace.update_in(cx, |workspace, window, cx| {
+        let view = cx.new(|cx| BrowserView::new(url.to_string(), 1.0, window, cx));
+        workspace.add_item_to_active_pane(Box::new(view.clone()), None, true, window, cx);
+        view
+    });
+    cx.run_until_parked();
+    view
+}
+
+fn set_unload_minutes(cx: &mut VisualTestContext, minutes: u64) {
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .browser
+                    .get_or_insert_default()
+                    .unload_hidden_tabs_after_minutes = Some(minutes);
+            });
+        });
+    });
+}
+
+#[gpui::test]
+async fn toggling_opens_a_tab_whose_page_starts_when_shown(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+
+    cx.update(|window, cx| window.dispatch_action(Box::new(ToggleBrowser), cx));
+    cx.run_until_parked();
+
+    let tabs = workspace.read_with(cx, |workspace, cx| {
+        workspace.items_of_type::<BrowserView>(cx).count()
+    });
+    assert_eq!(tabs, 1);
+    assert_eq!(log.borrow().created, vec!["about:blank".to_string()]);
+}
+
+#[gpui::test]
+async fn toggling_twice_steps_back_without_closing(cx: &mut TestAppContext) {
+    let _log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let other = workspace.update_in(cx, |workspace, window, cx| {
+        let other = cx.new(TestItem::new);
+        workspace.add_item_to_active_pane(Box::new(other.clone()), None, true, window, cx);
+        other
+    });
+
+    cx.update(|window, cx| window.dispatch_action(Box::new(ToggleBrowser), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.dispatch_action(Box::new(ToggleBrowser), cx));
+    cx.run_until_parked();
+
+    workspace.read_with(cx, |workspace, cx| {
+        let active = workspace.active_item(cx).expect("a tab is active");
+        assert_eq!(active.item_id(), other.entity_id());
+        assert_eq!(workspace.items_of_type::<BrowserView>(cx).count(), 1);
+    });
+}
+
+#[gpui::test]
+async fn a_tab_that_was_never_shown_starts_no_page(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+
+    let hidden = workspace.update_in(cx, |workspace, window, cx| {
+        let hidden = cx.new(|cx| BrowserView::new("https://hidden.test".into(), 1.0, window, cx));
+        let shown = cx.new(|cx| BrowserView::new("https://shown.test".into(), 1.0, window, cx));
+        workspace.add_item_to_active_pane(Box::new(hidden.clone()), None, false, window, cx);
+        workspace.add_item_to_active_pane(Box::new(shown), None, true, window, cx);
+        hidden
+    });
+    cx.run_until_parked();
+
+    assert_eq!(log.borrow().created, vec!["https://shown.test".to_string()]);
+    assert!(!hidden.read_with(cx, |view, _| view.has_live_page()));
+}
+
+#[gpui::test]
+async fn a_hidden_page_is_released_after_the_configured_time(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    set_unload_minutes(cx, 10);
+    let first = add_tab(&workspace, "https://first.test", cx);
+    add_tab(&workspace, "https://second.test", cx);
+
+    cx.executor().advance_clock(Duration::from_secs(9 * 60));
+    cx.run_until_parked();
+    assert!(
+        first.read_with(cx, |view, _| view.has_live_page()),
+        "released too early"
+    );
+
+    cx.executor().advance_clock(Duration::from_secs(2 * 60));
+    cx.run_until_parked();
+    assert!(!first.read_with(cx, |view, _| view.has_live_page()));
+    assert_eq!(log.borrow().dropped, 1);
+}
+
+#[gpui::test]
+async fn zero_minutes_keeps_hidden_pages_alive(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    set_unload_minutes(cx, 0);
+    let first = add_tab(&workspace, "https://first.test", cx);
+    add_tab(&workspace, "https://second.test", cx);
+
+    cx.executor()
+        .advance_clock(Duration::from_secs(24 * 60 * 60));
+    cx.run_until_parked();
+    assert!(first.read_with(cx, |view, _| view.has_live_page()));
+    assert_eq!(log.borrow().dropped, 0);
+}
+
+#[gpui::test]
+async fn showing_a_released_tab_reloads_its_url(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    set_unload_minutes(cx, 1);
+    let first = add_tab(&workspace, "https://first.test", cx);
+    add_tab(&workspace, "https://second.test", cx);
+    cx.executor().advance_clock(Duration::from_secs(2 * 60));
+    cx.run_until_parked();
+    assert!(!first.read_with(cx, |view, _| view.has_live_page()));
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&first, true, true, window, cx);
+    });
+    cx.run_until_parked();
+
+    assert!(first.read_with(cx, |view, _| view.has_live_page()));
+    assert_eq!(
+        log.borrow().created,
+        vec![
+            "https://first.test".to_string(),
+            "https://second.test".to_string(),
+            "https://first.test".to_string(),
+        ]
+    );
+}
+
+#[gpui::test]
+async fn showing_a_tab_again_cancels_its_release(cx: &mut TestAppContext) {
+    let _log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    set_unload_minutes(cx, 10);
+    let first = add_tab(&workspace, "https://first.test", cx);
+    add_tab(&workspace, "https://second.test", cx);
+    cx.executor().advance_clock(Duration::from_secs(5 * 60));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&first, true, true, window, cx);
+    });
+    cx.run_until_parked();
+
+    cx.executor().advance_clock(Duration::from_secs(10 * 60));
+    cx.run_until_parked();
+    assert!(first.read_with(cx, |view, _| view.has_live_page()));
+}
+
+#[gpui::test]
+async fn a_failed_webview_shows_an_error_and_sends_links_to_the_system(cx: &mut TestAppContext) {
+    let _log = init_test(cx, true);
+    let (workspace, cx) = test_workspace(cx).await;
+    assert!(cx.update(|_, cx| cx.global::<InIdeBrowser>().available));
+
+    let view = add_tab(&workspace, "https://example.test", cx);
+
+    assert!(view.read_with(cx, |view, _| view.error.is_some()));
+    assert!(!cx.update(|_, cx| cx.global::<InIdeBrowser>().available));
+}
+
+#[gpui::test]
+async fn opening_a_url_adds_a_tab_for_it(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+
+    cx.update(|window, cx| {
+        window.dispatch_action(
+            Box::new(OpenUrlInBrowser {
+                url: "http://localhost:3000".into(),
+            }),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    let urls: Vec<String> = workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .items_of_type::<BrowserView>(cx)
+            .map(|view| view.read(cx).url().to_string())
+            .collect()
+    });
+    assert_eq!(urls, vec!["http://localhost:3000".to_string()]);
+    assert_eq!(
+        log.borrow().created,
+        vec!["http://localhost:3000".to_string()]
+    );
+}
+
+#[gpui::test]
+async fn navigating_a_live_tab_loads_in_its_page(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://first.test", cx);
+
+    view.update_in(cx, |view, window, cx| {
+        view.navigate("https://second.test".into(), window, cx)
+    });
+    cx.run_until_parked();
+
+    assert_eq!(log.borrow().created.len(), 1);
+    assert_eq!(log.borrow().loaded, vec!["https://second.test".to_string()]);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.url().to_string()),
+        "https://second.test"
+    );
+}
+
+#[gpui::test]
+async fn a_blank_tab_puts_the_keyboard_in_the_address_bar(cx: &mut TestAppContext) {
+    let _log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let blank = add_tab(&workspace, "about:blank", cx);
+    let page = add_tab(&workspace, "https://example.test", cx);
+
+    blank.read_with(cx, |view, cx| {
+        assert_eq!(view.focus_handle(cx), view.address_bar.focus_handle(cx));
+    });
+    page.read_with(cx, |view, cx| {
+        assert_eq!(view.focus_handle(cx), view.page_focus);
+    });
+}
+
+#[gpui::test]
+async fn zoom_is_clamped_and_reaches_the_page(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://example.test", cx);
+
+    view.update(cx, |view, cx| view.change_zoom(10.0, cx));
+    assert_eq!(log.borrow().zoom, Some(3.0));
+    view.update(cx, |view, cx| view.change_zoom(0.01, cx));
+    assert_eq!(log.borrow().zoom, Some(0.3));
+}
+
+#[gpui::test]
+async fn tabs_round_trip_through_the_database(_cx: &mut TestAppContext) {
+    // Opened first and under the same name: `browser_tabs` has a foreign key into
+    // `workspaces`, and migrating sweeps orphans out of every such table.
+    let workspaces =
+        workspace::WorkspaceDb::open_test_db("tabs_round_trip_through_the_database").await;
+    let db = BrowserTabsDb::open_test_db("tabs_round_trip_through_the_database").await;
+    let workspace_id = workspaces.next_id().await.expect("workspace row inserts");
+
+    assert_eq!(db.get_tab(1, workspace_id).expect("query runs"), None);
+    db.save_tab(1, workspace_id, "http://localhost:3000/a".into(), 1.5)
+        .await
+        .expect("tab saves");
+    db.save_tab(1, workspace_id, "http://localhost:3000/b".into(), 1.0)
+        .await
+        .expect("tab saves again");
+
+    assert_eq!(
+        db.get_tab(1, workspace_id).expect("query runs"),
+        Some(("http://localhost:3000/b".to_string(), 1.0))
+    );
+}
+
+#[gpui::test]
+async fn a_mobile_preset_restarts_the_page_with_a_mobile_user_agent(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://example.test", cx);
+
+    view.update_in(cx, |view, window, cx| {
+        view.set_viewport(
+            crate::browser_viewport::ViewportPreset::Iphone15,
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    let log = log.borrow();
+    assert_eq!(log.created.len(), 2, "the page is made again");
+    assert_eq!(log.dropped, 1, "and the old one released");
+    assert_eq!(log.user_agents[0], None);
+    assert!(
+        log.user_agents[1]
+            .as_deref()
+            .is_some_and(|agent| agent.contains("iPhone"))
+    );
+}
+
+#[gpui::test]
+async fn a_desktop_preset_resizes_the_page_without_restarting_it(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://example.test", cx);
+    let full = log.borrow().bounds.expect("the page was placed");
+
+    view.update_in(cx, |view, window, cx| {
+        view.set_viewport(
+            crate::browser_viewport::ViewportPreset::IphoneSe,
+            window,
+            cx,
+        );
+        view.set_viewport(
+            crate::browser_viewport::ViewportPreset::Responsive,
+            window,
+            cx,
+        );
+        view.set_viewport(crate::browser_viewport::ViewportPreset::Laptop, window, cx);
+    });
+    cx.run_until_parked();
+
+    let log = log.borrow();
+    let placed = log.bounds.expect("the page was placed");
+    assert!(placed.size.width <= full.size.width && placed.size.height <= full.size.height);
+    assert_eq!(
+        placed.center(),
+        full.center(),
+        "the preview is centered in the pane"
+    );
+}
+
+#[gpui::test]
+async fn finding_sends_the_query_and_skips_an_empty_one(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://example.test", cx);
+
+    view.update_in(cx, |view, window, cx| view.open_find_bar(window, cx));
+    view.update(cx, |view, cx| view.find(false, cx));
+    let find_bar = view.read_with(cx, |view, _| {
+        view.find_bar.clone().expect("the bar is open")
+    });
+    find_bar.update_in(cx, |editor, window, cx| {
+        editor.set_text("needle", window, cx)
+    });
+    view.update(cx, |view, cx| {
+        view.find(false, cx);
+        view.find(true, cx);
+    });
+
+    assert_eq!(
+        log.borrow().finds,
+        vec![("needle".to_string(), false), ("needle".to_string(), true)]
+    );
+}
+
+#[gpui::test]
+async fn a_finished_download_keeps_the_path_chosen_at_its_start(cx: &mut TestAppContext) {
+    let _log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://example.test", cx);
+    let path = std::path::PathBuf::from("/downloads/report.pdf");
+
+    view.update_in(cx, |view, window, cx| {
+        view.handle_page_event(
+            crate::page_view::PageEvent::DownloadStarted(path.clone()),
+            window,
+            cx,
+        );
+    });
+    assert_eq!(
+        view.read_with(cx, |view, _| view.download.clone()),
+        Some(crate::browser_view::DownloadStatus {
+            path: Some(path.clone()),
+            succeeded: None
+        })
+    );
+
+    view.update_in(cx, |view, window, cx| {
+        view.handle_page_event(
+            crate::page_view::PageEvent::DownloadFinished {
+                path: None,
+                succeeded: true,
+            },
+            window,
+            cx,
+        );
+    });
+    assert_eq!(
+        view.read_with(cx, |view, _| view.download.clone()),
+        Some(crate::browser_view::DownloadStatus {
+            path: Some(path),
+            succeeded: Some(true)
+        })
+    );
+}
+
+#[gpui::test]
+async fn a_shown_tab_in_a_pane_displays_its_page(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+
+    let view = add_tab(&workspace, "https://example.com", cx);
+
+    assert!(view.read_with(cx, |view, _| view.shows_page()));
+    assert_eq!(log.borrow().visible, Some(true));
+}
+
+#[gpui::test]
+async fn devtools_kept_on_top_stay_so_once_their_window_opens(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://example.com", cx);
+
+    view.update(cx, |view, cx| view.toggle_devtools_on_top(cx));
+    assert_eq!(log.borrow().devtools_levels, vec![DevToolsLevel::OnTop]);
+    assert!(view.read_with(cx, |view, cx| view.devtools_on_top(cx)));
+
+    // The tools' window appears a moment after it is asked for.
+    view.update(cx, |view, cx| view.toggle_devtools(cx));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    let applied = log.borrow().devtools_levels.clone();
+    assert_eq!(log.borrow().devtools_toggles, 1);
+    assert!(
+        applied.len() > 1,
+        "applied again after opening: {applied:?}"
+    );
+    assert!(applied.iter().all(|level| *level == DevToolsLevel::OnTop));
+
+    view.update(cx, |view, cx| view.toggle_devtools_on_top(cx));
+    assert_eq!(
+        log.borrow().devtools_levels.last(),
+        Some(&DevToolsLevel::Normal)
+    );
+    assert!(!view.read_with(cx, |view, cx| view.devtools_on_top(cx)));
+
+    // Opening the tools with the switch off raises nothing.
+    let before = log.borrow().devtools_levels.len();
+    view.update(cx, |view, cx| view.toggle_devtools(cx));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(log.borrow().devtools_levels.len(), before);
+}
+
+#[gpui::test]
+async fn devtools_opened_from_the_page_menu_are_undocked_until_found(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://example.com", cx);
+    log.borrow_mut().devtools_open = Some(false);
+
+    // The person may take a while to choose "Inspect Element".
+    view.update_in(cx, |view, window, cx| {
+        view.handle_page_event(PageEvent::ContextMenuOpened, window, cx)
+    });
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    let while_closed = log.borrow().undocks;
+    assert!(while_closed >= 15, "kept looking: {while_closed}");
+
+    log.borrow_mut().devtools_open = Some(true);
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    let after_open = log.borrow().undocks;
+    assert!(after_open > while_closed);
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(log.borrow().undocks, after_open, "stopped once found open");
+    // The on-top switch is off, so nothing was raised.
+    assert!(log.borrow().devtools_levels.is_empty());
+}
+
+#[gpui::test]
+async fn devtools_that_cannot_be_watched_are_not_looked_for(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://example.com", cx);
+    log.borrow_mut().devtools_open = None;
+
+    // Where openness cannot be known and nothing is to be raised, there is
+    // nothing to look for.
+    view.update(cx, |view, cx| view.toggle_devtools(cx));
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(log.borrow().undocks, 1);
+}
+
+#[gpui::test]
+async fn a_tab_opens_its_page_in_a_floating_window(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://example.com", cx);
+    view.update_in(cx, |view, window, cx| {
+        window.focus(&view.focus_handle(cx), cx)
+    });
+    cx.run_until_parked();
+    let before = cx.update(|_window, cx| cx.windows().len());
+
+    cx.dispatch_action(zode_actions::browser::OpenInFloatingWindow);
+    cx.run_until_parked();
+
+    let after = cx.update(|_window, cx| cx.windows().len());
+    assert_eq!(after, before + 1, "exactly one window opens");
+    assert_eq!(
+        workspace.read_with(cx, |workspace, cx| workspace
+            .items_of_type::<BrowserView>(cx)
+            .count()),
+        1,
+        "the tab stays where it was"
+    );
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let created = log.borrow().created.clone();
+    assert!(
+        created
+            .iter()
+            .filter(|url| *url == "https://example.com")
+            .count()
+            >= 2,
+        "the new window shows the same page with a page of its own: {created:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_floating_window_follows_new_window_links_itself(cx: &mut TestAppContext) {
+    let _log = init_test(cx, false);
+    // A window with no workspace in it, as the floating window is.
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        BrowserView::new("https://example.com".to_string(), 1.0, window, cx)
+    });
+    cx.run_until_parked();
+
+    view.update_in(cx, |view, window, cx| {
+        view.handle_page_event(
+            crate::page_view::PageEvent::NewWindowRequested("https://other.test/".to_string()),
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        view.read_with(cx, |view, _| view.url().to_string()),
+        "https://other.test/"
+    );
+}
+
+fn send_event(view: &Entity<BrowserView>, event: PageEvent, cx: &mut VisualTestContext) {
+    view.update_in(cx, |view, window, cx| {
+        view.handle_page_event(event, window, cx)
+    });
+    cx.run_until_parked();
+}
+
+fn url_of(view: &Entity<BrowserView>, cx: &VisualTestContext) -> String {
+    view.read_with(cx, |view, _| view.url().to_string())
+}
+
+fn tab_count(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> usize {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace.items_of_type::<BrowserView>(cx).count()
+    })
+}
+
+#[gpui::test]
+async fn a_url_a_page_claims_is_never_taken_from_the_page(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://real.test/", cx);
+
+    // The message carries nothing: the tab asks the webview where it is.
+    log.borrow_mut().current_url = Some("https://moved.test/app".to_string());
+    send_event(&view, PageEvent::UrlMayHaveChanged, cx);
+    assert_eq!(url_of(&view, cx), "https://moved.test/app");
+
+    // A webview that cannot say leaves the address alone.
+    log.borrow_mut().current_url = None;
+    send_event(&view, PageEvent::UrlMayHaveChanged, cx);
+    assert_eq!(url_of(&view, cx), "https://moved.test/app");
+}
+
+#[gpui::test]
+async fn addresses_other_than_the_web_are_not_shown_or_saved(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://real.test/", cx);
+    let tab_changes = Rc::new(RefCell::new(0usize));
+    let _subscription = cx.update(|_, cx| {
+        let tab_changes = tab_changes.clone();
+        cx.subscribe(
+            &view,
+            move |_, _: &crate::browser_view::BrowserViewEvent, _| {
+                *tab_changes.borrow_mut() += 1;
+            },
+        )
+    });
+
+    for hostile in [
+        "file:///Users/me/.ssh/id_rsa",
+        "javascript:alert(1)",
+        "data:text/html,spoof",
+        "zode-internal://x",
+    ] {
+        send_event(&view, PageEvent::UrlChanged(hostile.to_string()), cx);
+        log.borrow_mut().current_url = Some(hostile.to_string());
+        send_event(&view, PageEvent::UrlMayHaveChanged, cx);
+        assert_eq!(url_of(&view, cx), "https://real.test/", "{hostile}");
+    }
+    assert_eq!(*tab_changes.borrow(), 0, "nothing was saved");
+
+    send_event(
+        &view,
+        PageEvent::UrlChanged("https://real.test/next".to_string()),
+        cx,
+    );
+    assert_eq!(url_of(&view, cx), "https://real.test/next");
+    assert_eq!(*tab_changes.borrow(), 1);
+}
+
+#[gpui::test]
+async fn a_repeated_url_or_title_saves_nothing_more(cx: &mut TestAppContext) {
+    let _log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://real.test/", cx);
+    let tab_changes = Rc::new(RefCell::new(0usize));
+    let _subscription = cx.update(|_, cx| {
+        let tab_changes = tab_changes.clone();
+        cx.subscribe(
+            &view,
+            move |_, _: &crate::browser_view::BrowserViewEvent, _| {
+                *tab_changes.borrow_mut() += 1;
+            },
+        )
+    });
+
+    for _ in 0..5 {
+        send_event(
+            &view,
+            PageEvent::UrlChanged("https://real.test/".to_string()),
+            cx,
+        );
+        send_event(&view, PageEvent::TitleChanged("Real".to_string()), cx);
+    }
+    assert_eq!(*tab_changes.borrow(), 1, "only the first title is news");
+}
+
+#[gpui::test]
+async fn a_window_request_for_a_non_web_address_is_dropped(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://real.test/", cx);
+
+    for hostile in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "data:text/html,x",
+    ] {
+        send_event(
+            &view,
+            PageEvent::NewWindowRequested(hostile.to_string()),
+            cx,
+        );
+    }
+    assert_eq!(tab_count(&workspace, cx), 1);
+    assert_eq!(url_of(&view, cx), "https://real.test/");
+    assert!(log.borrow().loaded.is_empty());
+
+    // The same request, as the action any caller can dispatch.
+    cx.update(|window, cx| {
+        window.dispatch_action(
+            Box::new(OpenUrlInBrowser {
+                url: "file:///etc/passwd".into(),
+            }),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(tab_count(&workspace, cx), 1);
+}
+
+#[gpui::test]
+async fn a_floating_window_ignores_requests_for_non_web_addresses(cx: &mut TestAppContext) {
+    let _log = init_test(cx, false);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        BrowserView::new("https://example.com".to_string(), 1.0, window, cx)
+    });
+    cx.run_until_parked();
+
+    send_event(
+        &view,
+        PageEvent::NewWindowRequested("file:///etc/hosts".into()),
+        cx,
+    );
+
+    assert_eq!(url_of(&view, cx), "https://example.com");
+}
+
+#[gpui::test]
+async fn a_tab_in_a_workspace_opens_a_new_tab_even_when_focus_is_elsewhere(
+    cx: &mut TestAppContext,
+) {
+    let _log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://real.test/", cx);
+    // Nothing focused, and nothing can be: the action cannot be found along a
+    // focus path, as when the view sits in a part of the window outside the
+    // workspace's own elements.
+    cx.update(|window, _| window.disable_focus());
+    cx.run_until_parked();
+    assert!(!cx.update(|window, cx| window.is_action_available(
+        &OpenUrlInBrowser {
+            url: "https://other.test/".into()
+        },
+        cx
+    )));
+
+    send_event(
+        &view,
+        PageEvent::NewWindowRequested("https://other.test/".to_string()),
+        cx,
+    );
+
+    assert_eq!(tab_count(&workspace, cx), 2, "a tab opened");
+    assert_eq!(url_of(&view, cx), "https://real.test/", "this one stayed");
+}
+
+#[gpui::test]
+async fn a_hidden_page_is_kept_while_it_downloads_and_released_after(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    set_unload_minutes(cx, 1);
+    let first = add_tab(&workspace, "https://first.test", cx);
+    send_event(
+        &first,
+        PageEvent::DownloadStarted("/downloads/big.iso".into()),
+        cx,
+    );
+    add_tab(&workspace, "https://second.test", cx);
+
+    cx.executor().advance_clock(Duration::from_secs(5 * 60));
+    cx.run_until_parked();
+    assert!(
+        first.read_with(cx, |view, _| view.has_live_page()),
+        "released mid-download"
+    );
+    assert_eq!(log.borrow().dropped, 0);
+
+    send_event(
+        &first,
+        PageEvent::DownloadFinished {
+            path: None,
+            succeeded: true,
+        },
+        cx,
+    );
+    cx.executor().advance_clock(Duration::from_secs(2 * 60));
+    cx.run_until_parked();
+    assert!(!first.read_with(cx, |view, _| view.has_live_page()));
+}
+
+#[gpui::test]
+async fn replacing_a_page_mid_download_clears_the_download_bar(cx: &mut TestAppContext) {
+    let _log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://example.test", cx);
+    send_event(&view, PageEvent::DownloadStarted("/dl/a.zip".into()), cx);
+
+    view.update_in(cx, |view, window, cx| {
+        view.set_viewport(
+            crate::browser_viewport::ViewportPreset::Iphone15,
+            window,
+            cx,
+        )
+    });
+
+    assert_eq!(view.read_with(cx, |view, _| view.download.clone()), None);
+}
+
+#[gpui::test]
+async fn a_huge_unload_time_does_not_overflow(cx: &mut TestAppContext) {
+    let _log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    set_unload_minutes(cx, u64::MAX);
+    add_tab(&workspace, "https://first.test", cx);
+    add_tab(&workspace, "https://second.test", cx);
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_zoom_change_is_saved_with_the_tab(cx: &mut TestAppContext) {
+    let _log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://example.test", cx);
+    let tab_changes = Rc::new(RefCell::new(0usize));
+    let _subscription = cx.update(|_, cx| {
+        let tab_changes = tab_changes.clone();
+        cx.subscribe(
+            &view,
+            move |_, _: &crate::browser_view::BrowserViewEvent, _| {
+                *tab_changes.borrow_mut() += 1;
+            },
+        )
+    });
+
+    view.update(cx, |view, cx| view.zoom_in(cx));
+    assert_eq!(*tab_changes.borrow(), 1);
+    view.update(cx, |view, cx| view.change_zoom(3.0, cx));
+    view.update(cx, |view, cx| view.change_zoom(3.0, cx));
+    assert_eq!(*tab_changes.borrow(), 2, "an unchanged zoom saves nothing");
+}
+
+#[gpui::test]
+async fn a_page_cannot_keep_restarting_the_devtools_watch(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://example.com", cx);
+    log.borrow_mut().devtools_open = Some(false);
+
+    // A hostile page posts the menu message over and over.
+    for _ in 0..40 {
+        send_event(&view, PageEvent::ContextMenuOpened, cx);
+        cx.executor().advance_clock(Duration::from_millis(250));
+        cx.run_until_parked();
+    }
+
+    // One watch of 60 checks covers 40 ticks; restarting it each time would
+    // never let it end, so after its 60 checks no more are made.
+    cx.executor().advance_clock(Duration::from_secs(30));
+    cx.run_until_parked();
+    let undocks = log.borrow().undocks;
+    assert!(undocks <= 60, "one watch, not many: {undocks}");
+    cx.executor().advance_clock(Duration::from_secs(30));
+    cx.run_until_parked();
+    assert_eq!(log.borrow().undocks, undocks, "the watch ended");
+
+    // Once it has ended, a real menu starts a new one.
+    send_event(&view, PageEvent::ContextMenuOpened, cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(log.borrow().undocks > undocks);
+}
+
+#[gpui::test]
+async fn a_floating_browsers_devtools_are_raised_above_it(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = BrowserView::new("https://example.com".to_string(), 1.0, window, cx);
+        view.in_floating_window = true;
+        view
+    });
+    cx.run_until_parked();
+    log.borrow_mut().devtools_open = Some(true);
+
+    // Even with the on-top switch off, the tools would open out of sight.
+    view.update(cx, |view, cx| view.toggle_devtools(cx));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+
+    let levels = log.borrow().devtools_levels.clone();
+    assert!(!levels.is_empty());
+    assert!(
+        levels
+            .iter()
+            .all(|level| *level == DevToolsLevel::AboveFloatingWindow),
+        "{levels:?}"
+    );
+}
+
+#[gpui::test]
+async fn browser_settings_default_to_forwarding_remote_localhost(cx: &mut TestAppContext) {
+    let _log = init_test(cx, false);
+    let (_workspace, cx) = test_workspace(cx).await;
+
+    assert!(cx.update(|_, cx| { crate::BrowserSettings::get_global(cx).forward_remote_localhost }));
+    assert!(cx.update(|_, cx| cx.global::<InIdeBrowser>().forward_remote_localhost));
+
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .browser
+                    .get_or_insert_default()
+                    .forward_remote_localhost = Some(false);
+            });
+        });
+    });
+    assert!(!cx.update(|_, cx| cx.global::<InIdeBrowser>().forward_remote_localhost));
+}

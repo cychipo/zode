@@ -1,6 +1,8 @@
+mod execution_mirror;
 mod footprint_meters;
 mod headless_project;
 mod headless_terminals;
+mod host_processes;
 
 #[cfg(test)]
 mod remote_editing_tests;
@@ -301,13 +303,14 @@ fn start_server(
     log_rx: Receiver<Vec<u8>>,
     cx: &mut App,
     is_wsl_interop: bool,
-) -> AnyProtoClient {
+) -> (AnyProtoClient, mpsc::UnboundedReceiver<()>) {
     // This is the server idle timeout. If no connection comes in this timeout, the server will shut down.
     const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
     let (incoming_tx, incoming_rx) = mpsc::unbounded::<Envelope>();
     let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded::<Envelope>();
     let (app_quit_tx, mut app_quit_rx) = mpsc::unbounded::<()>();
+    let (connection_closed_tx, connection_closed_rx) = mpsc::unbounded::<()>();
 
     cx.on_app_quit(move |_| {
         let mut app_quit_tx = app_quit_tx.clone();
@@ -427,12 +430,43 @@ fn start_server(
                     }
                 }
             }
+            // Whatever the other end started here belongs to the connection
+            // that is gone. What those processes still said is queued for the
+            // next connection, whose ids are therefore never the same ones.
+            connection_closed_tx.unbounded_send(()).ok();
         }
         anyhow::Ok(())
     })
     .detach();
 
-    RemoteClient::proto_client_from_channels(incoming_rx, outgoing_tx, cx, "server", is_wsl_interop)
+    let session = RemoteClient::proto_client_from_channels(
+        incoming_rx,
+        outgoing_tx,
+        cx,
+        "server",
+        is_wsl_interop,
+    );
+    (session, connection_closed_rx)
+}
+
+/// Ends the processes the other end started here each time its connection
+/// closes, so none outlives the connection that asked for it.
+fn kill_host_processes_when_connection_closes(
+    project: gpui::WeakEntity<HeadlessProject>,
+    mut connection_closed: mpsc::UnboundedReceiver<()>,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        while connection_closed.next().await.is_some() {
+            let Ok(processes) = project.read_with(cx, |project, _| project.host_processes.clone())
+            else {
+                return;
+            };
+            cx.background_spawn(async move { processes.kill_all() })
+                .await;
+        }
+    })
+    .detach();
 }
 
 /// Writes into the pipe that [`termination_requests`] reads; a signal handler
@@ -558,8 +592,9 @@ fn stop_terminals_when_asked(
     .detach();
 }
 
-/// Ends every terminal's process the way closing it does, waits for the
-/// children to be collected, and then quits.
+/// Ends every terminal's process the way closing it does, ends the processes
+/// started for the other machine, waits for the terminals' children to be
+/// collected, and then quits.
 async fn stop_terminals_and_quit(
     project: gpui::WeakEntity<HeadlessProject>,
     cx: &mut gpui::AsyncApp,
@@ -568,6 +603,14 @@ async fn stop_terminals_and_quit(
         .update(cx, |project, _| project.close_all_terminals())
         .log_err()
         .unwrap_or_default();
+    // The project is never dropped, so its table would never end them.
+    if let Some(processes) = project
+        .read_with(cx, |project, _| project.host_processes.clone())
+        .log_err()
+    {
+        cx.background_spawn(async move { processes.kill_all() })
+            .await;
+    }
     let deadline =
         Instant::now() + headless_terminals::REAP_GRACE + std::time::Duration::from_secs(2);
     while Instant::now() < deadline
@@ -675,7 +718,7 @@ pub fn execute_run(
         };
 
         log::info!("gpui app started, initializing server");
-        let session = start_server(listeners, log_rx, cx, is_wsl_interop);
+        let (session, connection_closed) = start_server(listeners, log_rx, cx, is_wsl_interop);
         trusted_worktrees::init(HashMap::default(), cx);
 
         GitHostingProviderRegistry::set_global(git_hosting_provider_registry, cx);
@@ -732,6 +775,7 @@ pub fn execute_run(
         });
 
         handle_crash_files_requests(&project, &session);
+        kill_host_processes_when_connection_closes(project.downgrade(), connection_closed, cx);
 
         cx.background_spawn(async move {
             cleanup_old_binaries_wsl();
