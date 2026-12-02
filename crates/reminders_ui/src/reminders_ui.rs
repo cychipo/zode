@@ -176,6 +176,9 @@ pub fn init(cx: &mut App) {
         _subscription: subscription,
     });
     tray::init(cx);
+    cx.on_action(|_: &zode_actions::reminders::ToggleRemindersPanel, cx| {
+        toggle_panel(cx.tray_icon_anchor(), cx)
+    });
 }
 
 /// Title and body for any event that is shown to the user.

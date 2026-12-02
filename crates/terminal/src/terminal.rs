@@ -191,6 +191,8 @@ enum InternalEvent {
     SetSelection(Option<(Selection, AlacPoint)>),
     UpdateSelection(Point<Pixels>),
     FindHyperlink(Point<Pixels>, bool),
+    /// A link the program printed with an explicit target (OSC 8) was clicked.
+    OpenHyperlinkTarget(String),
     ProcessHyperlink((String, bool, Match), bool),
     // Whether keep selection when copy
     Copy(Option<bool>),
@@ -1473,6 +1475,9 @@ impl Terminal {
             InternalEvent::ProcessHyperlink(hyperlink, open) => {
                 self.process_hyperlink(hyperlink.clone(), *open, cx);
             }
+            InternalEvent::OpenHyperlinkTarget(uri) => {
+                cx.emit(Event::Open(MaybeNavigationTarget::Url(uri.clone())));
+            }
         }
     }
 
@@ -2325,6 +2330,26 @@ impl Terminal {
         }
     }
 
+    /// The web address under a window position, read straight from the grid,
+    /// for a menu that has to know before any hover has been processed.
+    pub fn url_at_position(&mut self, window_position: Point<Pixels>) -> Option<String> {
+        let position = window_position - self.last_content.terminal_bounds.bounds.origin;
+        let term = self.term.lock();
+        let point = grid_point(
+            position,
+            self.last_content.terminal_bounds,
+            term.grid().display_offset(),
+        )
+        .grid_clamp(&*term, Boundary::Grid);
+        let (target, is_url, _) = terminal_hyperlinks::find_from_grid_point(
+            &term,
+            point,
+            &mut self.hyperlink_regex_searches,
+            self.path_style,
+        )?;
+        (is_url && !target.starts_with("file://")).then_some(target)
+    }
+
     pub fn select_word_at_event_position(&mut self, e: &MouseDownEvent) {
         let position = e.position - self.last_content.terminal_bounds.bounds.origin;
         let (point, side) = grid_point_and_side(
@@ -2525,7 +2550,9 @@ impl Terminal {
                 let mouse_cell_index =
                     content_index_for_mouse(position, &self.last_content.terminal_bounds);
                 if let Some(link) = self.last_content.cells[mouse_cell_index].hyperlink() {
-                    cx.open_url(link.uri());
+                    // Routed like any other link, so the setting decides where it opens.
+                    self.events
+                        .push_back(InternalEvent::OpenHyperlinkTarget(link.uri().to_string()));
                 } else if e.modifiers.secondary() {
                     self.events
                         .push_back(InternalEvent::FindHyperlink(position, true));

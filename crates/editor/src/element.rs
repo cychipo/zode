@@ -12542,6 +12542,7 @@ mod tests {
                 bounds: zero_bounds,
             },
             behavior: HitboxBehavior::Normal,
+            visible: true,
         }
     }
 

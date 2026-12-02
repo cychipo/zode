@@ -16,3 +16,7 @@
 <string>An application in Zode wants to use your location information while active.</string>
 <key>NSRemindersUsageDescription</key>
 <string>An application in Zode wants to use your reminders.</string>
+<key>NSCameraUsageDescription</key>
+<string>A web page open in the Zode browser is asking to use the camera.</string>
+<key>NSMicrophoneUsageDescription</key>
+<string>A web page open in the Zode browser is asking to use the microphone.</string>

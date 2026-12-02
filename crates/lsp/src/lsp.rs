@@ -462,6 +462,51 @@ impl LanguageServer {
         Ok(server)
     }
 
+    /// Talks to a language server that was started elsewhere, through its
+    /// standard streams -- one on another machine, reached over the connection
+    /// to it. `root_uri` is the root as this side names it.
+    pub fn new_with_streams<Stdin, Stdout, Stderr>(
+        stderr_capture: Arc<Mutex<Option<String>>>,
+        server_id: LanguageServerId,
+        server_name: LanguageServerName,
+        binary: LanguageServerBinary,
+        root_uri: Uri,
+        stdin: Stdin,
+        stdout: Stdout,
+        stderr: Stderr,
+        code_action_kinds: Option<Vec<CodeActionKind>>,
+        workspace_folders: Option<Arc<Mutex<BTreeSet<Uri>>>>,
+        cx: &mut AsyncApp,
+    ) -> Self
+    where
+        Stdin: AsyncWrite + Unpin + Send + 'static,
+        Stdout: AsyncRead + Unpin + Send + 'static,
+        Stderr: AsyncRead + Unpin + Send + 'static,
+    {
+        Self::new_internal(
+            server_id,
+            server_name,
+            stdin,
+            stdout,
+            Some(stderr),
+            stderr_capture,
+            None,
+            code_action_kinds,
+            binary,
+            root_uri,
+            workspace_folders,
+            cx,
+            move |notification| {
+                log::info!(
+                    "Language server with id {} sent unhandled notification {}",
+                    server_id,
+                    notification.method,
+                );
+                false
+            },
+        )
+    }
+
     fn new_internal<Stdin, Stdout, Stderr, F>(
         server_id: LanguageServerId,
         server_name: LanguageServerName,
@@ -771,7 +816,10 @@ impl LanguageServer {
 
         #[allow(deprecated)]
         InitializeParams {
-            process_id: Some(std::process::id()),
+            // A server this process did not start, such as one on another
+            // machine, would watch a process id from here, find no such
+            // process there, and exit; it is told of no parent instead.
+            process_id: self.process_id().map(|_| std::process::id()),
             root_path: Some(
                 self.root_uri
                     .to_file_path()

@@ -79,6 +79,11 @@ pub struct TaskTemplate {
     /// Hooks that this task runs when emitted.
     #[serde(default)]
     pub hooks: HashSet<TaskHook>,
+    /// Which machine runs the task: the name of another Zode on your account,
+    /// which builds against a copy of this project's files, or `"local"`, the
+    /// default, for this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor: Option<String>,
 }
 
 #[derive(Deserialize, Eq, PartialEq, Clone, Debug)]
@@ -300,6 +305,10 @@ impl TaskTemplate {
                 show_command: self.show_command,
                 show_rerun: true,
                 save: self.save,
+                executor: self
+                    .executor
+                    .clone()
+                    .filter(|name| !name.is_empty() && name != "local"),
             },
         })
     }
@@ -1189,5 +1198,55 @@ mod tests {
             vec!["ZED_UNKNOWN".to_string()],
             "a default must not hide an unknown legacy name"
         );
+    }
+}
+
+#[cfg(test)]
+mod executor_tests {
+    use super::*;
+
+    const TEST_ID_BASE: &str = "test_base";
+
+    #[test]
+    fn a_task_names_the_machine_it_runs_on() {
+        let templates: TaskTemplates = serde_json_lenient::from_str(
+            r#"[
+                { "label": "build", "command": "cargo build", "executor": "win" },
+                { "label": "test", "command": "cargo test" }
+            ]"#,
+        )
+        .unwrap();
+        let [on_host, here] = templates.0.as_slice() else {
+            panic!("two tasks");
+        };
+        assert_eq!(on_host.executor.as_deref(), Some("win"));
+        assert_eq!(here.executor, None);
+
+        let resolved = on_host
+            .resolve_task(TEST_ID_BASE, &TaskContext::default())
+            .unwrap();
+        assert_eq!(resolved.resolved.executor.as_deref(), Some("win"));
+        let resolved = here
+            .resolve_task(TEST_ID_BASE, &TaskContext::default())
+            .unwrap();
+        assert_eq!(resolved.resolved.executor, None);
+    }
+
+    #[test]
+    fn running_here_explicitly_is_the_same_as_saying_nothing() {
+        let template: TaskTemplate = serde_json_lenient::from_str(
+            r#"{ "label": "x", "command": "x", "executor": "local" }"#,
+        )
+        .unwrap();
+        let resolved = template
+            .resolve_task(TEST_ID_BASE, &TaskContext::default())
+            .unwrap();
+        assert_eq!(resolved.resolved.executor, None);
+    }
+
+    #[test]
+    fn the_schema_describes_the_executor() {
+        let schema = TaskTemplates::generate_json_schema().to_string();
+        assert!(schema.contains("\"executor\""), "{schema}");
     }
 }

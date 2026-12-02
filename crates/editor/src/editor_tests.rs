@@ -21020,6 +21020,7 @@ async fn test_language_server_restart_due_to_settings_change(cx: &mut TestAppCon
                 })),
                 enable_lsp_tasks: false,
                 fetch: None,
+                executor: None,
             },
         );
     });
@@ -21041,6 +21042,7 @@ async fn test_language_server_restart_due_to_settings_change(cx: &mut TestAppCon
                 })),
                 enable_lsp_tasks: false,
                 fetch: None,
+                executor: None,
             },
         );
     });
@@ -21062,6 +21064,7 @@ async fn test_language_server_restart_due_to_settings_change(cx: &mut TestAppCon
                 })),
                 enable_lsp_tasks: false,
                 fetch: None,
+                executor: None,
             },
         );
     });
@@ -21081,6 +21084,7 @@ async fn test_language_server_restart_due_to_settings_change(cx: &mut TestAppCon
                 initialization_options: None,
                 enable_lsp_tasks: false,
                 fetch: None,
+                executor: None,
             },
         );
     });

@@ -104,41 +104,7 @@ pub(crate) fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
 /// half-written statement over the second press of a button whose whole job is to
 /// be pressed twice. Same shape as `AgentView::put_away`.
 pub(crate) fn put_away(workspace: &Workspace, window: &mut Window, cx: &mut App) -> bool {
-    let pane = workspace.active_pane().clone();
-
-    // The whole read is taken through one borrow: reaching for the pane again
-    // partway through is how this repo has previously turned a stale read into an
-    // abort.
-    let previous = {
-        let pane = pane.read(cx);
-        let showing_database = pane
-            .active_item()
-            .and_then(|item| item.downcast::<DatabasePanel>())
-            .is_some();
-        if !showing_database {
-            return false;
-        }
-        // The last entry is the tab just activated -- `Pane::update_history`
-        // dedupes then pushes -- so the one before it is where the press goes.
-        pane.activation_history()
-            .iter()
-            .rev()
-            .skip(1)
-            .find_map(|entry| {
-                pane.items()
-                    .position(|item| item.item_id() == entry.entity_id)
-            })
-    };
-
-    // Nothing to step back to: a pane holding only this stays as it is. Closing
-    // instead would end a live session over a button press.
-    if let Some(index) = previous {
-        pane.update(cx, |pane, cx| {
-            pane.activate_item(index, true, true, window, cx);
-        });
-        return true;
-    }
-    false
+    workspace.step_back_from_active_item::<DatabasePanel>(window, cx)
 }
 
 pub(crate) fn open_in_editor_tab(

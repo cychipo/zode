@@ -12,6 +12,7 @@ fn init_test(cx: &mut TestAppContext) {
         // The app has always run this by the time a pane opens; text inputs in
         // the panels this pane hosts build their editor through it.
         editor::init(cx);
+        browser_ui::init_with_fake_pages(cx);
         crate::init(cx);
     });
 }
@@ -2158,6 +2159,36 @@ mod new_entries {
                 "the database tab must open"
             );
         });
+    }
+
+    /// The browser opens as a tab of this window, with no page yet: a page is
+    /// made only once the tab is drawn.
+    #[gpui::test]
+    async fn open_browser_adds_one_browser_tab(cx: &mut gpui::TestAppContext) {
+        let (window, cx) = super::a_window(cx).await;
+
+        window.update_in(cx, |window, window_handle, cx| {
+            window.toggle(window_handle, cx);
+            window.open_browser(window_handle, cx);
+        });
+        cx.run_until_parked();
+
+        window.read_with(cx, |window, cx| {
+            let pane = window.active_pane.read(cx);
+            assert_eq!(pane.items_len(), 1, "the browser tab must open");
+            assert!(
+                pane.active_item()
+                    .and_then(|item| item.downcast::<browser_ui::BrowserView>())
+                    .is_some(),
+                "the opened tab must be a browser"
+            );
+        });
+        assert!(
+            Entry::all()
+                .iter()
+                .any(|entry| matches!(entry, Entry::Browser)),
+            "the list must offer the browser"
+        );
     }
 
     /// A second, independent `GitPanel` -- not the dock's -- must still open

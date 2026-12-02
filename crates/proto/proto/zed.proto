@@ -9,6 +9,7 @@ import "channel.proto";
 import "core.proto";
 import "debugger.proto";
 import "download.proto";
+import "execution.proto";
 import "git.proto";
 import "image.proto";
 import "lsp.proto";
@@ -518,7 +519,24 @@ message Envelope {
     GitGetCommitDataResponse git_get_commit_data_response = 472;
 
     GetProjectFootprint get_project_footprint = 473;
-    GetProjectFootprintResponse get_project_footprint_response = 474; // current max
+    GetProjectFootprintResponse get_project_footprint_response = 474;
+
+    ProbeConnection probe_connection = 475;
+    ProbeConnectionResponse probe_connection_response = 476;
+    ResolveExecutionMirror resolve_execution_mirror = 477;
+    ResolveExecutionMirrorResponse resolve_execution_mirror_response = 478;
+    GetMirrorManifest get_mirror_manifest = 479;
+    GetMirrorManifestResponse get_mirror_manifest_response = 480;
+    WriteMirrorFiles write_mirror_files = 481;
+    DeleteMirrorPaths delete_mirror_paths = 482;
+    SpawnHostProcess spawn_host_process = 483;
+    HostProcessInput host_process_input = 484;
+    HostProcessOutput host_process_output = 485;
+    HostProcessExited host_process_exited = 486;
+    KillHostProcess kill_host_process = 487;
+    ReadHostFile read_host_file = 488;
+    ReadHostFileResponse read_host_file_response = 489;
+    ConnectHostPort connect_host_port = 490; // current max
   }
 
   reserved 87 to 88;

@@ -1317,6 +1317,7 @@ impl RunningState {
             show_command: false,
             show_rerun: false,
             save: task::SaveStrategy::default(),
+            executor: None,
         };
 
         let workspace = self.workspace.clone();

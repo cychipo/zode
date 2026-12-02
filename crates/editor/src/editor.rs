@@ -18895,7 +18895,7 @@ impl Editor {
                     if parse_zode_link(&url, cx).is_some() {
                         window.dispatch_action(Box::new(zode_actions::OpenZodeUrl { url }), cx);
                     } else {
-                        cx.open_url(&url);
+                        workspace::open_link(&url, workspace::OpenLinkTarget::Default, window, cx);
                     }
                 })?;
             }
@@ -19097,7 +19097,12 @@ impl Editor {
                                     cx,
                                 );
                             } else {
-                                cx.open_url(&url);
+                                workspace::open_link(
+                                    &url,
+                                    workspace::OpenLinkTarget::Default,
+                                    window,
+                                    cx,
+                                );
                             }
                         })?;
                         Ok(Navigated::Yes)

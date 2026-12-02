@@ -847,7 +847,7 @@ fn open_preview_url(
         return;
     }
 
-    cx.open_url(url.as_ref());
+    workspace::open_link(url.as_ref(), workspace::OpenLinkTarget::Default, window, cx);
 }
 
 fn resolve_preview_path(url: &str, base_directory: Option<&Path>) -> Option<PathBuf> {

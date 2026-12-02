@@ -33,6 +33,12 @@ pub struct WorkspaceSettingsContent {
     pub pane_split_direction_vertical: Option<PaneSplitDirectionVertical>,
     /// Centered layout related settings.
     pub centered_layout: Option<CenteredLayoutSettings>,
+    /// Buttons left off the rail beside the editor, by name: "browser",
+    /// "database", "containers", "github", "projects", "open", "settings",
+    /// "account", "agent:<id>" or "panel:<name>".
+    ///
+    /// Default: []
+    pub hidden_rail_buttons: Option<Vec<String>>,
     /// Whether or not to prompt the user to confirm before closing the application.
     ///
     /// Default: false

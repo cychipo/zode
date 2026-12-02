@@ -42,6 +42,25 @@ impl Sidebar {
             .collect()
     }
 
+    /// The panels the rail can draw, by their saved name and their title.
+    pub(crate) fn rail_panel_names(
+        &self,
+        window: &mut Window,
+        cx: &App,
+    ) -> Vec<(String, SharedString)> {
+        self.rail_panels(cx)
+            .iter()
+            .filter(|panel| panel.icon(window, cx).is_some())
+            .filter_map(|panel| {
+                let title = panel.icon_tooltip(window, cx)?;
+                Some((
+                    panel.persistent_name().to_string(),
+                    SharedString::from(title),
+                ))
+            })
+            .collect()
+    }
+
     /// VS Code's activity bar, folded into the project rail rather than given a
     /// strip of its own — two 48px columns side by side would cost nearly a
     /// hundred pixels of width for one row of icons.
@@ -64,6 +83,12 @@ impl Sidebar {
 
         let mut buttons = Vec::with_capacity(panels.len());
         for panel in panels.iter() {
+            if !crate::rail_visibility::rail_button_shown(
+                &crate::rail_visibility::panel_button_name(panel.persistent_name()),
+                cx,
+            ) {
+                continue;
+            }
             let Some(icon) = panel.icon(window, cx) else {
                 continue;
             };

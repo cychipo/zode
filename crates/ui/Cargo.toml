@@ -37,3 +37,4 @@ gpui = { workspace = true, features = ["test-support"] }
 
 [features]
 default = []
+test-support = []

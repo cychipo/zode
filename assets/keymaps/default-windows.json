@@ -1317,6 +1317,32 @@
     },
   },
   {
+    "context": "BrowserView",
+    "bindings": {
+      "ctrl-l": "browser::FocusAddressBar",
+      "ctrl-r": "browser::Reload",
+      "f5": "browser::Reload",
+      "alt-left": "browser::GoBack",
+      "alt-right": "browser::GoForward",
+      "ctrl-shift-i": "browser::ToggleDevTools",
+      "f12": "browser::ToggleDevTools",
+      "ctrl-=": "browser::ZoomIn",
+      "ctrl-+": "browser::ZoomIn",
+      "ctrl--": "browser::ZoomOut",
+      "ctrl-0": "browser::ResetZoom",
+      "ctrl-t": "browser::NewBrowserTab",
+      "ctrl-f": "browser::FindInPage",
+      "f3": "browser::FindNext",
+      "shift-f3": "browser::FindPrevious",
+    },
+  },
+  {
+    "context": "BrowserFindBar",
+    "bindings": {
+      "shift-enter": "browser::FindPrevious",
+    },
+  },
+  {
     "context": "ImageViewer",
     "bindings": {
       "ctrl-=": "image_viewer::ZoomIn",

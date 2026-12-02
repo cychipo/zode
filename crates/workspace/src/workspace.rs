@@ -8,6 +8,7 @@ mod multi_workspace;
 #[cfg(test)]
 mod multi_workspace_tests;
 pub mod notifications;
+mod open_link;
 pub mod pane;
 pub mod pane_group;
 mod panel_size_key;
@@ -16,6 +17,7 @@ pub mod project_appearance;
 pub mod project_avatar;
 pub mod project_logo;
 mod project_logo_store;
+mod remote_link_forwarding;
 pub mod path_list {
     pub use util::path_list::{PathList, SerializedPathList};
 }
@@ -89,6 +91,7 @@ use notifications::{
     DetachAndPromptErr, Notifications, dismiss_app_notification,
     simple_message_notification::MessageNotification,
 };
+pub use open_link::{InIdeBrowser, OpenLinkTarget, link_menu_entries, open_link};
 pub use pane::*;
 pub use pane_group::{
     ActivePaneDecorator, HANDLE_HITBOX_SIZE, Member, PaneAxis, PaneGroup, PaneRenderContext,
@@ -116,6 +119,7 @@ use remote::{
     RemoteClientDelegate, RemoteConnection, RemoteConnectionOptions,
     remote_client::ConnectionIdentifier,
 };
+pub use remote_link_forwarding::{loopback_port, rewrite_to_local_port};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use session::AppSession;
@@ -18699,3 +18703,73 @@ mod tests {
         assert_eq!(path, None);
     }
 }
+
+/// Puts the rail button called `name` on the rail or takes it off.
+pub fn set_rail_button_shown(name: &str, shown: bool, fs: Arc<dyn fs::Fs>, cx: &mut App) {
+    let name = name.to_string();
+    update_user_setting_now(fs, cx, move |settings| {
+        let hidden = settings
+            .workspace
+            .hidden_rail_buttons
+            .get_or_insert_with(Vec::new);
+        hidden.retain(|hidden| hidden != &name);
+        if !shown {
+            hidden.push(name.clone());
+        }
+    });
+}
+
+/// Changes a user setting at once and for the next session too: in memory now,
+/// and in the settings file for later, rather than waiting for the file to be
+/// read back before anything on screen changes.
+fn update_user_setting_now(
+    fs: Arc<dyn fs::Fs>,
+    cx: &mut App,
+    update: impl Fn(&mut settings::SettingsContent) + Clone + Send + 'static,
+) {
+    // Only a user file that parsed can be rebuilt in memory: an empty stand-in
+    // would install itself as the whole user layer and reset every other
+    // setting until the file is read back.
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        let Some(mut user) = store.raw_user_settings().cloned() else {
+            return;
+        };
+        update(&mut user.content);
+        match serde_json::to_string(&user) {
+            Ok(text) => {
+                let parsed = store.set_user_settings(&text, cx);
+                if let settings::ParseStatus::Failed { error } = parsed.parse_status {
+                    log::error!("could not apply a rail setting: {error}");
+                }
+            }
+            Err(error) => log::error!("could not apply a rail setting: {error}"),
+        }
+    });
+    let written =
+        settings::update_settings_file_with_completion(fs, cx, move |settings, _| update(settings));
+    cx.spawn(async move |cx| {
+        let failure = match written.await {
+            Ok(Ok(())) => return,
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => "the settings write was dropped".to_string(),
+        };
+        log::error!("could not save a rail setting: {failure}");
+        cx.update(|cx| {
+            notifications::show_app_notification(
+                NotificationId::unique::<UserSettingNotSaved>(),
+                cx,
+                move |cx| {
+                    cx.new(|cx| {
+                        notifications::ErrorMessagePrompt::new(
+                            format!("Could not save the setting to the settings file: {failure}"),
+                            cx,
+                        )
+                    })
+                },
+            );
+        });
+    })
+    .detach();
+}
+
+struct UserSettingNotSaved;

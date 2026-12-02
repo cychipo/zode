@@ -32,9 +32,15 @@ impl Sidebar {
         &self,
         _window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let buttons = agent_ui::agent_marks()
             .enumerate()
+            .filter(|(_, (agent, _, _))| {
+                crate::rail_visibility::rail_button_shown(
+                    &crate::rail_visibility::agent_button_name(agent),
+                    cx,
+                )
+            })
             .map(|(ix, (agent, icon, label))| {
                 // One click reopens the agent the way it was last used — the mode is a
                 // choice someone already made, and asking them to make it again every
@@ -136,17 +142,23 @@ impl Sidebar {
                                 window.dispatch_action(Box::new(remembered.clone()), cx)
                             })
                     })
-            });
+            })
+            .collect::<Vec<_>>();
+        if buttons.is_empty() {
+            return None;
+        }
 
-        v_flex()
-            .flex_shrink_0()
-            .py(RAIL_BLOCK_PADDING)
-            .gap(RAIL_ICON_GAP)
-            .items_center()
-            .border_t_1()
-            .border_color(cx.theme().colors().border)
-            .children(buttons)
-            .into_any_element()
+        Some(
+            v_flex()
+                .flex_shrink_0()
+                .py(RAIL_BLOCK_PADDING)
+                .gap(RAIL_ICON_GAP)
+                .items_center()
+                .border_t_1()
+                .border_color(cx.theme().colors().border)
+                .children(buttons)
+                .into_any_element(),
+        )
     }
 }
 

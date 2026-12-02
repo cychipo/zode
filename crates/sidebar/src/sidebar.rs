@@ -20,6 +20,7 @@ mod rail;
 mod rail_account;
 mod rail_agents;
 mod rail_avatar;
+mod rail_browser;
 mod rail_container;
 mod rail_database;
 mod rail_github;
@@ -27,6 +28,7 @@ mod rail_item;
 mod rail_panels;
 #[cfg(test)]
 mod rail_test_support;
+mod rail_visibility;
 mod refresh;
 mod render;
 mod serialization;
@@ -95,6 +97,8 @@ pub struct Sidebar {
     /// Gaps rather than rows because the question a drop answers is "between
     /// which two", and the ends are the two answers a row index cannot give.
     pub(crate) drop_gap: Option<usize>,
+    /// The menu a right click on the rail opened, where it opened.
+    pub(crate) rail_menu: Option<(Entity<ContextMenu>, gpui::Point<Pixels>, Subscription)>,
     /// The colour a picker is showing right now, before anyone has agreed to it.
     ///
     /// Held here and not written to the project, so the avatar can be previewed
@@ -148,6 +152,9 @@ impl Sidebar {
             }),
         );
 
+        // `hidden_rail_buttons` decides which rail buttons are drawn.
+        subscriptions.push(cx.observe_global::<settings::SettingsStore>(|_, cx| cx.notify()));
+
         cx.defer_in(window, move |this, _window, cx| {
             this.update_entries(cx);
         });
@@ -162,6 +169,7 @@ impl Sidebar {
             selection: None,
             colour_preview: None,
             drop_gap: None,
+            rail_menu: None,
             recent_projects_popover_handle: PopoverMenuHandle::default(),
             project_header_menu_handles: HashMap::default(),
             project_activity_subscriptions: HashMap::default(),

@@ -27,6 +27,9 @@ pub(crate) enum Entry {
     OpenNote,
     Agent(&'static str, IconName, &'static str),
     Database,
+    /// A blank in-IDE browser, beside the database in what this window can
+    /// hold that isn't a tab of running work.
+    Browser,
     /// Index into the engine list, plus its icon and label. Mirrors `Entry::Agent`
     /// deliberately: this crate must not learn the words "Docker" or "Kubernetes".
     Engine(usize, IconName, &'static str),
@@ -48,6 +51,7 @@ static ENTRIES: LazyLock<Vec<Entry>> = LazyLock::new(|| {
         agent_ui::agent_marks().map(|(agent, icon, label)| Entry::Agent(agent, icon, label)),
     );
     entries.push(Entry::Database);
+    entries.push(Entry::Browser);
     entries.extend(
         container_ui::engine_marks().map(|(index, icon, label)| Entry::Engine(index, icon, label)),
     );
@@ -69,6 +73,7 @@ impl Entry {
             Entry::OpenNote => "Open Markdown Note",
             Entry::Agent(_, _, label) => label,
             Entry::Database => "Database",
+            Entry::Browser => "Browser",
             Entry::Engine(_, _, label) => label,
             Entry::Git => "Git Panel",
             Entry::ProjectFiles => "Project Panel",
@@ -83,6 +88,7 @@ impl Entry {
             Entry::OpenNote => IconName::FileMarkdown,
             Entry::Agent(_, icon, _) => icon,
             Entry::Database => IconName::Database,
+            Entry::Browser => IconName::Public,
             Entry::Engine(_, icon, _) => icon,
             Entry::Git => IconName::GitBranch,
             Entry::ProjectFiles => IconName::Folder,
@@ -97,6 +103,7 @@ impl Entry {
             Entry::OpenNote => "floating-pane-open-note",
             Entry::Agent(agent, _, _) => agent,
             Entry::Database => "floating-pane-database",
+            Entry::Browser => "floating-pane-browser",
             // The label ("Docker", "Podman", "Kubernetes") is already `'static`
             // and unique among the three, so it doubles as the element id --
             // the same trick `Entry::Agent` plays with the agent's own id.
@@ -152,6 +159,7 @@ impl Entry {
             Entry::OpenNote => pane.open_markdown_note(window, cx),
             Entry::Agent(agent, _, _) => pane.open_agent(agent, window, cx),
             Entry::Database => pane.open_database(window, cx),
+            Entry::Browser => pane.open_browser(window, cx),
             Entry::Engine(index, _, _) => pane.open_containers(index, window, cx),
             Entry::Git => pane.open_git_panel(window, cx),
             Entry::ProjectFiles => pane.open_project_panel(window, cx),

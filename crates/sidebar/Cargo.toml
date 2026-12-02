@@ -13,6 +13,7 @@ path = "src/sidebar.rs"
 
 [dependencies]
 container_ui.workspace = true
+browser_ui.workspace = true
 database_ui.workspace = true
 github_ui.workspace = true
 agent_ui.workspace = true
@@ -42,6 +43,8 @@ zode_account_ui.workspace = true
 [dev-dependencies]
 agent_ui = { workspace = true, features = ["test-support"] }
 zode_account = { workspace = true, features = ["test-support"] }
+browser_ui = { workspace = true, features = ["test-support"] }
+ui = { workspace = true, features = ["test-support"] }
 # `test-support` so the rail's tests open the container tab over an engine that
 # never leaves the process. Without it, pressing the button runs `docker`, whose
 # exit wakes the GPUI test scheduler from a blocking thread and aborts the run.

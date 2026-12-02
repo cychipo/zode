@@ -107,6 +107,8 @@
     // Values are clamped to the [0.0, 1.0] range.
     "inactive_opacity": 1.0,
   },
+  // Buttons left off the rail, by name. Right-click the rail to choose them.
+  "hidden_rail_buttons": [],
   // Layout mode of the bottom dock. Defaults to "contained"
   //   choices: contained, full, left_aligned, right_aligned
   "bottom_dock_layout": "contained",
@@ -127,6 +129,21 @@
   "image_viewer": {
     // The unit for image file sizes: "binary" (KiB, MiB) or decimal (KB, MB)
     "unit": "binary",
+  },
+  // Settings for the in-IDE browser.
+  "browser": {
+    // Where links clicked in the terminal, the editor and previews open:
+    // "ide" (a browser tab inside Zode) or "system" (your default browser).
+    "open_links_in": "ide",
+    // Minutes a hidden browser tab keeps its page alive before the page is
+    // released to free memory. 0 keeps hidden pages alive.
+    "unload_hidden_tabs_after_minutes": 10,
+    // The search address for text typed into the address bar that is not an
+    // address. %s is replaced with the query.
+    "search_url": "https://duckduckgo.com/?q=%s",
+    // Forward `localhost` links clicked in a remote project over its SSH
+    // connection, so they open the remote server instead of this computer.
+    "forward_remote_localhost": true,
   },
   // Determines the modifier to be used to add multiple cursors with the mouse. The open hover link mouse gestures will adapt such that it do not conflict with the multicursor modifier.
   //

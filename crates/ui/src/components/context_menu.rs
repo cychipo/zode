@@ -509,6 +509,65 @@ impl ContextMenu {
         self
     }
 
+    /// The labels of the menu's plain entries, in order.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn entry_labels(&self) -> Vec<SharedString> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                ContextMenuItem::Entry(entry) => Some(entry.label.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether the entry labelled `label` is ticked: `None` when there is no
+    /// such entry or it is not a toggle.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn entry_toggled(&self, label: &str) -> Option<bool> {
+        self.items.iter().find_map(|item| match item {
+            ContextMenuItem::Entry(entry) if entry.label.as_ref() == label => {
+                entry.toggle.map(|(_, toggled)| toggled)
+            }
+            _ => None,
+        })
+    }
+
+    /// Runs the entry labelled `label` as a click on it would, for tests that
+    /// cannot aim at where the menu happened to be drawn.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn activate_entry(
+        menu: &Entity<Self>,
+        label: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let handler = menu.read(cx).items.iter().find_map(|item| match item {
+            ContextMenuItem::Entry(entry) if entry.label.as_ref() == label => {
+                Some(entry.handler.clone())
+            }
+            _ => None,
+        });
+        match handler {
+            Some(handler) => {
+                handler(None, window, cx);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The action of the plain entry labelled `label`, if it has one.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn entry_action(&self, label: &str) -> Option<&dyn Action> {
+        self.items.iter().find_map(|item| match item {
+            ContextMenuItem::Entry(entry) if entry.label.as_ref() == label => {
+                entry.action.as_deref()
+            }
+            _ => None,
+        })
+    }
+
     pub fn item(mut self, item: impl Into<ContextMenuItem>) -> Self {
         self.items.push(item.into());
         self

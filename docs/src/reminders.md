@@ -20,6 +20,11 @@ Linux) and switch **Zode Reminders** on, or set it in your settings file:
 }
 ```
 
+Windows keeps a new app's icon in the tray's overflow, under the **^** arrow
+next to the clock; drag it onto the taskbar to keep it in sight. The command
+`reminders: toggle reminders panel` opens the same panel from the command
+palette on every platform, with or without the icon.
+
 The panel that opens shows the focus timer and one card per reminder, each
 with its own switch and interval. The panel never takes the keyboard, so
 intervals change with the **−** and **+** buttons, five minutes at a time;

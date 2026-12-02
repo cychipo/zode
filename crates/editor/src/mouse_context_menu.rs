@@ -215,6 +215,13 @@ pub fn deploy_context_menu(
                         .is_some()
                 });
 
+        let link = buffer
+            .anchor_to_buffer_anchor(anchor)
+            .and_then(|(buffer_anchor, buffer_snapshot)| {
+                crate::hover_links::find_url_in_snapshot(buffer_snapshot, buffer_anchor)
+            })
+            .map(|(_, url)| url);
+
         let evaluate_selection = window.is_action_available(&EvaluateSelectedText, cx);
         let run_to_cursor = window.is_action_available(&RunToCursor, cx);
         let format_selections = window.is_action_available(&FormatSelections, cx);
@@ -239,6 +246,9 @@ pub fn deploy_context_menu(
         ui::ContextMenu::build(window, cx, |menu, _window, _cx| {
             let builder = menu
                 .on_blur_subscription(Subscription::new(|| {}))
+                .when_some(link, |builder, link| {
+                    workspace::link_menu_entries(builder, &link)
+                })
                 .when(run_to_cursor, |builder| {
                     builder.action("Run to Cursor", Box::new(RunToCursor))
                 })
@@ -340,6 +350,7 @@ pub fn deploy_context_menu(
 mod tests {
     use super::*;
     use crate::{editor_tests::init_test, test::editor_lsp_test_context::EditorLspTestContext};
+    use gpui::SharedString;
     use indoc::indoc;
 
     #[gpui::test]
@@ -386,5 +397,69 @@ mod tests {
             }
         "});
         cx.editor(|editor, _window, _app| assert!(editor.mouse_context_menu.is_some()));
+    }
+
+    fn menu_labels(cx: &mut EditorLspTestContext) -> Vec<SharedString> {
+        cx.editor(|editor, _window, cx| {
+            editor
+                .mouse_context_menu
+                .as_ref()
+                .expect("a menu is open")
+                .context_menu
+                .read(cx)
+                .entry_labels()
+        })
+    }
+
+    #[gpui::test]
+    async fn right_clicking_a_link_offers_where_to_open_it(cx: &mut gpui::TestAppContext) {
+        init_test(cx, |_| {});
+        let mut cx = EditorLspTestContext::new_rust(lsp::ServerCapabilities::default(), cx).await;
+        cx.set_state(indoc! {"
+            // see ˇhttps://example.com/docs for more
+            fn main() {}
+        "});
+        let on_link = cx.display_point(indoc! {"
+            // see https://examˇple.com/docs for more
+            fn main() {}
+        "});
+        cx.update_editor(|editor, window, cx| {
+            deploy_context_menu(editor, Some(Default::default()), on_link, window, cx);
+        });
+
+        let labels = menu_labels(&mut cx);
+        assert_eq!(
+            labels.get(..3),
+            Some(
+                &[
+                    SharedString::from("Open in IDE Browser"),
+                    SharedString::from("Open in Default Browser"),
+                    SharedString::from("Copy Link"),
+                ][..]
+            )
+        );
+    }
+
+    #[gpui::test]
+    async fn right_clicking_plain_code_offers_no_link_entries(cx: &mut gpui::TestAppContext) {
+        init_test(cx, |_| {});
+        let mut cx = EditorLspTestContext::new_rust(lsp::ServerCapabilities::default(), cx).await;
+        cx.set_state(indoc! {"
+            // see ˇhttps://example.com/docs for more
+            fn main() {}
+        "});
+        let off_link = cx.display_point(indoc! {"
+            // see https://example.com/docs for more
+            fn maˇin() {}
+        "});
+        cx.update_editor(|editor, window, cx| {
+            deploy_context_menu(editor, Some(Default::default()), off_link, window, cx);
+        });
+
+        let labels = menu_labels(&mut cx);
+        assert!(
+            !labels.iter().any(|label| label.contains("Browser")),
+            "{labels:?}"
+        );
     }
 }

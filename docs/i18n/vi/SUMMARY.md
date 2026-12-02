@@ -31,6 +31,7 @@
 - [Tổng quan](./remote-development.md)
 - [Biến môi trường](./environment.md)
 - [Dev Container](./dev-containers.md)
+- [Chạy trên máy khác](./execution-hosts.md)
 
 # Hỗ trợ nền tảng
 
@@ -172,6 +173,7 @@
 - [Chỉ báo dung lượng dự án](./project-footprint-indicator.md)
 - [Nhắc nhở và đồng hồ tập trung](./reminders.md)
 - [Thiết bị](./devices.md)
+- [Trình duyệt](./browser.md)
 - [Dịch](./translate.md)
 - [GitHub](./github.md)
 

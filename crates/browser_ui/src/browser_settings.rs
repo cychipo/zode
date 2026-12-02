@@ -1,0 +1,27 @@
+pub use settings::OpenLinksIn;
+use settings::{RegisterSetting, Settings};
+
+/// The settings for the in-IDE browser.
+#[derive(Clone, Debug, RegisterSetting)]
+pub struct BrowserSettings {
+    pub open_links_in: OpenLinksIn,
+    pub unload_hidden_tabs_after_minutes: u64,
+    pub search_url: String,
+    pub forward_remote_localhost: bool,
+}
+
+impl Settings for BrowserSettings {
+    fn from_settings(content: &settings::SettingsContent) -> Self {
+        let browser = content.browser.clone().unwrap_or_default();
+        Self {
+            open_links_in: browser.open_links_in.unwrap_or_default(),
+            unload_hidden_tabs_after_minutes: browser
+                .unload_hidden_tabs_after_minutes
+                .unwrap_or(10),
+            search_url: browser
+                .search_url
+                .unwrap_or_else(|| crate::browser_url::DEFAULT_SEARCH_URL.to_string()),
+            forward_remote_localhost: browser.forward_remote_localhost.unwrap_or(true),
+        }
+    }
+}

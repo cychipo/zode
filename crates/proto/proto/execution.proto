@@ -1,0 +1,126 @@
+syntax = "proto3";
+package zed.messages;
+
+// A measurement of the connection to the server: it answers with
+// `reply_bytes` bytes, and with `write_to_disk` first writes and syncs the
+// payload to a temporary file, the cost of landing one file on that machine.
+message ProbeConnection {
+  uint64 project_id = 1;
+  bytes payload = 2;
+  uint64 reply_bytes = 3;
+  bool write_to_disk = 4;
+}
+
+message ProbeConnectionResponse {
+  bytes payload = 1;
+}
+
+// Where this machine keeps its copy of another machine's worktree. The
+// server picks the place from the identifier alone, so the client never names
+// a path on this machine that it will write to.
+message ResolveExecutionMirror {
+  uint64 project_id = 1;
+  string mirror_id = 2;
+}
+
+message ResolveExecutionMirrorResponse {
+  string path = 1;
+}
+
+// A file of a worktree copy, by its path relative to the worktree with `/`
+// between components, and the SHA-256 of its content.
+message MirrorFile {
+  string path = 1;
+  bytes content = 2;
+  bytes sha256 = 3;
+  // Unix permission bits for the copy's file; unset when the sending machine
+  // has none to give, such as Windows.
+  optional uint32 mode = 4;
+}
+
+message MirrorManifestEntry {
+  string path = 1;
+  bytes sha256 = 2;
+}
+
+// The files this machine wrote into the copy, as it last recorded them.
+message GetMirrorManifest {
+  uint64 project_id = 1;
+  string mirror_id = 2;
+}
+
+message GetMirrorManifestResponse {
+  repeated MirrorManifestEntry entries = 1;
+}
+
+message WriteMirrorFiles {
+  uint64 project_id = 1;
+  string mirror_id = 2;
+  repeated MirrorFile files = 3;
+}
+
+// Only files this machine wrote into the copy are removed; anything a build
+// made there is left alone.
+message DeleteMirrorPaths {
+  uint64 project_id = 1;
+  string mirror_id = 2;
+  repeated string paths = 3;
+}
+
+// A process on this machine whose standard streams are carried as messages,
+// for a language server or debug adapter that the other machine talks to.
+// It runs with pipes, not a terminal, so its bytes arrive unaltered.
+message SpawnHostProcess {
+  uint64 project_id = 1;
+  uint64 process_id = 2;
+  string command = 3;
+  repeated string args = 4;
+  map<string, string> env = 5;
+  string cwd = 6;
+}
+
+message HostProcessInput {
+  uint64 project_id = 1;
+  uint64 process_id = 2;
+  bytes data = 3;
+  // Closes the process's standard input after `data`.
+  bool close = 4;
+}
+
+message HostProcessOutput {
+  uint64 project_id = 1;
+  uint64 process_id = 2;
+  bytes data = 3;
+  bool stderr = 4;
+}
+
+message HostProcessExited {
+  uint64 project_id = 1;
+  uint64 process_id = 2;
+  optional int32 code = 3;
+}
+
+message KillHostProcess {
+  uint64 project_id = 1;
+  uint64 process_id = 2;
+}
+
+// A file anywhere on this machine, for a language server's answer that points
+// outside the copy -- a library's source, code a build generated.
+message ReadHostFile {
+  uint64 project_id = 1;
+  string path = 2;
+}
+
+message ReadHostFileResponse {
+  bytes content = 1;
+}
+
+// A connection to a port of this machine's loopback, carried like a process's
+// streams (`HostProcessInput` in, `HostProcessOutput` out, `HostProcessExited`
+// when it closes): how the other machine reaches a server running here.
+message ConnectHostPort {
+  uint64 project_id = 1;
+  uint64 process_id = 2;
+  uint32 port = 3;
+}

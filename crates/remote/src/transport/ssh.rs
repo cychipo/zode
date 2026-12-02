@@ -360,8 +360,10 @@ impl RemoteConnection for SshRemoteConnection {
         args.push("-N".into());
         for (local_port, host, remote_port) in forwards {
             args.push("-L".into());
+            // Bound to loopback explicitly: without a bind address `GatewayPorts`
+            // in the user's ssh config can expose the forward to the network.
             args.push(format!(
-                "{}:{}:{}",
+                "127.0.0.1:{}:{}:{}",
                 local_port,
                 bracket_ipv6(&host),
                 remote_port

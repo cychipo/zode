@@ -57,9 +57,12 @@ use std::{
 };
 use uuid::Uuid;
 
+mod native_view;
 mod prompts;
 
 use crate::util::atomic_incr_if_not_zero;
+use native_view::{FrameOverlays, NativeViewHost, NativeViewRequest};
+pub use native_view::{NativeViewId, NativeViewListener, NativeViewState};
 pub use prompts::*;
 
 /// Default window size used when no explicit size is provided.
@@ -633,6 +636,10 @@ pub struct Hitbox {
     pub content_mask: ContentMask<Pixels>,
     /// Flags that specify hitbox behavior.
     pub behavior: HitboxBehavior,
+    /// False when an element that is not drawn (styled invisible, or inside one)
+    /// inserted the hitbox. Such hitboxes still take mouse events but draw
+    /// nothing over a native view, so they do not hide it.
+    pub visible: bool,
 }
 
 impl Hitbox {
@@ -782,6 +789,7 @@ pub(crate) struct Frame {
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
     pub(crate) tooltip_requests: Vec<Option<TooltipRequest>>,
     pub(crate) cursor_styles: Vec<CursorStyleRequest>,
+    pub(crate) native_views: Vec<NativeViewRequest>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) debug_bounds: FxHashMap<String, Bounds<Pixels>>,
     #[cfg(any(feature = "inspector", debug_assertions))]
@@ -795,6 +803,7 @@ pub(crate) struct Frame {
 pub(crate) struct PrepaintStateIndex {
     hitboxes_index: usize,
     tooltips_index: usize,
+    native_views_index: usize,
     deferred_draws_index: usize,
     dispatch_tree_index: usize,
     accessed_element_states_index: usize,
@@ -828,6 +837,7 @@ impl Frame {
             input_handlers: Vec::new(),
             tooltip_requests: Vec::new(),
             cursor_styles: Vec::new(),
+            native_views: Vec::new(),
 
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds: FxHashMap::default(),
@@ -850,6 +860,7 @@ impl Frame {
         self.input_handlers.clear();
         self.tooltip_requests.clear();
         self.cursor_styles.clear();
+        self.native_views.clear();
         self.hitboxes.clear();
         self.window_control_hitboxes.clear();
         self.deferred_draws.clear();
@@ -961,8 +972,10 @@ pub struct Window {
     pub(crate) rendered_frame: Frame,
     pub(crate) next_frame: Frame,
     next_hitbox_id: HitboxId,
+    hidden_content_depth: usize,
     pub(crate) next_tooltip_id: TooltipId,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
+    native_view_host: NativeViewHost,
     next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
     pub(crate) dirty_views: FxHashSet<EntityId>,
     focus_listeners: SubscriberSet<(), AnyWindowFocusListener>,
@@ -1573,8 +1586,10 @@ impl Window {
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame_callbacks,
             next_hitbox_id: HitboxId(0),
+            hidden_content_depth: 0,
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
+            native_view_host: NativeViewHost::default(),
             dirty_views: FxHashSet::default(),
             focus_listeners: SubscriberSet::new(),
             focus_lost_listeners: SubscriberSet::new(),
@@ -2480,6 +2495,7 @@ impl Window {
 
         debug_assert!(self.rendered_entity_stack.is_empty());
         self.record_entities_accessed(cx);
+        self.update_native_views(cx);
         self.reset_cursor_style(cx);
         self.refreshing = false;
         self.invalidator.set_phase(DrawPhase::None);
@@ -2644,6 +2660,19 @@ impl Window {
                 }
             }
 
+            let native_views = self
+                .next_frame
+                .native_views
+                .iter()
+                .map(|view| view.bounds.intersect(&view.content_mask.bounds))
+                .filter(|bounds| !bounds.is_empty());
+            tooltip_bounds = native_view::place_tooltip_off_native_views(
+                tooltip_bounds,
+                mouse_position,
+                window_bounds,
+                native_views,
+            );
+
             // It's possible for an element to have an active tooltip while not being painted (e.g.
             // via the `visible_on_hover` method). Since mouse listeners are not active in this
             // case, instead update the tooltip's visibility here.
@@ -2777,6 +2806,7 @@ impl Window {
         PrepaintStateIndex {
             hitboxes_index: self.next_frame.hitboxes.len(),
             tooltips_index: self.next_frame.tooltip_requests.len(),
+            native_views_index: self.next_frame.native_views.len(),
             deferred_draws_index: self.next_frame.deferred_draws.len(),
             dispatch_tree_index: self.next_frame.dispatch_tree.len(),
             accessed_element_states_index: self.next_frame.accessed_element_states.len(),
@@ -2785,6 +2815,19 @@ impl Window {
     }
 
     pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
+        // Native views remember their place among the hitboxes, which shifts
+        // when the reused hitboxes land at a different index in this frame.
+        let reused_hitboxes_start = self.next_frame.hitboxes.len();
+        self.next_frame.native_views.extend(
+            self.rendered_frame.native_views
+                [range.start.native_views_index..range.end.native_views_index]
+                .iter()
+                .map(|request| NativeViewRequest {
+                    hitbox_index: request.hitbox_index - range.start.hitboxes_index
+                        + reused_hitboxes_start,
+                    ..request.clone()
+                }),
+        );
         self.next_frame.hitboxes.extend(
             self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
                 .iter()
@@ -4003,9 +4046,81 @@ impl Window {
             bounds,
             content_mask,
             behavior,
+            visible: self.hidden_content_depth == 0,
         };
         self.next_frame.hitboxes.push(hitbox.clone());
         hitbox
+    }
+
+    /// Runs `f` with hitboxes it inserts marked as not visible when `hidden` is
+    /// true, for elements that are laid out and hit-tested but not drawn.
+    ///
+    /// This method should only be called as part of the prepaint phase of element drawing.
+    pub(crate) fn with_hidden_content<R>(
+        &mut self,
+        hidden: bool,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if !hidden {
+            return f(self);
+        }
+        self.hidden_content_depth += 1;
+        let result = f(self);
+        self.hidden_content_depth -= 1;
+        result
+    }
+
+    /// Positions a platform-native view (such as a webview) over this element's
+    /// bounds. Call it every frame the view should be on screen; once the frame is
+    /// laid out, `listener` hears the view's [NativeViewState] whenever it changes,
+    /// including when the view stops being drawn or GPUI draws something over it.
+    ///
+    /// Something counts as drawn over the view when it blocks the mouse
+    /// ([`crate::InteractiveElement::occlude`]), is a tooltip, or is being dragged;
+    /// an overlay that lets clicks through to what is underneath is drawn
+    /// beneath the view instead.
+    ///
+    /// This method should only be called as part of the prepaint phase of element drawing.
+    pub fn insert_native_view(
+        &mut self,
+        id: NativeViewId,
+        bounds: Bounds<Pixels>,
+        listener: NativeViewListener,
+    ) {
+        self.invalidator.debug_assert_prepaint();
+        // Not drawn, so not registered: the view then reads as not visible.
+        if self.hidden_content_depth > 0 {
+            return;
+        }
+        let content_mask = self.content_mask();
+        self.next_frame.native_views.push(NativeViewRequest {
+            id,
+            bounds,
+            content_mask,
+            hitbox_index: self.next_frame.hitboxes.len(),
+            listener,
+        });
+    }
+
+    /// Native views can only learn whether something covers them once every
+    /// element, deferred draw, prompt and tooltip has been laid out.
+    fn update_native_views(&mut self, cx: &mut App) {
+        let overlays = FrameOverlays {
+            tooltip: self
+                .tooltip_bounds
+                .as_ref()
+                .map(|tooltip_bounds| tooltip_bounds.bounds),
+            drag_active: cx.active_drag.is_some(),
+        };
+        let changes = self.native_view_host.update(
+            &self.rendered_frame.native_views,
+            &self.rendered_frame.hitboxes,
+            &overlays,
+        );
+        // Deferred so owners may update entities, which are still mid-draw here.
+        for (listener, state) in changes {
+            self.defer(cx, move |window, cx| listener(state, window, cx));
+        }
     }
 
     /// Set a hitbox which will act as a control area of the platform window.
@@ -4216,8 +4331,13 @@ impl Window {
     }
 
     fn reset_cursor_style(&self, cx: &mut App) {
-        // Set the cursor only if we're the active window.
-        if self.is_window_hovered() {
+        // Set the cursor only if we're the active window, and never over a native
+        // view, which sets its own cursor.
+        if self.is_window_hovered()
+            && !self
+                .native_view_host
+                .shows_native_view_at(self.mouse_position)
+        {
             let style = self
                 .rendered_frame
                 .cursor_style(self)
