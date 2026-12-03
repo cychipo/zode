@@ -1,6 +1,7 @@
 mod components;
 mod page_data;
 pub mod pages;
+mod reset_all_settings;
 
 use anyhow::{Context as _, Result};
 use editor::{Editor, EditorEvent};
@@ -34,21 +35,22 @@ use std::{
     time::Duration,
 };
 use theme_settings::ThemeSettings;
+use ui::design_metrics::settings as metrics;
 use ui::{
-    Banner, ContextMenu, Divider, DropdownMenu, DropdownStyle, IconButtonShape, KeyBinding,
+    Banner, ContextMenu, DropdownMenu, DropdownStyle, FieldColors, IconButtonShape, KeyBinding,
     KeybindingHint, PopoverMenu, Scrollbars, Switch, Tooltip, TreeViewItem, WithScrollbar,
-    prelude::*,
+    prelude::*, segment_button, segmented_track_style,
 };
 
 use util::{ResultExt as _, paths::PathStyle, rel_path::RelPath};
 use workspace::{
     AppState, MultiWorkspace, OpenOptions, OpenVisible, Workspace, client_side_decorations,
 };
-use zode_actions::{OpenProjectSettings, OpenSettings, OpenSettingsAt};
+use zode_actions::{OpenProjectSettings, OpenSettings, OpenSettingsAt, ResetAllSettings};
 
 use crate::components::{
-    EnumVariantDropdown, NumberField, NumberFieldMode, NumberFieldType, SettingsInputField,
-    SettingsSectionHeader, theme_picker,
+    CardColors, EnumVariantDropdown, NumberField, NumberFieldMode, NumberFieldType, RowPosition,
+    SettingsInputField, SettingsSectionHeader, card_row, description,
 };
 
 // Re-exported for the onboarding page's font section. Deliberately narrow: the
@@ -414,6 +416,14 @@ pub fn init(cx: &mut App) {
                 let window_handle = window.window_handle().downcast::<MultiWorkspace>();
                 open_settings_editor(None, None, window_handle, cx);
             })
+            .register_action(|_, _: &ResetAllSettings, window, cx| {
+                reset_all_settings::confirm_and_reset_all_settings(
+                    <dyn fs::Fs>::global(cx),
+                    paths::settings_file().clone(),
+                    window,
+                    cx,
+                );
+            })
             .register_action(|workspace, _: &OpenProjectSettings, window, cx| {
                 let window_handle = window.window_handle().downcast::<MultiWorkspace>();
                 let target_worktree_id = workspace
@@ -544,9 +554,7 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::PaneSplitDirectionVertical>(render_dropdown)
         .add_basic_renderer::<settings::PaneSplitDirectionVertical>(render_dropdown)
         .add_basic_renderer::<settings::DocumentColorsRenderMode>(render_dropdown)
-        .add_basic_renderer::<settings::ThemeSelectionDiscriminants>(render_dropdown)
         .add_basic_renderer::<settings::ThemeAppearanceMode>(render_dropdown)
-        .add_basic_renderer::<settings::ThemeName>(render_theme_picker)
         .add_basic_renderer::<settings::BufferLineHeightDiscriminants>(render_dropdown)
         .add_basic_renderer::<settings::AutosaveSettingDiscriminants>(render_dropdown)
         .add_basic_renderer::<settings::WorkingDirectoryDiscriminants>(render_dropdown)
@@ -873,25 +881,26 @@ impl SettingsPageItem {
         &self,
         settings_window: &SettingsWindow,
         item_index: usize,
-        bottom_border: bool,
-        extra_bottom_padding: bool,
+        first_in_section: bool,
+        last_in_section: bool,
         window: &mut Window,
         cx: &mut Context<SettingsWindow>,
     ) -> AnyElement {
         let file = settings_window.current_file.clone();
-
-        let apply_padding = |element: Stateful<Div>| -> Stateful<Div> {
-            let element = element.pt_4();
-            if extra_bottom_padding {
-                element.pb_10()
-            } else {
-                element.pb_4()
-            }
+        let card = CardColors::resolve(cx);
+        let page_inset = rems_from_px(metrics::PAGE_PADDING_X);
+        let section_gap = rems_from_px(metrics::SECTION_GAP);
+        let position = RowPosition {
+            first: first_in_section,
+            last: last_in_section,
         };
+
+        let apply_padding =
+            |element: Stateful<Div>| -> Stateful<Div> { card_row(element, position, card) };
 
         let mut render_setting_item_inner =
             |setting_item: &SettingItem,
-             padding: bool,
+             padding: Option<RowPosition>,
              sub_field: bool,
              cx: &mut Context<SettingsWindow>| {
                 let renderer = cx.default_global::<SettingFieldRenderer>().clone();
@@ -938,10 +947,9 @@ impl SettingsPageItem {
                     ),
                 };
 
-                let field = if padding {
-                    field.map(apply_padding)
-                } else {
-                    field
+                let field = match padding {
+                    Some(position) => card_row(field, position, card),
+                    None => field,
                 };
 
                 (field, field_renderer_or_warning.is_ok())
@@ -949,22 +957,25 @@ impl SettingsPageItem {
 
         match self {
             SettingsPageItem::SectionHeader(header) => {
-                SettingsSectionHeader::new(SharedString::new_static(header)).into_any_element()
+                SettingsSectionHeader::new(SharedString::new_static(header))
+                    .first(first_in_section)
+                    .into_any_element()
             }
             SettingsPageItem::SettingItem(setting_item) => {
                 let (field_with_padding, _) =
-                    render_setting_item_inner(setting_item, true, false, cx);
+                    render_setting_item_inner(setting_item, Some(position), false, cx);
 
                 v_flex()
                     .group("setting-item")
-                    .px_8()
+                    .px(page_inset)
+                    .when(last_in_section, |this| this.pb(section_gap))
                     .child(field_with_padding)
-                    .when(bottom_border, |this| this.child(Divider::horizontal()))
                     .into_any_element()
             }
             SettingsPageItem::SubPageLink(sub_page_link) => v_flex()
                 .group("setting-item")
-                .px_8()
+                .px(page_inset)
+                .when(last_in_section, |this| this.pb(section_gap))
                 .child(
                     h_flex()
                         .id(sub_page_link.title.clone())
@@ -1037,7 +1048,6 @@ impl SettingsPageItem {
                             cx,
                         )),
                 )
-                .when(bottom_border, |this| this.child(Divider::horizontal()))
                 .into_any_element(),
             SettingsPageItem::DynamicItem(DynamicItem {
                 discriminant: discriminant_setting_item,
@@ -1049,23 +1059,28 @@ impl SettingsPageItem {
                     .get_value_from_file(file, *pick_discriminant)
                     .1;
 
-                let (discriminant_element, rendered_ok) =
-                    render_setting_item_inner(discriminant_setting_item, true, false, cx);
+                let has_sub_fields = discriminant.is_some_and(|d| !fields[d].is_empty());
+                let discriminant_position = RowPosition {
+                    first: first_in_section,
+                    last: last_in_section && !has_sub_fields,
+                };
 
-                let has_sub_fields =
-                    rendered_ok && discriminant.is_some_and(|d| !fields[d].is_empty());
+                let (discriminant_element, rendered_ok) = render_setting_item_inner(
+                    discriminant_setting_item,
+                    Some(discriminant_position),
+                    false,
+                    cx,
+                );
 
-                let mut content = v_flex()
-                    .id("dynamic-item")
-                    .child(
-                        div()
-                            .group("setting-item")
-                            .px_8()
-                            .child(discriminant_element.when(has_sub_fields, |this| this.pb_4())),
-                    )
-                    .when(!has_sub_fields && bottom_border, |this| {
-                        this.child(h_flex().px_8().child(Divider::horizontal()))
-                    });
+                let mut content = v_flex().id("dynamic-item").child(
+                    div()
+                        .group("setting-item")
+                        .px(page_inset)
+                        .when(last_in_section && !has_sub_fields, |this| {
+                            this.pb(section_gap)
+                        })
+                        .child(discriminant_element),
+                );
 
                 if rendered_ok {
                     let discriminant =
@@ -1075,21 +1090,21 @@ impl SettingsPageItem {
 
                     for (index, field) in sub_fields.iter().enumerate() {
                         let is_last_sub_field = index == sub_field_count - 1;
-                        let (raw_field, _) = render_setting_item_inner(field, false, true, cx);
+                        let (raw_field, _) = render_setting_item_inner(field, None, true, cx);
 
                         content = content.child(
-                            raw_field
-                                .group("setting-sub-item")
-                                .mx_8()
-                                .p_4()
-                                .border_t_1()
-                                .when(is_last_sub_field, |this| this.border_b_1())
-                                .when(is_last_sub_field && extra_bottom_padding, |this| {
-                                    this.mb_8()
-                                })
-                                .border_dashed()
-                                .border_color(cx.theme().colors().border_variant)
-                                .bg(cx.theme().colors().element_background.opacity(0.2)),
+                            card_row(
+                                raw_field.group("setting-sub-item"),
+                                RowPosition {
+                                    first: false,
+                                    last: is_last_sub_field,
+                                },
+                                card,
+                            )
+                            .mx(page_inset)
+                            .when(is_last_sub_field && last_in_section, |this| {
+                                this.mb(section_gap)
+                            }),
                         );
                     }
                 }
@@ -1098,7 +1113,8 @@ impl SettingsPageItem {
             }
             SettingsPageItem::ActionLink(action_link) => v_flex()
                 .group("setting-item")
-                .px_8()
+                .px(page_inset)
+                .when(last_in_section, |this| this.pb(section_gap))
                 .child(
                     h_flex()
                         .id(action_link.title.clone())
@@ -1144,10 +1160,18 @@ impl SettingsPageItem {
                             }),
                         ),
                 )
-                .when(bottom_border, |this| this.child(Divider::horizontal()))
                 .into_any_element(),
         }
     }
+}
+
+/// The page's own name above its first section: 18px, semibold.
+fn page_title(title: &'static str) -> impl IntoElement {
+    div().mb_3().child(
+        Label::new(title)
+            .size(LabelSize::Custom(rems_from_px(metrics::PAGE_TITLE_SIZE)))
+            .weight(gpui::FontWeight::SEMIBOLD),
+    )
 }
 
 fn render_settings_item(
@@ -1171,11 +1195,15 @@ fn render_settings_item(
                 .w_full()
                 .max_w_2_3()
                 .min_w_0()
+                .gap(px(3.))
                 .child(
                     h_flex()
                         .w_full()
                         .gap_1()
-                        .child(Label::new(SharedString::new_static(setting_item.title)))
+                        .child(
+                            Label::new(SharedString::new_static(setting_item.title))
+                                .weight(gpui::FontWeight::MEDIUM),
+                        )
                         .when_some(
                             if sub_field {
                                 None
@@ -1214,12 +1242,9 @@ fn render_settings_item(
                             },
                         ),
                 )
-                .child(
-                    Label::new(SharedString::new_static(setting_item.description))
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .render_code_spans(),
-                ),
+                .child(description(SharedString::new_static(
+                    setting_item.description,
+                ))),
         )
         .child(control)
         .when(settings_window.sub_page_stack.is_empty(), |this| {
@@ -2383,13 +2408,15 @@ impl SettingsWindow {
 
         let file_button =
             |ix, file: &SettingsUiFile, focus_handle, cx: &mut Context<SettingsWindow>| {
-                Button::new(
-                    ix,
+                segment_button(
+                    ("settings-file", ix),
                     self.display_name(&file)
                         .expect("Files should always have a name"),
+                    None,
+                    file == &self.current_file,
+                    LabelSize::Default,
                 )
-                .toggle_state(file == &self.current_file)
-                .selected_style(ButtonStyle::Tinted(ui::TintColor::Accent))
+                .height(rems_from_px(metrics::FILE_SEGMENT_HEIGHT).into())
                 .track_focus(focus_handle)
                 .on_click(cx.listener({
                     let focus_handle = focus_handle.clone();
@@ -2425,8 +2452,8 @@ impl SettingsWindow {
             .tab_group()
             .tab_index(HEADER_GROUP_TAB_INDEX)
             .child(
-                h_flex()
-                    .gap_1()
+                segmented_track_style(h_flex(), cx)
+                    .gap(px(ui::design_metrics::tab::SEGMENT_GAP))
                     .children(
                         self.files.iter().enumerate().take(OVERFLOW_LIMIT).map(
                             |(ix, (file, focus_handle))| file_button(ix, file, focus_handle, cx),
@@ -2497,7 +2524,8 @@ impl SettingsWindow {
             .child(
                 Button::new(edit_in_json_id, "Edit in settings.json")
                     .tab_index(0_isize)
-                    .style(ButtonStyle::OutlinedGhost)
+                    .style(ButtonStyle::Outlined)
+                    .label_size(LabelSize::Small)
                     .tooltip(Tooltip::for_action_title_in(
                         "Edit in settings.json",
                         &OpenCurrentFile,
@@ -2556,15 +2584,17 @@ impl SettingsWindow {
     // }
 
     fn render_search(&self, _window: &mut Window, cx: &mut App) -> Div {
+        let colors = FieldColors::resolve(false, cx);
         h_flex()
-            .py_1()
-            .px_1p5()
+            .h(rems_from_px(metrics::SEARCH_HEIGHT))
+            .flex_none()
+            .px(rems_from_px(metrics::NAV_PADDING_X))
             .mb_3()
-            .gap_1p5()
-            .rounded_sm()
-            .bg(cx.theme().colors().editor_background)
+            .gap_2()
+            .rounded(px(metrics::SEARCH_RADIUS))
+            .bg(colors.background)
             .border_1()
-            .border_color(cx.theme().colors().border)
+            .border_color(colors.border)
             .child(Icon::new(IconName::MagnifyingGlass).color(Color::Muted))
             .child(self.search_bar.clone())
     }
@@ -2715,14 +2745,15 @@ impl SettingsWindow {
                     cx,
                 );
             }))
-            .w_56()
+            .w(rems_from_px(metrics::NAV_WIDTH))
             .h_full()
-            .p_2p5()
+            .px(rems_from_px(metrics::NAV_PADDING_X))
+            .py(rems_from_px(metrics::NAV_PADDING_Y))
             .when(cfg!(target_os = "macos"), |this| this.pt_10())
             .flex_none()
             .border_r_1()
             .border_color(cx.theme().colors().border)
-            .bg(cx.theme().colors().panel_background)
+            .bg(cx.theme().colors().editor_background)
             .child(self.render_search(window, cx))
             .child(
                 v_flex()
@@ -2790,6 +2821,31 @@ impl SettingsWindow {
                         .track_scroll(&self.navbar_scroll_handle),
                     )
                     .vertical_scrollbar_for(&self.navbar_scroll_handle, window, cx),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .py_2()
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .child(
+                        Button::new("reset-all-settings", "Reset All Settings")
+                            .style(ButtonStyle::Tinted(ui::TintColor::Error))
+                            .full_width()
+                            .tab_index(NAVBAR_GROUP_TAB_INDEX)
+                            .tooltip(Tooltip::text(
+                                "Back up settings.json, then restore the defaults",
+                            ))
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                reset_all_settings::confirm_and_reset_all_settings(
+                                    <dyn fs::Fs>::global(cx),
+                                    paths::settings_file().clone(),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    ),
             )
             .child(
                 h_flex()
@@ -3037,17 +3093,22 @@ impl SettingsWindow {
                 cx.processor(move |this, index, window, cx| {
                     if index == 0 {
                         return div()
-                            .px_8()
+                            .px(rems_from_px(metrics::PAGE_PADDING_X))
                             .when(this.sub_page_stack.is_empty(), |this| {
                                 this.when_some(root_nav_label, |this, title| {
-                                    this.child(
-                                        Label::new(title).size(LabelSize::Large).mt_2().mb_3(),
-                                    )
+                                    this.child(page_title(title))
                                 })
                             })
                             .into_any_element();
                     }
 
+                    let first_in_section = index < 2
+                        || this
+                            .visible_page_items()
+                            .nth(index - 2)
+                            .is_some_and(|(_, previous)| {
+                                matches!(previous, SettingsPageItem::SectionHeader(_))
+                            });
                     let mut visible_items = this.visible_page_items();
                     let Some((actual_item_index, item)) = visible_items.nth(index - 1) else {
                         return gpui::Empty.into_any_element();
@@ -3061,9 +3122,6 @@ impl SettingsWindow {
                     let is_last = Some(actual_item_index) == last_non_header_index;
                     let is_last_in_section = next_is_header || is_last;
 
-                    let bottom_border = !is_last_in_section;
-                    let extra_bottom_padding = is_last_in_section;
-
                     let item_focus_handle = this.content_handles[current_page_index]
                         [actual_item_index]
                         .focus_handle(cx);
@@ -3076,8 +3134,8 @@ impl SettingsWindow {
                         .child(item.render(
                             this,
                             actual_item_index,
-                            bottom_border,
-                            extra_bottom_padding,
+                            first_in_section,
+                            is_last_in_section,
                             window,
                             cx,
                         ))
@@ -3143,9 +3201,7 @@ impl SettingsWindow {
 
             page_content
                 .when(self.sub_page_stack.is_empty(), |this| {
-                    this.when_some(root_nav_label, |this, title| {
-                        this.child(Label::new(title).size(LabelSize::Large).mt_2().mb_3())
-                    })
+                    this.when_some(root_nav_label, |this, title| this.child(page_title(title)))
                 })
                 .children(items.clone().into_iter().enumerate().map(
                     |(index, (actual_item_index, item))| {
@@ -3153,9 +3209,11 @@ impl SettingsWindow {
                         let next_is_header = items.get(index + 1).is_some_and(|(_, next_item)| {
                             matches!(next_item, SettingsPageItem::SectionHeader(_))
                         });
-                        let bottom_border = !is_inline_section && !next_is_header && !is_last_item;
-
-                        let extra_bottom_padding =
+                        let first_in_section = index == 0
+                            || items.get(index - 1).is_some_and(|(_, previous)| {
+                                matches!(previous, SettingsPageItem::SectionHeader(_))
+                            });
+                        let last_in_section =
                             !is_inline_section && (next_is_header || is_last_item);
 
                         v_flex()
@@ -3165,8 +3223,8 @@ impl SettingsWindow {
                             .child(item.render(
                                 self,
                                 actual_item_index,
-                                bottom_border,
-                                extra_bottom_padding,
+                                first_in_section,
+                                last_in_section,
                                 window,
                                 cx,
                             ))
@@ -3384,16 +3442,22 @@ impl SettingsWindow {
                 )
             })
             .track_focus(&self.content_focus_handle.focus_handle(cx))
-            .pt_6()
-            .gap_4()
             .flex_1()
             .min_w_0()
-            .bg(cx.theme().colors().editor_background)
+            .bg(cx.theme().colors().panel_background)
+            .child(
+                h_flex()
+                    .h(rems_from_px(metrics::FILES_HEADER_HEIGHT))
+                    .flex_none()
+                    .px(rems_from_px(metrics::FILES_HEADER_PADDING_X))
+                    .border_b_1()
+                    .border_color(cx.theme().colors().border)
+                    .child(page_header),
+            )
             .child(
                 v_flex()
-                    .px_8()
+                    .px(rems_from_px(metrics::PAGE_PADDING_X))
                     .gap_2()
-                    .child(page_header)
                     .child(warning_banner),
             )
             .child(
@@ -3401,6 +3465,7 @@ impl SettingsWindow {
                     .flex_1()
                     .min_h_0()
                     .size_full()
+                    .pt(rems_from_px(metrics::PAGE_PADDING_TOP))
                     .tab_group()
                     .tab_index(CONTENT_GROUP_TAB_INDEX)
                     .child(page_content),
@@ -4291,6 +4356,7 @@ fn render_picker_trigger_button(id: SharedString, label: SharedString) -> Button
         .tab_index(0_isize)
         .style(ButtonStyle::Outlined)
         .size(ButtonSize::Medium)
+        .select_trigger()
         .end_icon(
             Icon::new(IconName::ChevronUpDown)
                 .size(IconSize::Small)
@@ -4331,59 +4397,6 @@ fn render_font_picker(
                             cx,
                             move |settings, _cx| {
                                 (field.write)(settings, Some(font_name.to_string().into()));
-                            },
-                        )
-                        .log_err(); // todo(settings_ui) don't log err
-                    },
-                    window,
-                    cx,
-                )
-            }))
-        })
-        .anchor(gpui::Anchor::TopLeft)
-        .offset(gpui::Point {
-            x: px(0.0),
-            y: px(2.0),
-        })
-        .with_handle(ui::PopoverMenuHandle::default())
-        .into_any_element()
-}
-
-fn render_theme_picker(
-    field: SettingField<settings::ThemeName>,
-    file: SettingsUiFile,
-    _metadata: Option<&SettingsFieldMetadata>,
-    _window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let (_, value) = SettingsStore::global(cx).get_value_from_file(file.to_settings(), field.pick);
-    let current_value = value
-        .cloned()
-        .map(|theme_name| theme_name.0.into())
-        .unwrap_or_else(|| cx.theme().name.clone());
-
-    PopoverMenu::new("theme-picker")
-        .trigger(render_picker_trigger_button(
-            "theme_picker_trigger".into(),
-            current_value.clone(),
-        ))
-        .menu(move |window, cx| {
-            Some(cx.new(|cx| {
-                let file = file.clone();
-                let current_value = current_value.clone();
-                theme_picker(
-                    current_value,
-                    move |theme_name, window, cx| {
-                        update_settings_file(
-                            file.clone(),
-                            field.json_path,
-                            window,
-                            cx,
-                            move |settings, _cx| {
-                                (field.write)(
-                                    settings,
-                                    Some(settings::ThemeName(theme_name.into())),
-                                );
                             },
                         )
                         .log_err(); // todo(settings_ui) don't log err

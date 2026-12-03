@@ -834,173 +834,19 @@ fn appearance_page() -> SettingsPage {
     fn theme_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Theme"),
-            SettingsPageItem::DynamicItem(DynamicItem {
-                discriminant: SettingItem {
-                    files: USER,
-                    title: "Theme Mode",
-                    description: "Choose a static, fixed theme or dynamically select themes based on appearance and light/dark modes.",
-                    field: Box::new(SettingField {
-                        json_path: Some("theme$"),
-                        pick: |settings_content| {
-                            Some(&dynamic_variants::<settings::ThemeSelection>()[
-                                settings_content
-                                    .theme
-                                    .theme
-                                    .as_ref()?
-                                    .discriminant() as usize])
-                        },
-                        write: |settings_content, value| {
-                            let Some(value) = value else {
-                                settings_content.theme.theme = None;
-                                return;
-                            };
-                            let settings_value = settings_content.theme.theme.get_or_insert_default();
-                            *settings_value = match value {
-                                settings::ThemeSelectionDiscriminants::Static => {
-                                    let name = match settings_value {
-                                        settings::ThemeSelection::Static(_) => return,
-                                        settings::ThemeSelection::Dynamic { mode, light, dark } => {
-                                            match mode {
-                                                theme_settings::ThemeAppearanceMode::Light => light.clone(),
-                                                theme_settings::ThemeAppearanceMode::Dark => dark.clone(),
-                                                theme_settings::ThemeAppearanceMode::System => dark.clone(), // no cx, can't determine correct choice
-                                            }
-                                        },
-                                    };
-                                    settings::ThemeSelection::Static(name)
-                                },
-                                settings::ThemeSelectionDiscriminants::Dynamic => {
-                                    let static_name = match settings_value {
-                                        settings::ThemeSelection::Static(theme_name) => theme_name.clone(),
-                                        settings::ThemeSelection::Dynamic {..} => return,
-                                    };
-
-                                    settings::ThemeSelection::Dynamic {
-                                        mode: settings::ThemeAppearanceMode::System,
-                                        light: static_name.clone(),
-                                        dark: static_name,
-                                    }
-                                },
-                            };
-                        },
-                    }),
-                    metadata: None,
-                },
-                pick_discriminant: |settings_content| {
-                    Some(settings_content.theme.theme.as_ref()?.discriminant() as usize)
-                },
-                fields: dynamic_variants::<settings::ThemeSelection>().into_iter().map(|variant| {
-                    match variant {
-                        settings::ThemeSelectionDiscriminants::Static => vec![
-                            SettingItem {
-                                files: USER,
-                                title: "Theme Name",
-                                description: "The name of your selected theme.",
-                                field: Box::new(SettingField {
-                                    json_path: Some("theme"),
-                                    pick: |settings_content| {
-                                        match settings_content.theme.theme.as_ref() {
-                                            Some(settings::ThemeSelection::Static(name)) => Some(name),
-                                            _ => None
-                                        }
-                                    },
-                                    write: |settings_content, value| {
-                                        let Some(value) = value else {
-                                            return;
-                                        };
-                                        match settings_content
-                                            .theme
-                                            .theme.get_or_insert_default() {
-                                                settings::ThemeSelection::Static(theme_name) => *theme_name = value,
-                                                _ => return
-                                            }
-                                    },
-                                }),
-                                metadata: None,
-                            }
-                        ],
-                        settings::ThemeSelectionDiscriminants::Dynamic => vec![
-                            SettingItem {
-                                files: USER,
-                                title: "Mode",
-                                description: "Choose whether to use the selected light or dark theme or to follow your OS appearance configuration.",
-                                field: Box::new(SettingField {
-                                    json_path: Some("theme.mode"),
-                                    pick: |settings_content| {
-                                        match settings_content.theme.theme.as_ref() {
-                                            Some(settings::ThemeSelection::Dynamic { mode, ..}) => Some(mode),
-                                            _ => None
-                                        }
-                                    },
-                                    write: |settings_content, value| {
-                                        let Some(value) = value else {
-                                            return;
-                                        };
-                                        match settings_content
-                                            .theme
-                                            .theme.get_or_insert_default() {
-                                                settings::ThemeSelection::Dynamic{ mode, ..} => *mode = value,
-                                                _ => return
-                                            }
-                                    },
-                                }),
-                                metadata: None,
-                            },
-                            SettingItem {
-                                files: USER,
-                                title: "Light Theme",
-                                description: "The theme to use when mode is set to light, or when mode is set to system and it is in light mode.",
-                                field: Box::new(SettingField {
-                                    json_path: Some("theme.light"),
-                                    pick: |settings_content| {
-                                        match settings_content.theme.theme.as_ref() {
-                                            Some(settings::ThemeSelection::Dynamic { light, ..}) => Some(light),
-                                            _ => None
-                                        }
-                                    },
-                                    write: |settings_content, value| {
-                                        let Some(value) = value else {
-                                            return;
-                                        };
-                                        match settings_content
-                                            .theme
-                                            .theme.get_or_insert_default() {
-                                                settings::ThemeSelection::Dynamic{ light, ..} => *light = value,
-                                                _ => return
-                                            }
-                                    },
-                                }),
-                                metadata: None,
-                            },
-                            SettingItem {
-                                files: USER,
-                                title: "Dark Theme",
-                                description: "The theme to use when mode is set to dark, or when mode is set to system and it is in dark mode.",
-                                field: Box::new(SettingField {
-                                    json_path: Some("theme.dark"),
-                                    pick: |settings_content| {
-                                        match settings_content.theme.theme.as_ref() {
-                                            Some(settings::ThemeSelection::Dynamic { dark, ..}) => Some(dark),
-                                            _ => None
-                                        }
-                                    },
-                                    write: |settings_content, value| {
-                                        let Some(value) = value else {
-                                            return;
-                                        };
-                                        match settings_content
-                                            .theme
-                                            .theme.get_or_insert_default() {
-                                                settings::ThemeSelection::Dynamic{ dark, ..} => *dark = value,
-                                                _ => return
-                                            }
-                                    },
-                                }),
-                                metadata: None,
-                            }
-                        ],
-                    }
-                }).collect(),
+            SettingsPageItem::SettingItem(SettingItem {
+                files: USER,
+                title: "Mode",
+                description: "Zode has a light and a dark theme. Choose one, or follow your OS appearance.",
+                field: Box::new(SettingField {
+                    json_path: Some("theme.mode"),
+                    pick: |settings_content| match settings_content.theme.theme.as_ref() {
+                        Some(settings::ThemeSelection::Dynamic { mode, .. }) => Some(mode),
+                        _ => None,
+                    },
+                    write: write_theme_mode,
+                }),
+                metadata: None,
             }),
         ]
     }
@@ -9470,6 +9316,18 @@ where
     <<T as strum::IntoDiscriminant>::Discriminant as strum::VariantArray>::VARIANTS
 }
 
+/// Writes the `Mode` field. `None` is the field being reset to a default that
+/// names no mode, so the whole `theme` selection goes with it.
+fn write_theme_mode(
+    settings_content: &mut SettingsContent,
+    value: Option<settings::ThemeAppearanceMode>,
+) {
+    match value {
+        Some(mode) => theme_settings::set_theme_mode(settings_content, mode),
+        None => settings_content.theme.theme = None,
+    }
+}
+
 /// Updates the `vim_mode` setting, disabling `helix_mode` if present and
 /// `vim_mode` is being enabled.
 fn write_vim_mode(settings: &mut SettingsContent, value: Option<bool>) {
@@ -9519,6 +9377,27 @@ mod tests {
             .get(index)
             .map(|fields| fields.iter().map(|field| field.title).collect())
             .unwrap_or_else(|| vec!["<no field group>"])
+    }
+
+    /// Zode has two themes; the Appearance page offers the mode between them and
+    /// no way to name another.
+    #[test]
+    fn the_appearance_page_offers_a_mode_and_no_theme_names() {
+        let titles = appearance_page()
+            .items
+            .into_vec()
+            .into_iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => Some(item.title),
+                SettingsPageItem::DynamicItem(item) => Some(item.discriminant.title),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+
+        assert!(titles.contains(&"Mode"), "{titles:?}");
+        for removed in ["Theme Mode", "Theme Name", "Light Theme", "Dark Theme"] {
+            assert!(!titles.contains(&removed), "{removed:?} is still offered");
+        }
     }
 
     #[test]
@@ -9625,6 +9504,25 @@ mod tests {
                 ("Shortcuts".to_string(), Some("translate.shortcuts")),
             ]
         );
+    }
+
+    /// The per-field reset writes `None` when the default does not name a mode;
+    /// that has to clear the setting rather than leave the old mode in place.
+    #[test]
+    fn the_mode_field_writes_a_mode_and_clears_on_none() {
+        let mut settings = SettingsContent::default();
+        write_theme_mode(&mut settings, Some(settings::ThemeAppearanceMode::Light));
+        assert_eq!(
+            settings.theme.theme,
+            Some(settings::ThemeSelection::Dynamic {
+                mode: settings::ThemeAppearanceMode::Light,
+                light: settings::ThemeName(settings::DEFAULT_LIGHT_THEME.into()),
+                dark: settings::ThemeName(settings::DEFAULT_DARK_THEME.into()),
+            })
+        );
+
+        write_theme_mode(&mut settings, None);
+        assert_eq!(settings.theme.theme, None);
     }
 
     #[test]

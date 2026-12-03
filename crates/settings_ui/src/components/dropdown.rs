@@ -2,9 +2,7 @@ use std::rc::Rc;
 
 use gpui::{App, ElementId, IntoElement, RenderOnce};
 use heck::ToTitleCase as _;
-use ui::{
-    ButtonSize, ContextMenu, DropdownMenu, DropdownStyle, FluentBuilder as _, IconPosition, px,
-};
+use ui::{ContextMenu, DropdownMenu, FluentBuilder as _, IconPosition, px};
 
 #[derive(IntoElement)]
 pub struct EnumVariantDropdown<T>
@@ -97,8 +95,7 @@ where
             context_menu,
         )
         .when_some(self.tab_index, |elem, tab_index| elem.tab_index(tab_index))
-        .trigger_size(ButtonSize::Medium)
-        .style(DropdownStyle::Outlined)
+        .select_trigger()
         .offset(gpui::Point {
             x: px(0.0),
             y: px(2.0),
