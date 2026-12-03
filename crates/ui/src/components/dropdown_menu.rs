@@ -34,6 +34,7 @@ pub struct DropdownMenu {
     offset: Option<Point<Pixels>>,
     tab_index: Option<isize>,
     chevron: bool,
+    select_trigger: bool,
 }
 
 impl DropdownMenu {
@@ -57,6 +58,7 @@ impl DropdownMenu {
             offset: None,
             tab_index: None,
             chevron: true,
+            select_trigger: false,
         }
     }
 
@@ -80,6 +82,7 @@ impl DropdownMenu {
             offset: None,
             tab_index: None,
             chevron: true,
+            select_trigger: false,
         }
     }
 
@@ -133,6 +136,15 @@ impl DropdownMenu {
         self
     }
 
+    /// Draws the trigger as a settings "select": 32 high, at least 130 wide, the
+    /// value at the left and the chevron at the right.
+    pub fn select_trigger(mut self) -> Self {
+        self.select_trigger = true;
+        self.trigger_size = ButtonSize::Medium;
+        self.style = DropdownStyle::Outlined;
+        self
+    }
+
     pub fn no_chevron(mut self) -> Self {
         self.chevron = false;
         self
@@ -169,6 +181,7 @@ impl RenderOnce for DropdownMenu {
                             )
                         })
                         .when(full_width, |this| this.full_width())
+                        .when(self.select_trigger, |this| this.select_trigger())
                         .size(trigger_size)
                         .disabled(self.disabled)
                         .when_some(self.tab_index, |this, tab_index| this.tab_index(tab_index)),
@@ -331,5 +344,66 @@ impl Component for DropdownMenu {
                 ])
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, Size, TestAppContext};
+
+    use super::*;
+
+    struct Harness {
+        menu: Entity<ContextMenu>,
+        select: bool,
+        label: &'static str,
+    }
+
+    impl Render for Harness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let dropdown = DropdownMenu::new("test-dropdown", self.label, self.menu.clone())
+                .when(self.select, |dropdown| dropdown.select_trigger());
+            div()
+                .flex()
+                .flex_row()
+                .child(div().debug_selector(|| "trigger".into()).child(dropdown))
+        }
+    }
+
+    fn trigger_size(select: bool, label: &'static str, cx: &mut TestAppContext) -> Size<Pixels> {
+        cx.update(|cx| crate::styles::test_support::use_appearance(cx, theme::Appearance::Dark));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let menu =
+                ContextMenu::build(window, cx, |menu, _, _| menu.entry("One", None, |_, _| {}));
+            Harness {
+                menu,
+                select,
+                label,
+            }
+        });
+        cx.run_until_parked();
+        cx.debug_bounds("trigger")
+            .expect("the trigger is drawn")
+            .size
+    }
+
+    #[gpui::test]
+    fn a_select_trigger_is_32_high_and_at_least_130_wide(cx: &mut TestAppContext) {
+        let select = trigger_size(true, "On", cx);
+        assert_eq!(select.height, px(32.));
+        assert_eq!(select.width, px(130.));
+
+        let plain = trigger_size(false, "On", cx);
+        assert!(
+            plain.width < px(130.),
+            "an ordinary dropdown still hugs its label, got {:?}",
+            plain.width
+        );
+    }
+
+    #[gpui::test]
+    fn a_long_value_widens_a_select_past_its_minimum(cx: &mut TestAppContext) {
+        let select = trigger_size(true, "A value that is much longer than the minimum", cx);
+        assert!(select.width > px(130.), "{:?}", select.width);
     }
 }

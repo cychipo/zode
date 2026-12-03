@@ -1,26 +1,30 @@
 use std::{ops::Range, rc::Rc};
 
 use crate::{
-    ActiveTheme as _, AnyElement, App, Button, ButtonCommon as _, ButtonStyle, Color, Component,
-    ComponentScope, Context, Div, DraggedColumn, ElementId, FixedWidth as _, FluentBuilder as _,
-    HeaderResizeInfo, Indicator, InteractiveElement, IntoElement, ParentElement, Pixels,
-    RESIZE_DIVIDER_WIDTH, RedistributableColumnsState, RegisterComponent, RenderOnce, ScrollAxes,
-    ScrollableHandle, Scrollbars, SharedString, StatefulInteractiveElement, Styled, StyledExt as _,
-    StyledTypography, TableResizeBehavior, Window, WithScrollbar, bind_redistributable_columns,
-    div, example_group_with_title, h_flex, px, render_column_resize_divider,
+    AnyElement, App, Button, ButtonCommon as _, ButtonStyle, Color, Component, ComponentScope,
+    Context, Div, DraggedColumn, ElementId, FixedWidth as _, FluentBuilder as _, HeaderResizeInfo,
+    Indicator, InteractiveElement, IntoElement, ParentElement, Pixels, RESIZE_DIVIDER_WIDTH,
+    RedistributableColumnsState, RegisterComponent, RenderOnce, ScrollAxes, ScrollableHandle,
+    Scrollbars, SharedString, StatefulInteractiveElement, Styled, StyledExt as _, StyledTypography,
+    TableResizeBehavior, Window, WithScrollbar, bind_redistributable_columns, div,
+    example_group_with_title, h_flex, px, rems_from_px, render_column_resize_divider,
     render_redistributable_columns_resize_handles, single_example,
     table_row::{IntoTableRow as _, TableRow},
     v_flex,
 };
 use gpui::{
-    AbsoluteLength, DefiniteLength, DragMoveEvent, Entity, EntityId, FocusHandle, Length,
-    ListHorizontalSizingBehavior, ListSizingBehavior, ListState, Point, ScrollHandle, Stateful,
-    UniformListScrollHandle, WeakEntity, list, transparent_black, uniform_list,
+    AbsoluteLength, DefiniteLength, DragMoveEvent, Entity, EntityId, FocusHandle, FontWeight,
+    Length, ListHorizontalSizingBehavior, ListSizingBehavior, ListState, Point, ScrollHandle,
+    Stateful, UniformListScrollHandle, WeakEntity, list, transparent_black, uniform_list,
 };
 
 pub mod table_row;
+mod table_style;
 #[cfg(test)]
 mod tests;
+
+use crate::design_metrics::table as metrics;
+use table_style::TableColors;
 
 /// Represents an unchecked table row, which is a vector of elements.
 /// Will be converted into `TableRow<T>` internally
@@ -333,9 +337,11 @@ impl ColumnWidthConfig {
 #[derive(RegisterComponent, IntoElement)]
 pub struct Table {
     striped: bool,
-    header_background: Option<gpui::Hsla>,
     show_row_borders: bool,
     show_row_hover: bool,
+    cell_borders: bool,
+    flush_cells: bool,
+    row_height: Option<f32>,
     headers: Option<TableRow<AnyElement>>,
     rows: TableContents,
     interaction_state: Option<WeakEntity<TableInteractionState>>,
@@ -354,9 +360,11 @@ impl Table {
         Self {
             cols,
             striped: false,
-            header_background: None,
             show_row_borders: true,
             show_row_hover: true,
+            cell_borders: false,
+            flush_cells: false,
+            row_height: None,
             headers: None,
             rows: TableContents::Vec(Vec::new()),
             interaction_state: None,
@@ -429,10 +437,27 @@ impl Table {
         self
     }
 
-    /// Draws the header row on a surface of its own, so it reads apart from
-    /// the rows under it.
-    pub fn header_background(mut self, background: gpui::Hsla) -> Self {
-        self.header_background = Some(background);
+    /// Draws a hairline between the cells of a row as well as between rows, the
+    /// way a spreadsheet does. Meant for tables whose cells are values to be
+    /// compared down a column.
+    pub fn cell_borders(mut self) -> Self {
+        self.cell_borders = true;
+        self
+    }
+
+    /// Leaves the horizontal padding of body cells to the content, for a table
+    /// whose cells handle the pointer themselves: padding drawn around them
+    /// would be a strip of the cell that answers no click. The header keeps its
+    /// padding, so the content has to pad itself by `design_metrics::table::CELL_PADDING_X`.
+    pub fn flush_cells(mut self) -> Self {
+        self.flush_cells = true;
+        self
+    }
+
+    /// The least height of a row, in design pixels, so that every row of a list
+    /// sits on the same beat. Left unset, a row is as tall as its content.
+    pub fn row_height(mut self, height: f32) -> Self {
+        self.row_height = Some(height);
         self
     }
 
@@ -520,7 +545,7 @@ impl Table {
 
 fn base_cell_style(width: Option<Length>) -> Div {
     div()
-        .px_1p5()
+        .px(rems_from_px(metrics::CELL_PADDING_X))
         .when_some(width, |this, width| this.w(width))
         .when(width.is_none(), |this| this.flex_1())
         .whitespace_nowrap()
@@ -529,7 +554,7 @@ fn base_cell_style(width: Option<Length>) -> Div {
 }
 
 fn base_cell_style_text(width: Option<Length>, use_ui_font: bool, cx: &App) -> Div {
-    base_cell_style(width).when(use_ui_font, |el| el.text_ui(cx))
+    base_cell_style(width).when(use_ui_font, |el| el.text_ui_sm(cx))
 }
 
 pub fn render_table_row(
@@ -539,19 +564,17 @@ pub fn render_table_row(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let colors = TableColors::resolve(cx);
     let is_striped = table_context.striped;
     let is_last = row_index == table_context.total_row_count - 1;
-    let bg = if row_index % 2 == 1 && is_striped {
-        Some(cx.theme().colors().text.opacity(0.05))
-    } else {
-        None
-    };
+    let bg = (row_index % 2 == 1 && is_striped).then_some(colors.stripe);
     let cols = items.cols();
     let column_widths = table_context
         .column_widths
         .map_or(vec![None; cols].into_table_row(cols), |widths| {
             widths.map(Some)
         });
+    let cell_borders = table_context.cell_borders;
 
     let mut row = div()
         // NOTE: `h_flex()` sneakily applies `items_center()` which is not default behavior for div element.
@@ -560,15 +583,24 @@ pub fn render_table_row(
         .flex_row()
         .id(("table_row", row_index))
         .size_full()
+        .when(!table_context.disable_base_cell_style, |row| {
+            row.items_center()
+        })
+        .when_some(table_context.row_height, |row, height| {
+            row.min_h(rems_from_px(height))
+        })
         .when_some(bg, |row, bg| row.bg(bg))
         .when(table_context.show_row_hover, |row| {
-            row.hover(|s| s.bg(cx.theme().colors().element_hover.opacity(0.6)))
+            row.hover(|style| style.bg(colors.row_hover))
         })
-        .when(!is_striped && table_context.show_row_borders, |row| {
-            row.border_b_1()
-                .border_color(transparent_black())
-                .when(!is_last, |row| row.border_color(cx.theme().colors().border))
-        });
+        .when(
+            !is_striped && !cell_borders && table_context.show_row_borders,
+            |row| {
+                row.border_b_1()
+                    .border_color(transparent_black())
+                    .when(!is_last, |row| row.border_color(colors.row_border))
+            },
+        );
 
     row = row.children(
         items
@@ -576,7 +608,8 @@ pub fn render_table_row(
             .into_vec()
             .into_iter()
             .zip(column_widths.into_vec())
-            .map(|(cell, width)| {
+            .enumerate()
+            .map(|(column_index, (cell, width))| {
                 if table_context.disable_base_cell_style {
                     div()
                         .when_some(width, |this, width| this.w(width))
@@ -585,8 +618,13 @@ pub fn render_table_row(
                         .child(cell)
                 } else {
                     base_cell_style_text(width, table_context.use_ui_font, cx)
-                        .px_1()
                         .py_0p5()
+                        .when(table_context.flush_cells, |cell| cell.px_0())
+                        .when(cell_borders, |cell| {
+                            cell.border_b_1()
+                                .border_color(colors.cell_border)
+                                .when(column_index + 1 < cols, |cell| cell.border_r_1())
+                        })
                         .child(cell)
                 }
             }),
@@ -608,12 +646,14 @@ pub fn render_table_header(
     entity_id: Option<EntityId>,
     cx: &mut App,
 ) -> impl IntoElement {
+    let colors = TableColors::resolve(cx);
     let cols = headers.cols();
     let column_widths = table_context
         .column_widths
         .map_or(vec![None; cols].into_table_row(cols), |widths| {
             widths.map(Some)
         });
+    let cell_borders = table_context.cell_borders;
 
     let element_id = entity_id
         .map(|entity| entity.to_string())
@@ -626,11 +666,12 @@ pub fn render_table_header(
         .flex_row()
         .items_center()
         .w_full()
-        .when_some(table_context.header_background, |header, background| {
-            header.bg(background)
-        })
+        .min_h(rems_from_px(metrics::HEADER_HEIGHT))
+        .bg(colors.header_fill)
         .border_b_1()
-        .border_color(cx.theme().colors().border)
+        .border_color(colors.header_border)
+        .text_color(colors.header_text)
+        .font_weight(FontWeight::SEMIBOLD)
         .children(
             headers
                 .into_vec()
@@ -638,9 +679,12 @@ pub fn render_table_header(
                 .enumerate()
                 .zip(column_widths.into_vec())
                 .map(|((header_idx, h), width)| {
-                    base_cell_style_text(width, table_context.use_ui_font, cx)
-                        .px_1()
+                    base_cell_style(width)
+                        .when(table_context.use_ui_font, |cell| cell.text_ui_xs(cx))
                         .py_0p5()
+                        .when(cell_borders && header_idx + 1 < cols, |cell| {
+                            cell.border_r_1().border_color(colors.header_border)
+                        })
                         .child(h)
                         .id(ElementId::NamedInteger(
                             shared_element_id.clone(),
@@ -664,9 +708,11 @@ pub fn render_table_header(
 #[derive(Clone)]
 pub struct TableRenderContext {
     pub striped: bool,
-    pub header_background: Option<gpui::Hsla>,
     pub show_row_borders: bool,
     pub show_row_hover: bool,
+    pub cell_borders: bool,
+    pub flush_cells: bool,
+    pub row_height: Option<f32>,
     pub total_row_count: usize,
     pub column_widths: Option<TableRow<Length>>,
     pub map_row: Option<Rc<dyn Fn((usize, Stateful<Div>), &mut Window, &mut App) -> AnyElement>>,
@@ -678,9 +724,11 @@ impl TableRenderContext {
     fn new(table: &Table, cx: &App) -> Self {
         Self {
             striped: table.striped,
-            header_background: table.header_background,
             show_row_borders: table.show_row_borders,
             show_row_hover: table.show_row_hover,
+            cell_borders: table.cell_borders,
+            flush_cells: table.flush_cells,
+            row_height: table.row_height,
             total_row_count: table.rows.len(),
             column_widths: table.column_width_config.widths_to_render(cx),
             map_row: table.map_row.clone(),
@@ -692,9 +740,11 @@ impl TableRenderContext {
     pub fn for_column_widths(column_widths: Option<TableRow<Length>>, use_ui_font: bool) -> Self {
         Self {
             striped: false,
-            header_background: None,
             show_row_borders: true,
             show_row_hover: true,
+            cell_borders: false,
+            flush_cells: false,
+            row_height: None,
             total_row_count: 0,
             column_widths,
             map_row: None,

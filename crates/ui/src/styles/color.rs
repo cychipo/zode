@@ -70,15 +70,15 @@ pub enum Color {
     ///
     /// For less emphasis, consider using [`Color::Hidden`].
     Muted,
-    /// Text or an icon drawn on the app's own orange fill, such as the open
-    /// tab: the brand's on-solid colour, which reads on that fill in light and
-    /// dark alike.
+    /// Text or an icon drawn on the primary button's fill: the brand's on-solid
+    /// colour, which reads on that fill in light and dark alike.
     OnBrand,
     /// A color used for placeholder text in input fields.
     Placeholder,
     /// A color associated with a specific player number.
     Player(u32),
-    /// A color used to indicate selected text or UI elements.
+    /// A color used to indicate selected text or UI elements: the primary text
+    /// colour. The design marks a selected control by its fill, not by tinting it.
     Selected,
     /// A color used to indicate a successful operation or status.
     Success,
@@ -118,7 +118,7 @@ impl Color {
             Color::Accent => cx.theme().colors().text_accent,
             Color::Player(i) => cx.theme().styles.player.color_for_participant(*i).cursor,
             Color::Error => cx.theme().status().error,
-            Color::Selected => crate::brand_accent(cx),
+            Color::Selected => cx.theme().colors().text,
             Color::Success => cx.theme().status().success,
             Color::VersionControlAdded => cx.theme().colors().version_control_added,
             Color::VersionControlConflict => cx.theme().colors().version_control_conflict,

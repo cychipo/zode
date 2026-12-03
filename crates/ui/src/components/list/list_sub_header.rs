@@ -1,3 +1,4 @@
+use super::list_header::section_header_text;
 use crate::prelude::*;
 use component::{Component, ComponentScope, example_group_with_title, single_example};
 
@@ -51,6 +52,7 @@ impl RenderOnce for ListSubHeader {
             .w_full()
             .relative()
             .pb(DynamicSpacing::Base04.rems(cx))
+            .when(self.inset, |this| this.pt(rems_from_px(6.)))
             .px(DynamicSpacing::Base02.rems(cx))
             .child(
                 div()
@@ -76,9 +78,10 @@ impl RenderOnce for ListSubHeader {
                                 }),
                             )
                             .child(
-                                Label::new(self.label.clone())
+                                Label::new(section_header_text(&self.label))
                                     .color(Color::Muted)
-                                    .size(LabelSize::Small),
+                                    .weight(gpui::FontWeight::SEMIBOLD)
+                                    .size(LabelSize::XSmall),
                             ),
                     )
                     .children(self.end_slot),

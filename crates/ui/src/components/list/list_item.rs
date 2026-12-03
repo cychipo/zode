@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use component::{Component, ComponentScope, example_group_with_title, single_example};
-use gpui::{AnyElement, AnyView, ClickEvent, MouseButton, MouseDownEvent, Pixels, px};
+use gpui::{AnyElement, AnyView, ClickEvent, Hsla, MouseButton, MouseDownEvent, Pixels, px};
 use smallvec::SmallVec;
 
-use crate::{Disclosure, prelude::*};
+use crate::design_metrics::{overlay, row as metrics};
+use crate::{Disclosure, inset_ring, prelude::*};
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy, Default)]
 pub enum ListItemSpacing {
@@ -53,6 +54,8 @@ pub struct ListItem {
     focused: Option<bool>,
     docked_right: bool,
     height: Option<DefiniteLength>,
+    radius: Option<Pixels>,
+    menu_height: Option<Rems>,
 }
 
 impl ListItem {
@@ -64,7 +67,7 @@ impl ListItem {
             selected: false,
             spacing: ListItemSpacing::Dense,
             indent_level: 0,
-            indent_step_size: px(12.),
+            indent_step_size: px(metrics::TREE_INDENT),
             start_slot: None,
             end_slot: None,
             end_slot_visibility: EndSlotVisibility::default(),
@@ -84,6 +87,8 @@ impl ListItem {
             focused: None,
             docked_right: false,
             height: None,
+            radius: None,
+            menu_height: None,
         }
     }
 
@@ -211,6 +216,17 @@ impl ListItem {
         self.height = Some(height.into());
         self
     }
+
+    /// Draws the row the way a menu or palette item is drawn: at least `height`
+    /// tall, with corner `radius` (both in pixels), filling the width its container
+    /// leaves after its own padding, with the design's 10px of room either side of
+    /// the content. Content taller than `height` grows the row rather than being
+    /// clipped. Only meaningful together with [`inset`](Self::inset).
+    pub fn menu_entry(mut self, height: f32, radius: f32) -> Self {
+        self.menu_height = Some(rems_from_px(height));
+        self.radius = Some(px(radius));
+        self
+    }
 }
 
 impl Disableable for ListItem {
@@ -233,18 +249,46 @@ impl ParentElement for ListItem {
     }
 }
 
+/// The colours a row draws: the fill under the pointer, while pressed, and when
+/// selected, and the ring that goes round a selected row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RowColors {
+    pub hover: Hsla,
+    pub active: Hsla,
+    pub selected: Hsla,
+    pub ring: Hsla,
+}
+
+impl RowColors {
+    pub(crate) fn resolve(cx: &App) -> Self {
+        let colors = cx.theme().colors();
+        Self {
+            hover: colors.ghost_element_hover,
+            active: colors.ghost_element_active,
+            selected: colors.ghost_element_selected,
+            ring: colors.border_selected,
+        }
+    }
+}
+
 impl RenderOnce for ListItem {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let row = RowColors::resolve(cx);
+        let radius = self.radius.unwrap_or(px(metrics::RADIUS));
+        let shows_selection = self.selected && self.selectable && !self.disabled;
         h_flex()
             .id(self.id)
             .when_some(self.group_name, |this, group| this.group(group))
             .w_full()
             .when_some(self.height, |this, height| this.h(height))
+            .when_some(self.menu_height, |this, height| this.min_h(height))
             .relative()
             // When an item is inset draw the indent spacing outside of the item
             .when(self.inset, |this| {
                 this.ml(self.indent_level as f32 * self.indent_step_size)
-                    .px(DynamicSpacing::Base04.rems(cx))
+                    .when(self.menu_height.is_none(), |this| {
+                        this.px(DynamicSpacing::Base04.rems(cx))
+                    })
             })
             .when(!self.inset, |this| {
                 this.when_some(self.focused, |this, focused| {
@@ -257,15 +301,16 @@ impl RenderOnce for ListItem {
                     }
                 })
                 .when(self.selectable && !self.disabled, |this| {
-                    this.hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
-                        .active(|style| style.bg(cx.theme().colors().ghost_element_active))
-                        .when(self.outlined, |this| this.rounded_sm())
-                        .when(self.selected, |this| {
-                            this.bg(cx.theme().colors().ghost_element_selected)
-                        })
+                    this.hover(|style| style.bg(row.hover))
+                        .active(|style| style.bg(row.active))
+                        .rounded(radius)
+                        .when(self.selected, |this| this.bg(row.selected))
+                })
+                .when(shows_selection, |this| {
+                    this.child(inset_ring(row.ring, radius))
                 })
             })
-            .when(self.rounded, |this| this.rounded_sm())
+            .when(self.rounded, |this| this.rounded(radius))
             .when_some(self.on_hover, |this, on_hover| this.on_hover(on_hover))
             .child(
                 h_flex()
@@ -274,7 +319,14 @@ impl RenderOnce for ListItem {
                     .w_full()
                     .relative()
                     .gap_1()
-                    .px(DynamicSpacing::Base06.rems(cx))
+                    .map(|this| {
+                        if let Some(height) = self.menu_height {
+                            this.min_h(height)
+                                .px(rems_from_px(overlay::MENU_ITEM_PADDING_X))
+                        } else {
+                            this.px(DynamicSpacing::Base06.rems(cx))
+                        }
+                    })
                     .map(|this| match self.spacing {
                         ListItemSpacing::Dense => this,
                         ListItemSpacing::ExtraDense => this.py_neg_px(),
@@ -290,11 +342,12 @@ impl RenderOnce for ListItem {
                             }
                         })
                         .when(self.selectable && !self.disabled, |this| {
-                            this.hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
-                                .active(|style| style.bg(cx.theme().colors().ghost_element_active))
-                                .when(self.selected, |this| {
-                                    this.bg(cx.theme().colors().ghost_element_selected)
-                                })
+                            this.hover(|style| style.bg(row.hover))
+                                .active(|style| style.bg(row.active))
+                                .when(self.selected, |this| this.bg(row.selected))
+                        })
+                        .when(shows_selection, |this| {
+                            this.child(inset_ring(row.ring, radius))
                         })
                     })
                     .when_some(
@@ -304,7 +357,7 @@ impl RenderOnce for ListItem {
                     .when(self.outlined, |this| {
                         this.border_1()
                             .border_color(cx.theme().colors().border)
-                            .rounded_sm()
+                            .rounded(radius)
                             .overflow_hidden()
                     })
                     .when_some(self.on_secondary_mouse_down, |this, on_mouse_down| {
@@ -315,7 +368,7 @@ impl RenderOnce for ListItem {
                     .when_some(self.tooltip, |this, tooltip| this.tooltip(tooltip))
                     .map(|this| {
                         if self.inset {
-                            this.rounded_sm()
+                            this.rounded(radius)
                         } else {
                             // When an item is not inset draw the indent spacing inside of the item
                             this.ml(self.indent_level as f32 * self.indent_step_size)
@@ -325,7 +378,7 @@ impl RenderOnce for ListItem {
                         div()
                             .flex()
                             .absolute()
-                            .left(rems(-1.))
+                            .left(px(-metrics::TREE_INDENT))
                             .when(is_open && !self.always_show_disclosure_icon, |this| {
                                 this.visible_on_hover("")
                             })
@@ -489,5 +542,39 @@ impl Component for ListItem {
                 ])
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use theme::ActiveTheme;
+
+    use super::*;
+    use crate::styles::test_support::{APPEARANCES, use_appearance};
+
+    /// Design section 1.6: a selected row is the raised fill with a one-pixel ring
+    /// in the control border; hover is the raised fill alone.
+    #[gpui::test]
+    fn a_selected_row_is_raised_and_ringed_in_the_control_border(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                let colors = cx.theme().colors().clone();
+                let row = RowColors::resolve(cx);
+                assert_eq!(
+                    row.selected, colors.ghost_element_selected,
+                    "{appearance:?}"
+                );
+                assert_eq!(row.ring, colors.border_selected, "{appearance:?}");
+                assert_eq!(row.hover, colors.ghost_element_hover, "{appearance:?}");
+                assert_eq!(row.active, colors.ghost_element_active, "{appearance:?}");
+            });
+        }
+    }
+
+    #[test]
+    fn rows_are_indented_sixteen_pixels_a_level() {
+        assert_eq!(ListItem::new("row").indent_step_size, px(16.));
     }
 }

@@ -56,6 +56,25 @@ impl Label {
         }
     }
 
+    /// A panel's heading: capitals, 12px, weight 600, muted. GPUI has no
+    /// `text-transform` or letter-spacing, so the capitals are in the string and
+    /// the design's `.6px` tracking is dropped.
+    pub fn panel_title(text: impl AsRef<str>) -> Self {
+        Self::new(text.as_ref().to_uppercase())
+            .size(LabelSize::Small)
+            .weight(gpui::FontWeight::SEMIBOLD)
+            .color(Color::Muted)
+    }
+
+    /// A section's caption: capitals, 11px, weight 600, muted. The capitals are in
+    /// the string for the same reason as [`Label::panel_title`].
+    pub fn section_caption(text: impl AsRef<str>) -> Self {
+        Self::new(text.as_ref().to_uppercase())
+            .size(LabelSize::XSmall)
+            .weight(gpui::FontWeight::SEMIBOLD)
+            .color(Color::Muted)
+    }
+
     /// When enabled, text wrapped in backticks (e.g. `` `code` ``) will be
     /// rendered in the buffer (monospace) font.
     pub fn render_code_spans(mut self) -> Self {
@@ -313,6 +332,15 @@ fn parse_backtick_spans(text: &str) -> Option<(SharedString, Vec<Range<usize>>)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panel_title_is_written_in_capitals() {
+        assert_eq!(Label::panel_title("Explorer").label.as_ref(), "EXPLORER");
+        assert_eq!(
+            Label::panel_title("Source Control").label.as_ref(),
+            "SOURCE CONTROL"
+        );
+    }
 
     #[test]
     fn test_parse_backtick_spans_no_backticks() {

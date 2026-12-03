@@ -78,6 +78,13 @@ impl Toggleable for ListHeader {
     }
 }
 
+/// A section header is drawn in capitals. GPUI has no `text-transform` or
+/// letter-spacing, so the capitals are in the string and the design's `.6px`
+/// tracking is dropped.
+pub(crate) fn section_header_text(label: &str) -> String {
+    label.to_uppercase()
+}
+
 impl RenderOnce for ListHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let ui_density = theme::theme_settings(cx).ui_density(cx);
@@ -117,7 +124,12 @@ impl RenderOnce for ListHeader {
                                     .gap(DynamicSpacing::Base04.rems(cx))
                                     .items_center()
                                     .children(self.start_slot)
-                                    .child(Label::new(self.label.clone()).color(Color::Muted))
+                                    .child(
+                                        Label::new(section_header_text(&self.label))
+                                            .size(LabelSize::XSmall)
+                                            .weight(gpui::FontWeight::SEMIBOLD)
+                                            .color(Color::Muted),
+                                    )
                                     .when_some(self.on_toggle, |this, on_toggle| {
                                         this.on_click(move |event, window, cx| {
                                             on_toggle(event, window, cx)
@@ -213,5 +225,16 @@ impl Component for ListHeader {
                 ])
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_section_header_is_uppercased() {
+        assert_eq!(section_header_text("Source Control"), "SOURCE CONTROL");
+        assert_eq!(section_header_text("changes"), "CHANGES");
     }
 }

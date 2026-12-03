@@ -19,11 +19,16 @@ pub struct IndentGuideColors {
 
 impl IndentGuideColors {
     /// Returns the indent guide colors that should be used for panels.
+    ///
+    /// Read from the border steps the design draws its lines with, not from the
+    /// `panel.indent_guide*` keys: the theme leaves those unset, so they would
+    /// fall back to an alpha grey that belongs to no step of the palette.
     pub fn panel(cx: &App) -> Self {
+        let colors = cx.theme().colors();
         Self {
-            default: cx.theme().colors().panel_indent_guide,
-            hover: cx.theme().colors().panel_indent_guide_hover,
-            active: cx.theme().colors().panel_indent_guide_active,
+            default: colors.border,
+            hover: colors.border_selected,
+            active: colors.border_focused,
         }
     }
 }
@@ -642,5 +647,20 @@ mod tests {
                 continues_offscreen: true,
             }],
         );
+    }
+
+    #[gpui::test]
+    fn panel_guides_are_the_border_steps_in_both_appearances(cx: &mut gpui::TestAppContext) {
+        use crate::styles::test_support::{APPEARANCES, use_appearance};
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                let theme_colors = cx.theme().colors().clone();
+                let guides = IndentGuideColors::panel(cx);
+                assert_eq!(guides.default, theme_colors.border, "{appearance:?}");
+                assert_eq!(guides.hover, theme_colors.border_selected, "{appearance:?}");
+                assert_eq!(guides.active, theme_colors.border_focused, "{appearance:?}");
+            });
+        }
     }
 }

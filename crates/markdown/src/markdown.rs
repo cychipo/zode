@@ -1,3 +1,4 @@
+mod document_style;
 pub mod html;
 mod mermaid;
 pub mod parser;
@@ -84,6 +85,8 @@ pub struct MarkdownStyle {
     pub selection_background_color: Hsla,
     pub heading: StyleRefinement,
     pub heading_level_styles: Option<HeadingLevelStyles>,
+    /// Draws a hairline under every level-2 heading, as a document does.
+    pub heading_two_rule: bool,
     pub height_is_multiple_of_line_height: bool,
     pub prevent_mouse_interaction: bool,
     pub table_columns_min_size: bool,
@@ -106,6 +109,7 @@ impl Default for MarkdownStyle {
             selection_background_color: Default::default(),
             heading: Default::default(),
             heading_level_styles: None,
+            heading_two_rule: false,
             height_is_multiple_of_line_height: false,
             prevent_mouse_interaction: false,
             table_columns_min_size: false,
@@ -1141,6 +1145,12 @@ impl MarkdownElement {
         let align = text_align_override.unwrap_or(self.style.base_text_style.text_align);
         let mut heading = div().mt_4().mb_2();
         heading = apply_heading_style(heading, level, self.style.heading_level_styles.as_ref());
+        if self.style.heading_two_rule && level == pulldown_cmark::HeadingLevel::H2 {
+            heading = heading
+                .pb(px(ui::design_metrics::markdown::H2_RULE_PADDING_BOTTOM))
+                .border_b_1()
+                .border_color(self.style.rule_color);
+        }
 
         heading = match align {
             TextAlign::Center => heading.text_center(),
@@ -1948,9 +1958,9 @@ impl Element for MarkdownElement {
                                     })
                                     .w_full()
                                     .mb_2()
-                                    .border(px(1.5))
+                                    .border_1()
                                     .border_color(cx.theme().colors().border)
-                                    .rounded_sm()
+                                    .rounded(px(ui::design_metrics::markdown::TABLE_RADIUS))
                                     .overflow_hidden(),
                                 range,
                                 markdown_end,
@@ -1960,6 +1970,7 @@ impl Element for MarkdownElement {
                             builder.table.start_head();
                             builder.push_text_style(TextStyleRefinement {
                                 font_weight: Some(FontWeight::SEMIBOLD),
+                                color: Some(cx.theme().colors().text_muted),
                                 ..Default::default()
                             });
                         }
@@ -1969,27 +1980,15 @@ impl Element for MarkdownElement {
                         MarkdownTag::TableCell => {
                             let is_header = builder.table.in_head;
                             let row_index = builder.table.row_index;
-                            let col_index = builder.table.col_index;
 
                             builder.push_div(
                                 div()
-                                    .when(col_index > 0, |this| this.border_l_1())
                                     .when(row_index > 0, |this| this.border_t_1())
                                     .border_color(cx.theme().colors().border)
-                                    .px_1()
-                                    .py_0p5()
+                                    .px(px(ui::design_metrics::markdown::TABLE_CELL_PADDING_X))
+                                    .py(px(ui::design_metrics::markdown::TABLE_CELL_PADDING_Y))
                                     .when(is_header, |this| {
-                                        this.bg(cx.theme().colors().title_bar_background)
-                                    })
-                                    .when(!is_header && row_index % 2 == 1, |this| {
-                                        // `surface_background`, not `panel_background`: a markdown table takes
-                                        // whatever ground the view embedding it has, and the agent chat's ground
-                                        // *is* `panel_background` -- so striping with it paints the row in the
-                                        // colour it is already sitting on. `surface_background` is the design
-                                        // system's own answer for a mark on a surface
-                                        // (`ElevationIndex::EditorSurface::on_elevation_bg`) and stays distinct
-                                        // from both `panel_background` and `background` in every bundled theme.
-                                        this.bg(cx.theme().colors().surface_background)
+                                        this.bg(cx.theme().colors().panel_background)
                                     }),
                                 range,
                                 markdown_end,

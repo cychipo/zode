@@ -1,5 +1,7 @@
 use documented::Documented;
-use gpui::{Hsla, point};
+use gpui::Hsla;
+
+use crate::design_metrics::badge as metrics;
 
 use crate::components::Label;
 use crate::prelude::*;
@@ -15,6 +17,7 @@ pub struct ProgressBar {
     bg_color: Hsla,
     over_color: Hsla,
     fg_color: Hsla,
+    compact: bool,
 }
 
 impl ProgressBar {
@@ -23,11 +26,20 @@ impl ProgressBar {
             id: id.into(),
             value,
             max_value,
-            bg_color: cx.theme().colors().background,
+            bg_color: cx.theme().colors().element_background,
             over_color: cx.theme().status().error,
-            // Not `status().info`: that token also colours LSP information diagnostics.
-            fg_color: crate::brand_accent(cx),
+            // Neutral rather than `status().info` (which also colours LSP
+            // information diagnostics) or the link blue: the design's bars are
+            // grey, and the usage meter turns green or red by passing its own colour.
+            fg_color: crate::brand_text_secondary(cx),
+            compact: false,
         }
+    }
+
+    /// The status bar's thinner bar: 4 high with 2 radius instead of 6 and 3.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
     }
 
     /// Sets the current value of the progress bar.
@@ -64,24 +76,26 @@ impl ProgressBar {
 impl RenderOnce for ProgressBar {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let fill_width = (self.value / self.max_value).clamp(0.02, 1.0);
+        let (height, radius) = if self.compact {
+            (
+                metrics::PROGRESS_COMPACT_HEIGHT,
+                metrics::PROGRESS_COMPACT_RADIUS,
+            )
+        } else {
+            (metrics::PROGRESS_HEIGHT, metrics::PROGRESS_RADIUS)
+        };
 
         div()
             .id(self.id.clone())
             .w_full()
-            .h_2()
-            .p_0p5()
-            .rounded_full()
+            .h(px(height))
+            .rounded(px(radius))
+            .overflow_hidden()
             .bg(self.bg_color)
-            .shadow(vec![gpui::BoxShadow {
-                color: gpui::black().opacity(0.08),
-                offset: point(px(0.), px(1.)),
-                blur_radius: px(0.),
-                spread_radius: px(0.),
-            }])
             .child(
                 div()
                     .h_full()
-                    .rounded_full()
+                    .rounded(px(radius))
                     .when(self.value > self.max_value, |div| div.bg(self.over_color))
                     .when(self.value <= self.max_value, |div| div.bg(self.fg_color))
                     .w(relative(fill_width)),
@@ -142,5 +156,72 @@ impl Component for ProgressBar {
             )])
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use theme::ActiveTheme;
+
+    use super::*;
+    use crate::styles::test_support::{APPEARANCES, use_appearance};
+
+    /// The bar is grey in both appearances; the link blue it used to draw is
+    /// the accent of text, not of a meter.
+    #[gpui::test]
+    fn a_progress_bar_is_a_neutral_fill_on_a_raised_track(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                let bar = ProgressBar::new("bar", 1., 2., cx);
+                assert_eq!(
+                    bar.bg_color,
+                    cx.theme().colors().element_background,
+                    "{appearance:?}"
+                );
+                assert_eq!(
+                    bar.fg_color,
+                    crate::brand_text_secondary(cx),
+                    "{appearance:?}"
+                );
+                assert!(bar.fg_color.s < 0.1, "{appearance:?}: {:?}", bar.fg_color);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn a_compact_bar_is_4_high_inside_a_28_wide_slot_and_the_regular_one_is_6(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+        cx.update(|_, cx| use_appearance(cx, theme::Appearance::Dark));
+        cx.draw(
+            gpui::point(gpui::px(0.), gpui::px(0.)),
+            gpui::size(
+                gpui::AvailableSpace::Definite(gpui::px(200.)),
+                gpui::AvailableSpace::Definite(gpui::px(200.)),
+            ),
+            |_, cx| {
+                v_flex()
+                    .child(
+                        div()
+                            .w(px(28.))
+                            .debug_selector(|| "compact-slot".into())
+                            .child(ProgressBar::new("compact", 1., 2., cx).compact()),
+                    )
+                    .child(
+                        div()
+                            .w(px(28.))
+                            .debug_selector(|| "regular-slot".into())
+                            .child(ProgressBar::new("regular", 1., 2., cx)),
+                    )
+            },
+        );
+        let compact = cx.debug_bounds("compact-slot").expect("compact bar drawn");
+        assert_eq!(compact.size.width, px(28.));
+        assert_eq!(compact.size.height, px(4.));
+        let regular = cx.debug_bounds("regular-slot").expect("regular bar drawn");
+        assert_eq!(regular.size.height, px(6.));
     }
 }

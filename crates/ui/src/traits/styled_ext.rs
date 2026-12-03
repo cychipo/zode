@@ -1,19 +1,28 @@
 use gpui::{App, Styled, hsla};
 
-use crate::ElevationIndex;
+use crate::design_metrics::overlay;
 use crate::prelude::*;
+use crate::{ElevationIndex, OverlayShadow};
 
 fn elevated<E: Styled>(this: E, cx: &App, index: ElevationIndex) -> E {
+    // Menus, popovers and modals are outlined with the control border; the plain
+    // surface keeps the quieter variant.
+    let border = match index {
+        ElevationIndex::ElevatedSurface | ElevationIndex::ModalSurface => {
+            cx.theme().colors().border_selected
+        }
+        _ => cx.theme().colors().border_variant,
+    };
     this.bg(cx.theme().colors().elevated_surface_background)
-        .rounded_lg()
+        .rounded(index.corner_radius())
         .border_1()
-        .border_color(cx.theme().colors().border_variant)
+        .border_color(border)
         .shadow(index.shadow(cx))
 }
 
 fn elevated_borderless<E: Styled>(this: E, cx: &mut App, index: ElevationIndex) -> E {
     this.bg(cx.theme().colors().elevated_surface_background)
-        .rounded_lg()
+        .rounded(index.corner_radius())
         .shadow(index.shadow(cx))
 }
 
@@ -88,6 +97,17 @@ pub trait StyledExt: Styled + Sized {
     /// Renders a borderless version [`elevation_3`](Self::elevation_3).
     fn elevation_3_borderless(self, cx: &mut App) -> Self {
         elevated_borderless(self, cx, ElevationIndex::ModalSurface)
+    }
+
+    /// A toast: raised fill, control border, rounded 12, with the toast shadow.
+    ///
+    /// Sets `bg()`, `rounded()`, `border()`, `border_color()`, `shadow()`
+    fn toast_surface(self, cx: &App) -> Self {
+        self.bg(cx.theme().colors().element_background)
+            .rounded(px(overlay::TOAST_RADIUS))
+            .border_1()
+            .border_color(cx.theme().colors().border_selected)
+            .shadow(OverlayShadow::Toast.shadows(cx))
     }
 
     /// The theme's primary border color.

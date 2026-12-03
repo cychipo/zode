@@ -1,5 +1,6 @@
 use gpui::FontWeight;
 
+use crate::design_metrics::badge as metrics;
 use crate::prelude::*;
 
 /// A small, pill-shaped badge that displays a numeric count.
@@ -16,37 +17,35 @@ impl CountBadge {
     }
 }
 
+/// The label a count is drawn as: capped at 99.
+fn count_label(count: usize) -> String {
+    if count > 99 {
+        "99+".to_string()
+    } else {
+        count.to_string()
+    }
+}
+
 impl RenderOnce for CountBadge {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let label = if self.count > 99 {
-            "99+".to_string()
-        } else {
-            self.count.to_string()
-        };
-
-        let bg = cx
-            .theme()
-            .colors()
-            .editor_background
-            .blend(cx.theme().status().error.opacity(0.4));
+        let colors = cx.theme().colors();
 
         h_flex()
             .absolute()
             .top_0()
             .right_0()
-            .p_px()
-            .h_3p5()
-            .min_w_3p5()
-            .rounded_full()
+            .h(px(metrics::COUNT_HEIGHT))
+            .min_w(px(metrics::COUNT_HEIGHT))
+            .px(px(5.))
+            .rounded(px(metrics::COUNT_RADIUS))
             .justify_center()
             .text_center()
             .border_1()
-            .border_color(cx.theme().colors().border)
-            .bg(bg)
-            .shadow_sm()
+            .border_color(colors.border_selected)
+            .bg(colors.element_background)
             .child(
-                Label::new(label)
-                    .size(LabelSize::Custom(rems_from_px(9.)))
+                Label::new(count_label(self.count))
+                    .size(LabelSize::Custom(rems_from_px(10.5)))
                     .weight(FontWeight::MEDIUM),
             )
     }
@@ -89,5 +88,17 @@ impl Component for CountBadge {
                 ))
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_count_over_ninety_nine_reads_ninety_nine_plus() {
+        assert_eq!(count_label(0), "0");
+        assert_eq!(count_label(99), "99");
+        assert_eq!(count_label(100), "99+");
     }
 }

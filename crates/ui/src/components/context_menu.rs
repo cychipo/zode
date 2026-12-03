@@ -1,6 +1,7 @@
+use crate::design_metrics::overlay;
 use crate::{
-    ButtonCommon, ButtonStyle, IconButtonShape, KeyBinding, List, ListItem, ListSeparator,
-    ListSubHeader, Tooltip, prelude::*, utils::WithRemSize,
+    ButtonCommon, ButtonStyle, IconButtonShape, KeyBinding, ListItem, ListSeparator, ListSubHeader,
+    Tooltip, brand_text_secondary, prelude::*, utils::WithRemSize,
 };
 use gpui::{
     Action, Anchor, AnyElement, App, Bounds, DismissEvent, Entity, EventEmitter, FocusHandle,
@@ -87,6 +88,8 @@ pub struct ContextMenuEntry {
     icon_position: IconPosition,
     icon_size: IconSize,
     icon_color: Option<Color>,
+    destructive: bool,
+    icon_tile: bool,
     handler: Rc<dyn Fn(Option<&FocusHandle>, &mut Window, &mut App)>,
     secondary_handler: Option<Rc<dyn Fn(Option<&FocusHandle>, &mut Window, &mut App)>>,
     action: Option<Box<dyn Action>>,
@@ -109,6 +112,8 @@ impl ContextMenuEntry {
             icon_position: IconPosition::Start,
             icon_size: IconSize::Small,
             icon_color: None,
+            destructive: false,
+            icon_tile: false,
             handler: Rc::new(|_, _, _| {}),
             secondary_handler: None,
             action: None,
@@ -185,6 +190,19 @@ impl ContextMenuEntry {
         self
     }
 
+    /// Draws the entry in the error colour: remove, delete and discard actions.
+    pub fn destructive(mut self, destructive: bool) -> Self {
+        self.destructive = destructive;
+        self
+    }
+
+    /// Draws the icon inside a small bordered square, the way the New Session
+    /// menu marks each choice.
+    pub fn icon_tile(mut self, icon_tile: bool) -> Self {
+        self.icon_tile = icon_tile;
+        self
+    }
+
     pub fn documentation_aside(
         mut self,
         side: DocumentationSide,
@@ -207,6 +225,7 @@ impl From<ContextMenuEntry> for ContextMenuItem {
     }
 }
 
+#[derive(RegisterComponent)]
 pub struct ContextMenu {
     builder: Option<Rc<dyn Fn(Self, &mut Window, &mut Context<Self>) -> Self>>,
     items: Vec<ContextMenuItem>,
@@ -220,6 +239,7 @@ pub struct ContextMenu {
     _on_blur_subscription: Subscription,
     keep_open_on_confirm: bool,
     fixed_width: Option<DefiniteLength>,
+    row_height: Option<f32>,
     main_menu: Option<Entity<ContextMenu>>,
     main_menu_observed_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     // Docs aide-related fields
@@ -309,6 +329,7 @@ impl ContextMenu {
                 _on_blur_subscription,
                 keep_open_on_confirm: false,
                 fixed_width: None,
+                row_height: None,
                 main_menu: None,
                 main_menu_observed_bounds: Rc::new(Cell::new(None)),
                 documentation_aside: None,
@@ -386,6 +407,7 @@ impl ContextMenu {
                     _on_blur_subscription,
                     keep_open_on_confirm: true,
                     fixed_width: None,
+                    row_height: None,
                     main_menu: None,
                     main_menu_observed_bounds: Rc::new(Cell::new(None)),
                     documentation_aside: None,
@@ -455,6 +477,7 @@ impl ContextMenu {
                 ),
                 keep_open_on_confirm: false,
                 fixed_width: None,
+                row_height: None,
                 main_menu: None,
                 main_menu_observed_bounds: Rc::new(Cell::new(None)),
                 documentation_aside: None,
@@ -568,6 +591,25 @@ impl ContextMenu {
         })
     }
 
+    /// Draws the entry added last in the error colour: remove, delete and discard.
+    pub fn destructive_entry(mut self) -> Self {
+        if let Some(ContextMenuItem::Entry(entry)) = self.items.last_mut() {
+            entry.destructive = true;
+        }
+        self
+    }
+
+    /// Whether the entry labelled `label` is drawn as destructive.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn entry_destructive(&self, label: &str) -> Option<bool> {
+        self.items.iter().find_map(|item| match item {
+            ContextMenuItem::Entry(entry) if entry.label.as_ref() == label => {
+                Some(entry.destructive)
+            }
+            _ => None,
+        })
+    }
+
     pub fn item(mut self, item: impl Into<ContextMenuItem>) -> Self {
         self.items.push(item.into());
         self
@@ -594,6 +636,8 @@ impl ContextMenu {
             icon_position: IconPosition::End,
             icon_size: IconSize::Small,
             icon_color: None,
+            destructive: false,
+            icon_tile: false,
             action,
             disabled: false,
             documentation_aside: None,
@@ -625,6 +669,8 @@ impl ContextMenu {
             icon_position: IconPosition::End,
             icon_size: IconSize::Small,
             icon_color: None,
+            destructive: false,
+            icon_tile: false,
             action,
             disabled: false,
             documentation_aside: None,
@@ -656,6 +702,8 @@ impl ContextMenu {
             icon_position: IconPosition::End,
             icon_size: IconSize::Small,
             icon_color: None,
+            destructive: false,
+            icon_tile: false,
             action,
             disabled: false,
             documentation_aside: None,
@@ -686,6 +734,8 @@ impl ContextMenu {
             icon_position: position,
             icon_size: IconSize::Small,
             icon_color: None,
+            destructive: false,
+            icon_tile: false,
             action,
             disabled: false,
             documentation_aside: None,
@@ -796,6 +846,8 @@ impl ContextMenu {
             icon_position: IconPosition::End,
             icon_size: IconSize::Small,
             icon_color: None,
+            destructive: false,
+            icon_tile: false,
             disabled,
             documentation_aside: None,
             end_slot_icon: None,
@@ -829,6 +881,8 @@ impl ContextMenu {
             icon_size: IconSize::Small,
             icon_position: IconPosition::End,
             icon_color: None,
+            destructive: false,
+            icon_tile: false,
             disabled,
             documentation_aside: None,
             end_slot_icon: None,
@@ -864,6 +918,8 @@ impl ContextMenu {
             icon_size: IconSize::XSmall,
             icon_position: IconPosition::End,
             icon_color: None,
+            destructive: false,
+            icon_tile: false,
             disabled: false,
             documentation_aside: None,
             end_slot_icon: None,
@@ -935,6 +991,14 @@ impl ContextMenu {
             return;
         };
         handler(None, window, cx);
+    }
+
+    /// Every row of this menu this tall, in the design's pixels, instead of the
+    /// context menu's 27 (28 when checkable). The Account, New and launcher menus
+    /// are drawn with taller rows.
+    pub fn row_height(mut self, height: f32) -> Self {
+        self.row_height = Some(height);
+        self
     }
 
     pub fn fixed_width(mut self, width: DefiniteLength) -> Self {
@@ -1310,6 +1374,7 @@ impl ContextMenu {
                 _on_blur_subscription,
                 keep_open_on_confirm: false,
                 fixed_width: None,
+                row_height: None,
                 documentation_aside: None,
                 aside_trigger_bounds: Rc::new(RefCell::new(HashMap::default())),
                 main_menu: Some(parent_entity),
@@ -1469,6 +1534,10 @@ impl ContextMenu {
             }
             ContextMenuItem::Label(label) => ListItem::new(ix)
                 .inset(true)
+                .menu_entry(
+                    self.row_height.unwrap_or(overlay::MENU_ITEM_HEIGHT),
+                    overlay::MENU_ITEM_RADIUS,
+                )
                 .disabled(true)
                 .child(Label::new(label.clone()))
                 .into_any_element(),
@@ -1521,6 +1590,10 @@ impl ContextMenu {
                     .child(
                         ListItem::new(ix)
                             .inset(true)
+                            .menu_entry(
+                                self.row_height.unwrap_or(overlay::MENU_ITEM_HEIGHT),
+                                overlay::MENU_ITEM_RADIUS,
+                            )
                             .toggle_state(Some(ix) == self.selected_index)
                             .selectable(selectable)
                             .when(selectable, |item| {
@@ -1596,6 +1669,10 @@ impl ContextMenu {
             .child(
                 ListItem::new(ix)
                     .inset(true)
+                    .menu_entry(
+                        self.row_height.unwrap_or(overlay::MENU_ITEM_HEIGHT),
+                        overlay::MENU_ITEM_RADIUS,
+                    )
                     .toggle_state(toggle_state)
                     .child(
                         canvas(
@@ -1694,7 +1771,9 @@ impl ContextMenu {
                                                 .color(icon_color.unwrap_or(Color::Muted)),
                                         )
                                     })
-                                    .child(Label::new(label).color(Color::Default)),
+                                    .child(Label::new(label).color(
+                                        MenuItemTone::of(false, false, toggle_state).label(cx),
+                                    )),
                             )
                             .child(
                                 Icon::new(IconName::ChevronRight)
@@ -1781,6 +1860,8 @@ impl ContextMenu {
             icon_position,
             icon_size,
             icon_color,
+            destructive,
+            icon_tile,
             action,
             disabled,
             documentation_aside,
@@ -1795,19 +1876,16 @@ impl ContextMenu {
         let handler = handler.clone();
         let menu = cx.entity().downgrade();
 
-        let icon_color = if *disabled {
-            Color::Muted
-        } else if toggle.is_some() {
-            icon_color.unwrap_or(Color::Accent)
+        let tone = MenuItemTone::of(*disabled, *destructive, Some(ix) == self.selected_index);
+        let icon_color = if toggle.is_some() && !*disabled {
+            icon_color.unwrap_or(Color::Success)
+        } else if matches!(tone, MenuItemTone::Disabled | MenuItemTone::Destructive) {
+            tone.icon()
         } else {
-            icon_color.unwrap_or(Color::Default)
+            icon_color.unwrap_or(tone.icon())
         };
 
-        let label_color = if *disabled {
-            Color::Disabled
-        } else {
-            Color::Default
-        };
+        let label_color = tone.label(cx);
 
         let label_element = if let Some(custom_path) = custom_icon_path {
             h_flex()
@@ -1854,11 +1932,29 @@ impl ContextMenu {
                 })
                 .into_any_element()
         } else if let Some(icon_name) = icon {
+            let tile_border = cx.theme().colors().border_selected;
             h_flex()
-                .gap_1p5()
+                .when(*icon_tile, |flex| flex.gap(px(overlay::MENU_TILE_GAP)))
+                .when(!*icon_tile, |flex| flex.gap_1p5())
                 .when(
                     *icon_position == IconPosition::Start && toggle.is_none(),
-                    |flex| flex.child(Icon::new(*icon_name).size(*icon_size).color(icon_color)),
+                    |flex| {
+                        let icon = Icon::new(*icon_name).size(*icon_size).color(icon_color);
+                        flex.child(if *icon_tile {
+                            h_flex()
+                                .debug_selector(|| format!("MENU_TILE-{}", label))
+                                .size(rems_from_px(overlay::MENU_TILE_SIZE))
+                                .flex_none()
+                                .justify_center()
+                                .rounded(px(overlay::MENU_TILE_RADIUS))
+                                .border_1()
+                                .border_color(tile_border)
+                                .child(icon)
+                                .into_any_element()
+                        } else {
+                            icon.into_any_element()
+                        })
+                    },
                 )
                 .child(Label::new(label.clone()).color(label_color).truncate())
                 .when(*icon_position == IconPosition::End, |flex| {
@@ -1876,6 +1972,7 @@ impl ContextMenu {
 
         div()
             .id(("context-menu-child", ix))
+            .debug_selector(|| format!("MENU_ROW-{}", label))
             .when_some(documentation_aside.clone(), |this, documentation_aside| {
                 this.occlude()
                     .on_hover(cx.listener(move |menu, hovered, _, cx| {
@@ -1908,6 +2005,11 @@ impl ContextMenu {
                 ListItem::new(ix)
                     .group_name("label_container")
                     .inset(true)
+                    .menu_entry(
+                        self.row_height
+                            .unwrap_or_else(|| menu_entry_height(toggle.is_some())),
+                        overlay::MENU_ITEM_RADIUS,
+                    )
                     .disabled(*disabled)
                     .toggle_state(Some(ix) == self.selected_index)
                     .when(self.main_menu.is_none() && !*disabled, |item| {
@@ -2103,6 +2205,57 @@ impl ContextMenu {
     }
 }
 
+/// How a menu entry reads: its label and icon colours follow its state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuItemTone {
+    Idle,
+    Selected,
+    Disabled,
+    Destructive,
+}
+
+impl MenuItemTone {
+    fn of(disabled: bool, destructive: bool, selected: bool) -> Self {
+        if disabled {
+            MenuItemTone::Disabled
+        } else if destructive {
+            MenuItemTone::Destructive
+        } else if selected {
+            MenuItemTone::Selected
+        } else {
+            MenuItemTone::Idle
+        }
+    }
+
+    /// Idle entries sit one step under the primary text and come up to it when
+    /// selected.
+    fn label(self, cx: &App) -> Color {
+        match self {
+            MenuItemTone::Idle => Color::Custom(brand_text_secondary(cx)),
+            MenuItemTone::Selected => Color::Default,
+            MenuItemTone::Disabled => Color::Disabled,
+            MenuItemTone::Destructive => Color::Error,
+        }
+    }
+
+    fn icon(self) -> Color {
+        match self {
+            MenuItemTone::Idle => Color::Muted,
+            MenuItemTone::Selected => Color::Default,
+            MenuItemTone::Disabled => Color::Disabled,
+            MenuItemTone::Destructive => Color::Error,
+        }
+    }
+}
+
+fn menu_entry_height(checkable: bool) -> f32 {
+    if checkable {
+        overlay::MENU_CHECKABLE_ITEM_HEIGHT
+    } else {
+        overlay::MENU_ITEM_HEIGHT
+    }
+}
+
 impl ContextMenuItem {
     fn is_selectable(&self) -> bool {
         match self {
@@ -2200,6 +2353,7 @@ impl Render for ContextMenu {
                         .max_h(vh(0.75, window))
                         .flex_shrink_0()
                         .child(menu_bounds_measure)
+                        .p(rems_from_px(overlay::MENU_PADDING))
                         .when_some(self.fixed_width, |this, width| {
                             this.w(width).overflow_x_hidden()
                         })
@@ -2272,7 +2426,7 @@ impl Render for ContextMenu {
                             el
                         })
                         .child(
-                            List::new().children(
+                            v_flex().w_full().children(
                                 self.items
                                     .iter()
                                     .enumerate()
@@ -2339,11 +2493,71 @@ impl Render for ContextMenu {
     }
 }
 
+impl Component for ContextMenu {
+    fn scope() -> ComponentScope {
+        ComponentScope::Input
+    }
+
+    fn description() -> Option<&'static str> {
+        Some(
+            "A list of actions: 27px entries with an optional shortcut, checkmark, icon or submenu, set apart by separators and section labels.",
+        )
+    }
+
+    fn preview(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let actions = ContextMenu::build(window, cx, |menu, _, _| {
+            menu.header("File")
+                .entry("New File", Some(Box::new(menu::Confirm)), |_, _| {})
+                .entry("Rename", None, |_, _| {})
+                .entry("Duplicate", None, |_, _| {})
+                .separator()
+                .toggleable_entry("Wrap Lines", true, IconPosition::Start, None, |_, _| {})
+                .toggleable_entry("Show Minimap", false, IconPosition::Start, None, |_, _| {})
+                .separator()
+                .item(
+                    ContextMenuEntry::new("Delete")
+                        .destructive(true)
+                        .handler(|_, _| {}),
+                )
+                .item(ContextMenuEntry::new("Locked").disabled(true))
+        });
+
+        Some(
+            example_group_with_title(
+                "States",
+                vec![single_example(
+                    "Idle, checkable, destructive, disabled",
+                    div().w(px(280.)).child(actions).into_any_element(),
+                )],
+            )
+            .into_any_element(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+
+    #[gpui::test]
+    fn only_the_entry_marked_destructive_is_drawn_as_destructive(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let context_menu = cx.update(|window, cx| {
+            ContextMenu::build(window, cx, |menu, _, _| {
+                menu.entry("Rename", None, |_, _| {})
+                    .entry("Delete", None, |_, _| {})
+                    .destructive_entry()
+                    .entry("Copy", None, |_, _| {})
+            })
+        });
+        context_menu.update_in(cx, |context_menu, _, _| {
+            assert_eq!(context_menu.entry_destructive("Rename"), Some(false));
+            assert_eq!(context_menu.entry_destructive("Delete"), Some(true));
+            assert_eq!(context_menu.entry_destructive("Copy"), Some(false));
+        });
+    }
 
     #[gpui::test]
     fn can_navigate_back_over_headers(cx: &mut TestAppContext) {
@@ -2431,5 +2645,145 @@ mod tests {
                 "Should wrap around to first selectable entry"
             );
         });
+    }
+
+    use crate::styles::test_support::{APPEARANCES, use_appearance};
+    use gpui::{AvailableSpace, point, size};
+
+    fn row_height(menu_label: &'static str, checkable: bool, cx: &mut TestAppContext) -> Pixels {
+        use_appearance_for(cx);
+        let cx = cx.add_empty_window();
+        let menu = cx.update(|window, cx| {
+            ContextMenu::build(window, cx, move |menu, _, _| {
+                if checkable {
+                    menu.toggleable_entry(menu_label, true, IconPosition::Start, None, |_, _| {})
+                } else {
+                    menu.entry(menu_label, None, |_, _| {})
+                }
+            })
+        });
+        cx.draw(
+            point(px(0.), px(0.)),
+            size(
+                AvailableSpace::Definite(px(600.)),
+                AvailableSpace::Definite(px(600.)),
+            ),
+            |_, _| div().child(menu),
+        );
+        let selector = format!("MENU_ROW-{menu_label}");
+        let selector: &'static str = Box::leak(selector.into_boxed_str());
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} was not drawn"))
+            .size
+            .height
+    }
+
+    fn drawn_menu(
+        build: impl FnOnce(ContextMenu) -> ContextMenu + 'static,
+        cx: &mut TestAppContext,
+    ) -> &mut gpui::VisualTestContext {
+        use_appearance_for(cx);
+        let cx = cx.add_empty_window();
+        let menu =
+            cx.update(|window, cx| ContextMenu::build(window, cx, move |menu, _, _| build(menu)));
+        cx.draw(
+            point(px(0.), px(0.)),
+            size(
+                AvailableSpace::Definite(px(600.)),
+                AvailableSpace::Definite(px(600.)),
+            ),
+            |_, _| div().child(menu),
+        );
+        cx
+    }
+
+    #[gpui::test]
+    fn a_menu_can_ask_for_taller_rows_than_the_default(cx: &mut TestAppContext) {
+        for (height, expected) in [(30., 30.), (29., 29.), (34., 34.)] {
+            let cx = drawn_menu(
+                move |menu| menu.row_height(height).entry("Rename", None, |_, _| {}),
+                cx,
+            );
+            let row = cx
+                .debug_bounds("MENU_ROW-Rename")
+                .expect("the row is drawn");
+            assert_eq!(row.size.height, px(expected));
+        }
+    }
+
+    #[gpui::test]
+    fn an_entry_with_a_tile_draws_its_icon_in_a_20px_bordered_tile(cx: &mut TestAppContext) {
+        let cx = drawn_menu(
+            |menu| {
+                menu.item(
+                    ContextMenuEntry::new("New session")
+                        .icon(IconName::Plus)
+                        .icon_tile(true)
+                        .handler(|_, _| {}),
+                )
+                .item(
+                    ContextMenuEntry::new("Plain")
+                        .icon(IconName::Plus)
+                        .handler(|_, _| {}),
+                )
+            },
+            cx,
+        );
+        let tile = cx
+            .debug_bounds("MENU_TILE-New session")
+            .expect("the tile is drawn");
+        assert_eq!(tile.size, size(px(20.), px(20.)));
+        assert!(
+            cx.debug_bounds("MENU_TILE-Plain").is_none(),
+            "an entry that did not ask for a tile has none"
+        );
+    }
+
+    fn use_appearance_for(cx: &mut TestAppContext) {
+        cx.update(|cx| use_appearance(cx, theme::Appearance::Dark));
+    }
+
+    #[gpui::test]
+    fn a_menu_entry_is_27_high_and_a_checkable_one_28(cx: &mut TestAppContext) {
+        assert_eq!(row_height("Rename", false, cx), px(27.));
+        assert_eq!(row_height("Wrap lines", true, cx), px(28.));
+    }
+
+    #[gpui::test]
+    fn a_menu_entry_tone_follows_its_state(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                let colors = cx.theme().colors().clone();
+                let color = |tone: MenuItemTone| tone.label(cx).color(cx);
+                assert_eq!(
+                    color(MenuItemTone::Idle),
+                    crate::brand_text_secondary(cx),
+                    "{appearance:?}"
+                );
+                assert_eq!(color(MenuItemTone::Selected), colors.text, "{appearance:?}");
+                assert_eq!(
+                    color(MenuItemTone::Disabled),
+                    colors.text_disabled,
+                    "{appearance:?}"
+                );
+                assert_eq!(
+                    color(MenuItemTone::Destructive),
+                    cx.theme().status().error,
+                    "{appearance:?}"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn disabled_wins_over_destructive_and_selected() {
+        assert_eq!(MenuItemTone::of(true, true, true), MenuItemTone::Disabled);
+        assert_eq!(
+            MenuItemTone::of(false, true, true),
+            MenuItemTone::Destructive
+        );
+        assert_eq!(MenuItemTone::of(false, false, true), MenuItemTone::Selected);
+        assert_eq!(MenuItemTone::of(false, false, false), MenuItemTone::Idle);
     }
 }

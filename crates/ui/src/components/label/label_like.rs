@@ -14,6 +14,10 @@ pub enum LabelSize {
     Small,
     /// The extra small size of a label.
     XSmall,
+    /// The size of a list or tree row label.
+    Row,
+    /// The size of a caption label: status bar text, descriptions, footnotes.
+    Caption,
     /// An arbitrary custom size specified in rems.
     Custom(Rems),
 }
@@ -225,6 +229,8 @@ impl RenderOnce for LabelLike {
                 LabelSize::Default => this.text_ui(cx),
                 LabelSize::Small => this.text_ui_sm(cx),
                 LabelSize::XSmall => this.text_ui_xs(cx),
+                LabelSize::Row => this.text_ui_size(TextSize::Row, cx),
+                LabelSize::Caption => this.text_ui_size(TextSize::Caption, cx),
                 LabelSize::Custom(size) => this.text_size(size),
             })
             .when(self.line_height_style == LineHeightStyle::UiLabel, |this| {

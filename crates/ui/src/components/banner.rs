@@ -1,3 +1,5 @@
+use crate::components::callout::SeverityColors;
+use crate::design_metrics::overlay;
 use crate::prelude::*;
 use gpui::{AnyElement, IntoElement, ParentElement, Styled};
 
@@ -70,35 +72,19 @@ impl RenderOnce for Banner {
             .gap_1p5()
             .when(self.wrap_content, |this| this.flex_wrap())
             .justify_between()
-            .rounded_sm()
+            .rounded(px(overlay::SURFACE_RADIUS))
             .border_1();
 
-        let (icon, icon_color, bg_color, border_color) = match self.severity {
-            Severity::Info => (
-                IconName::Info,
-                Color::Muted,
-                cx.theme().status().info_background.opacity(0.5),
-                cx.theme().colors().border.opacity(0.5),
-            ),
-            Severity::Success => (
-                IconName::Check,
-                Color::Success,
-                cx.theme().status().success.opacity(0.1),
-                cx.theme().status().success.opacity(0.2),
-            ),
-            Severity::Warning => (
-                IconName::Warning,
-                Color::Warning,
-                cx.theme().status().warning_background.opacity(0.5),
-                cx.theme().status().warning_border.opacity(0.4),
-            ),
-            Severity::Error => (
-                IconName::XCircle,
-                Color::Error,
-                cx.theme().status().error.opacity(0.1),
-                cx.theme().status().error.opacity(0.2),
-            ),
+        let (icon, icon_color) = match self.severity {
+            Severity::Info => (IconName::Info, Color::Muted),
+            Severity::Success => (IconName::Check, Color::Success),
+            Severity::Warning => (IconName::Warning, Color::Warning),
+            Severity::Error => (IconName::XCircle, Color::Error),
         };
+        let SeverityColors {
+            background: bg_color,
+            border: border_color,
+        } = SeverityColors::resolve(self.severity, cx);
 
         let mut banner = banner.bg(bg_color).border_color(border_color);
 
