@@ -22,9 +22,7 @@ use breadcrumbs::Breadcrumbs;
 use collections::VecDeque;
 use debugger_ui::debugger_panel::DebugPanel;
 use editor::{Editor, MultiBuffer};
-use extension_host::ExtensionStore;
 use feature_flags::{FeatureFlagAppExt as _, PanicFeatureFlag};
-use fs::Fs;
 use futures::{StreamExt, channel::mpsc, select_biased};
 use git_ui::commit_view::CommitViewToolbar;
 use git_ui::git_panel::GitPanel;
@@ -71,9 +69,9 @@ use std::{
     sync::atomic::{self, AtomicBool},
 };
 use terminal_view::terminal_panel::{self, TerminalPanel};
-use theme::{ActiveTheme, SystemAppearance, ThemeRegistry, deserialize_icon_theme};
-use theme_settings::{ThemeSettings, load_user_theme};
-use ui::{Navigable, NavigableEntry, TintColor, prelude::*};
+use theme::ActiveTheme;
+use theme_settings::ThemeSettings;
+use ui::{Navigable, NavigableEntry, prelude::*};
 use util::markdown::MarkdownString;
 use util::rel_path::RelPath;
 use util::{ResultExt, asset_str, maybe};
@@ -332,7 +330,8 @@ pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowO
         titlebar: Some(TitlebarOptions {
             title: None,
             appears_transparent: true,
-            traffic_light_position: Some(point(px(9.0), px(9.0))),
+            // Centred in the 40px title bar.
+            traffic_light_position: Some(point(px(9.0), px(12.0))),
         }),
         window_bounds: None,
         focus: false,
@@ -1260,39 +1259,58 @@ fn open_about_window(cx: &mut App) {
                     }))
                     .min_w_0()
                     .size_full()
-                    .bg(cx.theme().colors().editor_background)
+                    .bg(cx.theme().colors().panel_background)
                     .text_color(cx.theme().colors().text)
-                    .p_4()
-                    .when(cfg!(target_os = "macos"), |this| this.pt_10())
+                    .px(rems_from_px(20.))
+                    .pb(rems_from_px(18.))
+                    .pt(rems_from_px(if cfg!(target_os = "macos") {
+                        40.
+                    } else {
+                        24.
+                    }))
                     .gap_4()
                     .text_center()
                     .justify_between()
                     .child(
                         v_flex()
                             .w_full()
-                            .gap_2()
+                            .gap_1p5()
                             .items_center()
-                            .child(img(self.app_icon.clone()).size_16().flex_none())
-                            .child(Headline::new(self.message.clone()))
+                            .child(
+                                img(self.app_icon.clone())
+                                    .size(rems_from_px(56.))
+                                    .rounded(px(14.))
+                                    .flex_none()
+                                    .mb_2(),
+                            )
+                            .child(
+                                Label::new(self.message.clone())
+                                    .size(LabelSize::Custom(rems_from_px(17.)))
+                                    .weight(gpui::FontWeight::SEMIBOLD),
+                            )
                             .when_some(self.commit.clone(), |this, commit| {
                                 this.child(
-                                    Label::new("Commit")
-                                        .color(Color::Muted)
-                                        .size(LabelSize::XSmall),
+                                    div().mt_2().child(
+                                        Label::new("Commit")
+                                            .color(Color::Muted)
+                                            .size(LabelSize::XSmall),
+                                    ),
                                 )
-                                .child(Label::new(commit).size(LabelSize::Small))
+                                .child(about_value(commit, cx))
                             })
                             .child(
-                                Label::new("Version")
-                                    .color(Color::Muted)
-                                    .size(LabelSize::XSmall),
+                                div().mt_2().child(
+                                    Label::new("Version")
+                                        .color(Color::Muted)
+                                        .size(LabelSize::XSmall),
+                                ),
                             )
-                            .child(Label::new(self.full_version.clone()).size(LabelSize::Small)),
+                            .child(about_value(self.full_version.clone(), cx)),
                     )
                     .child(
                         h_flex()
                             .w_full()
-                            .gap_1()
+                            .gap_2()
                             .child(
                                 div()
                                     .flex_1()
@@ -1303,9 +1321,9 @@ fn open_about_window(cx: &mut App) {
                                     .child(
                                         Button::new("ok", "Ok")
                                             .full_width()
-                                            .style(ButtonStyle::OutlinedGhost)
+                                            .size(ButtonSize::Large)
+                                            .style(ButtonStyle::Outlined)
                                             .toggle_state(ok_is_focused)
-                                            .selected_style(ButtonStyle::Tinted(TintColor::Accent))
                                             .on_click(cx.listener(|_, _, window, _cx| {
                                                 window.remove_window();
                                             })),
@@ -1323,9 +1341,13 @@ fn open_about_window(cx: &mut App) {
                                     .child(
                                         Button::new("copy", "Copy")
                                             .full_width()
-                                            .style(ButtonStyle::Tinted(TintColor::Accent))
+                                            .size(ButtonSize::Large)
+                                            .style(ButtonStyle::Brand)
+                                            .start_icon(
+                                                Icon::new(IconName::Copy).size(IconSize::Small),
+                                            )
                                             .toggle_state(copy_is_focused)
-                                            .selected_style(ButtonStyle::Tinted(TintColor::Accent))
+                                            .selected_style(ButtonStyle::Brand)
                                             .on_click(cx.listener(|this, _event, window, cx| {
                                                 this.copy_details(window, cx);
                                             })),
@@ -1337,6 +1359,14 @@ fn open_about_window(cx: &mut App) {
             .entry(self.ok_entry.clone())
             .entry(self.copy_entry.clone())
         }
+    }
+
+    /// A commit or version string: monospace, one step under the primary text.
+    fn about_value(value: SharedString, cx: &App) -> impl IntoElement {
+        Label::new(value)
+            .size(LabelSize::Custom(rems_from_px(11.5)))
+            .buffer_font(cx)
+            .color(Color::Custom(ui::brand_text_secondary(cx)))
     }
 
     impl Focusable for AboutWindow {
@@ -1362,7 +1392,7 @@ fn open_about_window(cx: &mut App) {
 
     let window_size = Size {
         width: px(440.),
-        height: px(300.),
+        height: px(330.),
     };
 
     cx.open_window(
@@ -2202,101 +2232,6 @@ fn open_settings_file(
     .detach_and_log_err(cx);
 }
 
-/// Eagerly loads the active theme and icon theme based on the selections in the
-/// theme settings.
-///
-/// This fast path exists to load these themes as soon as possible so the user
-/// doesn't see the default themes while waiting on extensions to load.
-pub(crate) fn eager_load_active_theme_and_icon_theme(fs: Arc<dyn Fs>, cx: &mut App) {
-    let extension_store = ExtensionStore::global(cx);
-    let theme_registry = ThemeRegistry::global(cx);
-    let theme_settings = ThemeSettings::get_global(cx);
-    let appearance = SystemAppearance::global(cx).0;
-
-    enum LoadTarget {
-        Theme(PathBuf),
-        IconTheme((PathBuf, PathBuf)),
-    }
-
-    let theme_name = theme_settings.theme.name(appearance);
-    let icon_theme_name = theme_settings.icon_theme.name(appearance);
-    let themes_to_load = [
-        theme_registry
-            .get(&theme_name.0)
-            .is_err()
-            .then(|| {
-                extension_store
-                    .read(cx)
-                    .path_to_extension_theme(&theme_name.0)
-            })
-            .flatten()
-            .map(LoadTarget::Theme),
-        theme_registry
-            .get_icon_theme(&icon_theme_name.0)
-            .is_err()
-            .then(|| {
-                extension_store
-                    .read(cx)
-                    .path_to_extension_icon_theme(&icon_theme_name.0)
-            })
-            .flatten()
-            .map(LoadTarget::IconTheme),
-    ];
-
-    enum ReloadTarget {
-        Theme,
-        IconTheme,
-    }
-
-    let executor = cx.background_executor();
-    let reload_tasks = parking_lot::Mutex::new(Vec::with_capacity(themes_to_load.len()));
-
-    let mut themes_to_load = themes_to_load.into_iter().flatten().peekable();
-
-    if themes_to_load.peek().is_none() {
-        return;
-    }
-
-    cx.foreground_executor().block_on(executor.scoped(|scope| {
-        for load_target in themes_to_load {
-            let theme_registry = &theme_registry;
-            let reload_tasks = &reload_tasks;
-            let fs = fs.clone();
-
-            scope.spawn(async move {
-                match load_target {
-                    LoadTarget::Theme(theme_path) => {
-                        if let Some(bytes) = fs.load_bytes(&theme_path).await.log_err()
-                            && load_user_theme(theme_registry, &bytes).log_err().is_some()
-                        {
-                            reload_tasks.lock().push(ReloadTarget::Theme);
-                        }
-                    }
-                    LoadTarget::IconTheme((icon_theme_path, icons_root_path)) => {
-                        if let Some(bytes) = fs.load_bytes(&icon_theme_path).await.log_err()
-                            && let Some(icon_theme_family) =
-                                deserialize_icon_theme(&bytes).log_err()
-                            && theme_registry
-                                .load_icon_theme(icon_theme_family, &icons_root_path)
-                                .log_err()
-                                .is_some()
-                        {
-                            reload_tasks.lock().push(ReloadTarget::IconTheme);
-                        }
-                    }
-                }
-            });
-        }
-    }));
-
-    for reload_target in reload_tasks.into_inner() {
-        match reload_target {
-            ReloadTarget::Theme => theme_settings::reload_theme(cx),
-            ReloadTarget::IconTheme => theme_settings::reload_icon_theme(cx),
-        };
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2574,6 +2509,22 @@ mod tests {
         window
             .update(cx, |_, window, cx| {
                 window.dispatch_action(Box::new(zode_actions::browser::ToggleBrowser), cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        // A blank tab draws the new-tab page instead of the web view, so the tab
+        // needs a page of its own before anything can cover it.
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let view = multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .items_of_type::<browser_ui::BrowserView>(cx)
+                    .next()
+                    .expect("the browser tab must be open");
+                view.update(cx, |view, cx| {
+                    view.navigate("https://example.com/".to_string(), window, cx)
+                });
             })
             .unwrap();
         cx.run_until_parked();
@@ -5263,7 +5214,6 @@ mod tests {
                 "terminal",
                 "terminal_panel",
                 "theme",
-                "theme_selector",
                 "toast",
                 "toolchain",
                 "translate",
@@ -5310,7 +5260,7 @@ mod tests {
         for theme_name in themes.list().into_iter().map(|meta| meta.name) {
             let theme = themes.get(&theme_name).unwrap();
             assert_eq!(theme.name, theme_name);
-            if theme.name.as_ref() == "One Dark" {
+            if theme.name.as_ref() == "Zode Dark" {
                 has_default_theme = true;
             }
         }

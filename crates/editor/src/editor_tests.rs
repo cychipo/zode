@@ -31084,6 +31084,28 @@ pub(crate) fn update_test_editor_settings(
     })
 }
 
+/// The theme with one syntax capture recoloured. Colours come from the active
+/// theme alone (settings overrides change none), so a test that needs the colours to
+/// change installs a theme like this with `GlobalTheme::update_theme`.
+pub(crate) fn theme_with_syntax_color(
+    theme: &theme::Theme,
+    capture_name: &str,
+    color: gpui::Hsla,
+) -> Arc<theme::Theme> {
+    let mut theme = theme.clone();
+    theme.styles.syntax = theme::SyntaxTheme::merge(
+        theme.styles.syntax.clone(),
+        vec![(
+            capture_name.to_string(),
+            gpui::HighlightStyle {
+                color: Some(color),
+                ..Default::default()
+            },
+        )],
+    );
+    Arc::new(theme)
+}
+
 pub(crate) fn init_test(cx: &mut TestAppContext, f: fn(&mut AllLanguageSettingsContent)) {
     cx.update(|cx| {
         assets::Assets.load_test_fonts(cx);

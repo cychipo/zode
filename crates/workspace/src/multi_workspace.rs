@@ -255,7 +255,7 @@ impl Render for DraggedProject {
         let colors = cx.theme().colors();
         gpui::div()
             .size(PROJECT_SQUARE_SIZE)
-            .rounded_md()
+            .rounded(px(crate::project_avatar::PROJECT_SQUARE_RADIUS))
             .border_1()
             .border_color(colors.border_selected)
             .child(
@@ -265,6 +265,7 @@ impl Render for DraggedProject {
                     self.logo.clone(),
                 )
                 .size(PROJECT_SQUARE_SIZE)
+                .corner_radius(px(crate::project_avatar::PROJECT_SQUARE_RADIUS - 1.))
                 .background(colors.element_background),
             )
     }

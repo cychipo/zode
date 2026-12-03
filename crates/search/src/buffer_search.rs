@@ -38,8 +38,9 @@ use zode_actions::{
 };
 
 use ui::{
-    BASE_REM_SIZE_IN_PX, IconButtonShape, PlatformStyle, TextSize, Tooltip, prelude::*,
-    render_modifiers, utils::SearchInputWidth,
+    BASE_REM_SIZE_IN_PX, IconButtonShape, PlatformStyle, TextSize, ToggleButtonGroup,
+    ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip, prelude::*, render_modifiers,
+    utils::SearchInputWidth,
 };
 use util::{ResultExt, paths::PathMatcher};
 use workspace::{
@@ -122,31 +123,50 @@ impl Render for BufferSearchBar {
                     let min_columns =
                         EditorSettings::get_global(cx).minimum_split_diff_width as u32;
 
-                    let split_icon = if is_split_set && !is_split_active {
-                        IconName::DiffSplitAuto
-                    } else {
-                        IconName::DiffSplit
-                    };
-
-                    h_flex()
-                        .gap_1()
-                        .child(
-                            IconButton::new("diff-unified", IconName::DiffUnified)
-                                .icon_size(IconSize::Small)
-                                .toggle_state(diff_view_style == DiffViewStyle::Unified)
-                                .tooltip(Tooltip::text("Unified"))
-                                .on_click({
-                                    let splittable_editor = splittable_editor.downgrade();
-                                    move |_, window, cx| {
+                    ToggleButtonGroup::single_row(
+                        "diff-view-style",
+                        [
+                            ToggleButtonSimple::new("Unified", {
+                                let splittable_editor = splittable_editor.downgrade();
+                                move |_, window, cx| {
+                                    update_settings_file(
+                                        <dyn Fs>::global(cx),
+                                        cx,
+                                        |settings, _| {
+                                            settings.editor.diff_view_style =
+                                                Some(DiffViewStyle::Unified);
+                                        },
+                                    );
+                                    if diff_view_style == DiffViewStyle::Split {
+                                        splittable_editor
+                                            .update(cx, |editor, cx| {
+                                                editor.toggle_split(&ToggleSplitDiff, window, cx);
+                                            })
+                                            .ok();
+                                    }
+                                }
+                            }),
+                            ToggleButtonSimple::new("Split", {
+                                let splittable_editor = splittable_editor.downgrade();
+                                move |_, window, cx| {
+                                    if window.modifiers().secondary() {
+                                        window.dispatch_action(
+                                            OpenSettingsAt {
+                                                path: "minimum_split_diff_width".to_string(),
+                                            }
+                                            .boxed_clone(),
+                                            cx,
+                                        );
+                                    } else {
                                         update_settings_file(
                                             <dyn Fs>::global(cx),
                                             cx,
                                             |settings, _| {
                                                 settings.editor.diff_view_style =
-                                                    Some(DiffViewStyle::Unified);
+                                                    Some(DiffViewStyle::Split);
                                             },
                                         );
-                                        if diff_view_style == DiffViewStyle::Split {
+                                        if diff_view_style == DiffViewStyle::Unified {
                                             splittable_editor
                                                 .update(cx, |editor, cx| {
                                                     editor.toggle_split(
@@ -158,13 +178,10 @@ impl Render for BufferSearchBar {
                                                 .ok();
                                         }
                                     }
-                                }),
-                        )
-                        .child(
-                            IconButton::new("diff-split", split_icon)
-                                .toggle_state(diff_view_style == DiffViewStyle::Split)
-                                .icon_size(IconSize::Small)
-                                .tooltip(Tooltip::element(move |_, cx| {
+                                }
+                            })
+                            .tooltip(Tooltip::element(
+                                move |_, cx| {
                                     let message = if is_split_set && !is_split_active {
                                         format!("Split when wider than {} columns", min_columns)
                                             .into()
@@ -189,42 +206,17 @@ impl Render for BufferSearchBar {
                                                 .child("click to change min width"),
                                         )
                                         .into_any()
-                                }))
-                                .on_click({
-                                    let splittable_editor = splittable_editor.downgrade();
-                                    move |_, window, cx| {
-                                        if window.modifiers().secondary() {
-                                            window.dispatch_action(
-                                                OpenSettingsAt {
-                                                    path: "minimum_split_diff_width".to_string(),
-                                                }
-                                                .boxed_clone(),
-                                                cx,
-                                            );
-                                        } else {
-                                            update_settings_file(
-                                                <dyn Fs>::global(cx),
-                                                cx,
-                                                |settings, _| {
-                                                    settings.editor.diff_view_style =
-                                                        Some(DiffViewStyle::Split);
-                                                },
-                                            );
-                                            if diff_view_style == DiffViewStyle::Unified {
-                                                splittable_editor
-                                                    .update(cx, |editor, cx| {
-                                                        editor.toggle_split(
-                                                            &ToggleSplitDiff,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    })
-                                                    .ok();
-                                            }
-                                        }
-                                    }
-                                }),
-                        )
+                                },
+                            )),
+                        ],
+                    )
+                    .style(ToggleButtonGroupStyle::Outlined)
+                    .label_size(LabelSize::Small)
+                    .auto_width()
+                    .selected_index(match diff_view_style {
+                        DiffViewStyle::Unified => 0,
+                        DiffViewStyle::Split => 1,
+                    })
                 })
         } else {
             None

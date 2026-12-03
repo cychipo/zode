@@ -3447,16 +3447,15 @@ impl EditorElement {
                 let number = relative_number.unwrap_or(&non_relative_number);
                 write!(&mut line_number, "{number}").unwrap();
 
-                let color = active_rows
-                    .get(&display_row)
-                    .map(|spec| {
-                        if spec.breakpoint {
-                            cx.theme().colors().debugger_accent
-                        } else {
-                            cx.theme().colors().editor_active_line_number
-                        }
-                    })
-                    .unwrap_or_else(|| cx.theme().colors().editor_line_number);
+                let active_spec = active_rows.get(&display_row);
+                let mut color = line_number_color(active_spec, cx);
+                if !active_spec.is_some_and(|spec| spec.breakpoint) {
+                    color = crate::diff_style::changed_line_number_color(
+                        row_info.diff_status,
+                        color,
+                        cx,
+                    );
+                }
                 let shaped_line =
                     self.shape_line_number(SharedString::from(&line_number), color, window);
                 let scroll_top =
@@ -3956,20 +3955,15 @@ impl EditorElement {
 
             Block::ExcerptBoundary { .. } => {
                 let color = cx.theme().colors().clone();
-                let mut result = v_flex().id(block_id).w_full();
-
-                result = result.child(
-                    h_flex().relative().child(
-                        div()
-                            .top(line_height / 2.)
-                            .absolute()
-                            .w_full()
-                            .h_px()
-                            .bg(color.border_variant),
-                    ),
-                );
-
-                result.into_any()
+                v_flex()
+                    .id(block_id)
+                    .w_full()
+                    .h(line_height)
+                    .border_t_1()
+                    .border_b_1()
+                    .border_color(color.border)
+                    .bg(color.editor_subheader_background)
+                    .into_any()
             }
 
             Block::BufferHeader { excerpt, height } => {
@@ -4109,17 +4103,15 @@ impl EditorElement {
         window: &mut Window,
         cx: &App,
     ) -> AnyElement {
-        let target_size = 16.0;
+        let target_size = ui::design_metrics::diff::STRIPE_REPEAT_DOWN;
         let scale = window.scale_factor();
         let pattern_size =
             Self::spacer_pattern_period(f32::from(line_height) * scale, target_size * scale);
-        // `surface_background`, not `panel_background`: these slashes are drawn over
-        // the editor's own ground, so the colour has to be one that differs from it.
-        // `panel_background` used to differ by accident and no longer does in the
-        // bundled themes, which made the hatch invisible -- a panel's ground is not
-        // the right token for a mark that has to be seen against a buffer.
-        let color = cx.theme().colors().surface_background;
-        let background = pattern_slash(color, 2.0, pattern_size - 2.0);
+        // The design's empty side is bands of equal width, so the stripe takes half
+        // of each repeat. The colour is the sunken well, not a panel token: it has
+        // to differ from the buffer's own ground to be seen at all.
+        let color = ui::brand_sunken(cx);
+        let background = pattern_slash(color, pattern_size / 2.0, pattern_size / 2.0);
 
         div()
             .id(block_id)
@@ -5934,6 +5926,12 @@ impl EditorElement {
                                 ),
                             };
                             window.paint_quad(fill(bounds, active_line_bg));
+                            if layout.mode.is_full() {
+                                window.paint_quad(fill(
+                                    active_line_bar_bounds(bounds),
+                                    cx.theme().colors().text_muted,
+                                ));
+                            }
                         }
                     }
                 }
@@ -6239,7 +6237,14 @@ impl EditorElement {
                     }),
                 };
 
-                if let Some((hunk_bounds, background_color, corner_radii, status)) = hunk_to_paint {
+                if let Some((mut hunk_bounds, background_color, corner_radii, status)) =
+                    hunk_to_paint
+                {
+                    // Only the deleted-hunk wedge is rounded; zero radii mean a changed-line bar.
+                    if corner_radii == Corners::all(px(0.)) {
+                        hunk_bounds.size.width =
+                            crate::diff_style::changed_line_bar_width(hunk_bounds.size.width);
+                    }
                     // Flatten the background color with the editor color to prevent
                     // elements below transparent hunks from showing through
                     let flattened_background_color = cx
@@ -8009,6 +8014,58 @@ impl Gutter<'_> {
     }
 }
 
+/// The colour of a line number: the primary text colour on an active line, the
+/// faint one on the rest, and the debugger accent where a breakpoint sits.
+fn line_number_color(active: Option<&LineHighlightSpec>, cx: &App) -> Hsla {
+    let colors = cx.theme().colors();
+    match active {
+        Some(spec) if spec.breakpoint => colors.debugger_accent,
+        Some(_) => colors.editor_active_line_number,
+        None => colors.editor_line_number,
+    }
+}
+
+/// What a breadcrumb row is drawn with: the last segment in the primary text
+/// colour, the ones leading to it muted, and the `/` between them in the strong
+/// border colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct BreadcrumbColors {
+    current: Hsla,
+    ancestor: Hsla,
+    separator: Hsla,
+}
+
+impl BreadcrumbColors {
+    fn resolve(cx: &App) -> Self {
+        let colors = cx.theme().colors();
+        Self {
+            current: colors.text,
+            ancestor: colors.text_muted,
+            separator: colors.border_focused,
+        }
+    }
+
+    fn for_segment(&self, index: usize, last_index: usize) -> Hsla {
+        if index == last_index {
+            self.current
+        } else {
+            self.ancestor
+        }
+    }
+}
+
+/// The bar that marks the active line: a strip down its leading edge, as tall as the
+/// highlight it sits on.
+fn active_line_bar_bounds(line: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds {
+        origin: line.origin,
+        size: size(
+            px(ui::design_metrics::editor::ACTIVE_LINE_BAR_WIDTH),
+            line.size.height,
+        ),
+    }
+}
+
 pub fn render_breadcrumb_text(
     mut segments: Vec<HighlightedText>,
     breadcrumb_font: Option<Font>,
@@ -8021,6 +8078,20 @@ pub fn render_breadcrumb_text(
     const MAX_SEGMENTS: usize = 12;
 
     let element = h_flex().flex_grow().text_ui(cx);
+    let colors = BreadcrumbColors::resolve(cx);
+    let breadcrumb_style = |color: Hsla, window: &Window| {
+        let mut text_style = window.text_style();
+        if let Some(font) = &breadcrumb_font {
+            text_style.font_family = font.family.clone();
+            text_style.font_features = font.features.clone();
+            text_style.font_style = font.style;
+            text_style.font_weight = font.weight;
+        }
+        text_style.font_size =
+            rems_from_px(ui::design_metrics::editor::BREADCRUMB_FONT_SIZE).into();
+        text_style.color = color;
+        text_style
+    };
 
     let prefix_end_ix = cmp::min(segments.len(), MAX_SEGMENTS / 2);
     let suffix_start_ix = cmp::max(
@@ -8038,15 +8109,9 @@ pub fn render_breadcrumb_text(
         );
     }
 
+    let last_index = segments.len().saturating_sub(1);
     let highlighted_segments = segments.into_iter().enumerate().map(|(index, segment)| {
-        let mut text_style = window.text_style();
-        if let Some(font) = &breadcrumb_font {
-            text_style.font_family = font.family.clone();
-            text_style.font_features = font.features.clone();
-            text_style.font_style = font.style;
-            text_style.font_weight = font.weight;
-        }
-        text_style.color = Color::Muted.color(cx);
+        let text_style = breadcrumb_style(colors.for_segment(index, last_index), window);
 
         if index == 0
             && !workspace::TabBarSettings::get_global(cx).show
@@ -8061,12 +8126,15 @@ pub fn render_breadcrumb_text(
             .into_any()
     });
 
+    let separator_style = breadcrumb_style(colors.separator, window);
     let breadcrumbs = Itertools::intersperse_with(highlighted_segments, || {
-        Label::new("›").color(Color::Placeholder).into_any_element()
+        StyledText::new("/")
+            .with_default_highlights(&separator_style, [])
+            .into_any()
     });
 
     let breadcrumbs_stack = h_flex()
-        .gap_1()
+        .gap(px(ui::design_metrics::editor::BREADCRUMB_GAP))
         .when(multibuffer_header, |this| {
             this.pl_2()
                 .border_l_1()
@@ -8099,62 +8167,65 @@ pub fn render_breadcrumb_text(
                     .when(!multibuffer_header, |this| {
                         let focus_handle = editor.upgrade().unwrap().focus_handle(&cx);
 
-                        this.tooltip(Tooltip::element(move |_window, cx| {
-                            v_flex()
-                                .gap_1()
-                                .child(
-                                    h_flex()
-                                        .gap_1()
-                                        .justify_between()
-                                        .child(Label::new("Show Symbol Outline"))
-                                        .child(ui::KeyBinding::for_action_in(
-                                            &zode_actions::outline::ToggleOutline,
-                                            &focus_handle,
-                                            cx,
-                                        )),
-                                )
-                                .when(has_project_path, |this| {
-                                    this.child(
+                        this.size(ButtonSize::None)
+                            .tooltip(Tooltip::element(move |_window, cx| {
+                                v_flex()
+                                    .gap_1()
+                                    .child(
                                         h_flex()
                                             .gap_1()
                                             .justify_between()
-                                            .pt_1()
-                                            .border_t_1()
-                                            .border_color(cx.theme().colors().border_variant)
-                                            .child(Label::new("Right-Click to Copy Path")),
+                                            .child(Label::new("Show Symbol Outline"))
+                                            .child(ui::KeyBinding::for_action_in(
+                                                &zode_actions::outline::ToggleOutline,
+                                                &focus_handle,
+                                                cx,
+                                            )),
                                     )
-                                })
-                                .into_any_element()
-                        }))
-                        .on_click({
-                            let editor = editor.clone();
-                            move |_, window, cx| {
-                                if let Some((editor, callback)) = editor
-                                    .upgrade()
-                                    .zip(zode_actions::outline::TOGGLE_OUTLINE.get())
-                                {
-                                    callback(editor.to_any_view(), window, cx);
-                                }
-                            }
-                        })
-                        .when(has_project_path, |this| {
-                            this.on_right_click({
+                                    .when(has_project_path, |this| {
+                                        this.child(
+                                            h_flex()
+                                                .gap_1()
+                                                .justify_between()
+                                                .pt_1()
+                                                .border_t_1()
+                                                .border_color(cx.theme().colors().border_variant)
+                                                .child(Label::new("Right-Click to Copy Path")),
+                                        )
+                                    })
+                                    .into_any_element()
+                            }))
+                            .on_click({
                                 let editor = editor.clone();
-                                move |_, _, cx| {
-                                    if let Some(abs_path) = editor.upgrade().and_then(|editor| {
-                                        editor.update(cx, |editor, cx| {
-                                            editor.target_file_abs_path(cx)
-                                        })
-                                    }) {
-                                        if let Some(path_str) = abs_path.to_str() {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                path_str.to_string(),
-                                            ));
-                                        }
+                                move |_, window, cx| {
+                                    if let Some((editor, callback)) = editor
+                                        .upgrade()
+                                        .zip(zode_actions::outline::TOGGLE_OUTLINE.get())
+                                    {
+                                        callback(editor.to_any_view(), window, cx);
                                     }
                                 }
                             })
-                        })
+                            .when(has_project_path, |this| {
+                                this.on_right_click({
+                                    let editor = editor.clone();
+                                    move |_, _, cx| {
+                                        if let Some(abs_path) =
+                                            editor.upgrade().and_then(|editor| {
+                                                editor.update(cx, |editor, cx| {
+                                                    editor.target_file_abs_path(cx)
+                                                })
+                                            })
+                                        {
+                                            if let Some(path_str) = abs_path.to_str() {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    path_str.to_string(),
+                                                ));
+                                            }
+                                        }
+                                    }
+                                })
+                            })
                     }),
             )
             .into_any_element(),
@@ -8339,7 +8410,7 @@ pub(crate) fn render_buffer_header(
                 .flex_basis(Length::Definite(DefiniteLength::Fraction(0.667)))
                 .pl_1()
                 .pr_2()
-                .rounded_sm()
+                .rounded(px(ui::design_metrics::diff::FILE_HEADER_RADIUS))
                 .gap_1p5()
                 .when(is_sticky, |el| el.shadow_md())
                 .border_1()
@@ -8353,7 +8424,7 @@ pub(crate) fn render_buffer_header(
                     border.border_color(border_color)
                 })
                 .bg(colors.editor_subheader_background)
-                .hover(|style| style.bg(colors.element_hover))
+                .hover(|style| style.bg(colors.ghost_element_hover))
                 .map(|header| {
                     let editor = editor.clone();
                     let buffer_id = for_excerpt.buffer_id();
@@ -8471,6 +8542,7 @@ pub(crate) fn render_buffer_header(
                                                 Label::new(filename)
                                                     .single_line()
                                                     .color(file_status_label_color(file_status))
+                                                    .weight(FontWeight::MEDIUM)
                                                     .buffer_font(cx)
                                                     .when(
                                                         file_status.is_some_and(|s| s.is_deleted()),
@@ -8500,7 +8572,7 @@ pub(crate) fn render_buffer_header(
                                     .when_some(parent_path, |then, path| {
                                         then.child(
                                             Label::new(path)
-                                                .buffer_font(cx)
+                                                .size(LabelSize::Small)
                                                 .truncate_start()
                                                 .color(
                                                     if file_status
@@ -8512,6 +8584,11 @@ pub(crate) fn render_buffer_header(
                                                     },
                                                 ),
                                         )
+                                    })
+                                    .when_some(file_status, |then, status| {
+                                        then.child(crate::diff_style::render_file_status_chip(
+                                            status, cx,
+                                        ))
                                     })
                                     .when(!buffer.capability.editable(), |el| {
                                         el.child(Icon::new(IconName::FileLock).color(Color::Muted))
@@ -8540,7 +8617,8 @@ pub(crate) fn render_buffer_header(
                                     })
                                     .child(
                                         Button::new("open-file-button", "Open File")
-                                            .style(ButtonStyle::OutlinedGhost)
+                                            .style(ButtonStyle::Outlined)
+                                            .size(ButtonSize::Compact)
                                             .when(is_selected, |this| {
                                                 this.key_binding(KeyBinding::for_action_in(
                                                     &OpenExcerpts,
@@ -9952,8 +10030,6 @@ impl Element for EditorElement {
                             }
                         };
 
-                        let hunk_opacity = if is_light { 0.16 } else { 0.12 };
-
                         let hollow_highlight = LineHighlight {
                             background: (background_color.opacity(if is_light {
                                 0.08
@@ -9970,8 +10046,12 @@ impl Element for EditorElement {
                             type_id: None,
                         };
 
+                        let filled_fill = crate::diff_style::changed_line_fill(
+                            diff_status.kind == DiffHunkStatusKind::Added,
+                            cx,
+                        );
                         let filled_highlight = LineHighlight {
-                            background: solid_background(background_color.opacity(hunk_opacity)),
+                            background: solid_background(filled_fill),
                             border: None,
                             include_gutter: true,
                             type_id: None,
@@ -13672,5 +13752,82 @@ mod tests {
             calculate_wrap_width(SoftWrap::Bounded(200), px(400.0), em_width),
             Some(px(400.0)),
         );
+    }
+
+    #[test]
+    fn the_active_line_bar_is_a_two_pixel_strip_down_the_leading_edge() {
+        let line = Bounds {
+            origin: point(px(60.), px(140.)),
+            size: size(px(900.), px(45.5)),
+        };
+        assert_eq!(
+            active_line_bar_bounds(line),
+            Bounds {
+                origin: point(px(60.), px(140.)),
+                size: size(px(2.), px(45.5)),
+            }
+        );
+    }
+
+    #[gpui::test]
+    async fn the_gutter_keeps_twenty_pixels_between_the_numbers_and_the_code(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx, |_| {});
+        let window = cx.add_window(|window, cx| {
+            let buffer = MultiBuffer::build_simple(&sample_text(6, 6, 'a'), cx);
+            Editor::new(EditorMode::full(), buffer, None, window, cx)
+        });
+        let cx = &mut VisualTestContext::from_window(*window, cx);
+        let editor = window.root(cx).unwrap();
+        let style = cx.update(|_, cx| editor.update(cx, |editor, cx| editor.style(cx).clone()));
+
+        let (_, state) = cx.draw(Default::default(), size(px(800.), px(500.)), |_, _| {
+            EditorElement::new(&editor, style.clone())
+        });
+
+        let dimensions = editor.read_with(cx, |editor, _| editor.gutter_dimensions);
+        assert_eq!(dimensions.right_padding, px(20.));
+        let numbers = dimensions.width - dimensions.left_padding - dimensions.right_padding;
+        assert!(
+            (numbers - state.position_map.em_advance * 2.).abs() < px(0.01),
+            "a short file reserves two digits for its line numbers, got {numbers:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn the_breadcrumb_and_line_number_colours_follow_the_theme(cx: &mut TestAppContext) {
+        use theme::{DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, GlobalTheme, ThemeRegistry};
+
+        init_test(cx, |_| {});
+        cx.update(|cx| {
+            for name in [DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME] {
+                let theme = ThemeRegistry::global(cx)
+                    .get(name)
+                    .expect("the base themes are registered");
+                GlobalTheme::update_theme(cx, std::sync::Arc::new((*theme).clone()));
+                let colors = cx.theme().colors().clone();
+                let breadcrumb = BreadcrumbColors::resolve(cx);
+                assert_eq!(breadcrumb.for_segment(3, 3), colors.text, "{name}");
+                assert_eq!(breadcrumb.for_segment(0, 3), colors.text_muted, "{name}");
+                assert_eq!(breadcrumb.separator, colors.border_focused, "{name}");
+
+                let active = LineHighlightSpec::default();
+                assert_eq!(
+                    line_number_color(Some(&active), cx),
+                    colors.editor_active_line_number,
+                    "{name}"
+                );
+                assert_eq!(
+                    line_number_color(None, cx),
+                    colors.editor_line_number,
+                    "{name}"
+                );
+                assert_ne!(
+                    colors.editor_active_line_number, colors.editor_line_number,
+                    "{name}: the active line's number must stand out from the rest"
+                );
+            }
+        });
     }
 }

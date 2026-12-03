@@ -211,9 +211,9 @@ mod tests {
     use project::Project;
     use rope::Point;
     use serde_json::json;
-    use settings::{AccentContent, SettingsStore};
+    use settings::SettingsStore;
     use text::{Bias, OffsetRangeExt, ToOffset};
-    use theme_settings::ThemeStyleContent;
+    use theme::{AccentColors, GlobalTheme};
 
     use util::{path, post_inc};
 
@@ -275,7 +275,7 @@ fn main«1()1» «1{
     let b = «2{
         «3{
             «4{
-                «5[«6(«7[«1(«2[«3(«4[«5(«6[«7(«1[«2(«3[«4(«5[«6(«7[«1(«2[«3(«4()4», «4()4»)3»]2»)1»]7»)6»]5»)4»]3»)2»]1»)7»]6»)5»]4»)3»]2»)1»]7»)6»]5»
+                «5[«6(«1[«2(«3[«4(«5[«6(«1[«2(«3[«4(«5[«6(«1[«2(«3[«4(«5[«6(«1()1», «1()1»)6»]5»)4»]3»)2»]1»)6»]5»)4»]3»)2»]1»)6»]5»)4»]3»)2»]1»)6»]5»
             }4»
         }3»
     }2»;
@@ -291,13 +291,12 @@ where
     2
 }1»
 
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
-2 hsla(29.00, 54.00%, 65.88%, 1.00)
-3 hsla(286.00, 51.00%, 75.25%, 1.00)
-4 hsla(187.00, 47.00%, 59.22%, 1.00)
-5 hsla(355.00, 65.00%, 75.94%, 1.00)
-6 hsla(95.00, 38.00%, 62.00%, 1.00)
-7 hsla(39.00, 67.00%, 69.00%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
+2 hsla(0.00, 57.02%, 47.45%, 1.00)
+3 hsla(149.41, 62.96%, 31.76%, 1.00)
+4 hsla(265.91, 55.00%, 52.94%, 1.00)
+5 hsla(208.49, 62.33%, 43.73%, 1.00)
+6 hsla(217.32, 68.91%, 46.67%, 1.00)
 "#,
             &bracket_colors_markup(&mut cx),
             "All brackets should be colored based on their depth"
@@ -327,7 +326,7 @@ where
 
         assert_eq!(
             "fn main«1()1» «1{}1»
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
 ",
             editor
                 .update(cx, |editor, window, cx| {
@@ -356,7 +355,7 @@ where
 
         assert_eq!(
             r#"«1[LLM-powered features]1»«1(./ai/overview.md)1», «1[bring and configure your own API keys]1»«1(./ai/llm-providers.md#use-your-own-keys)1»
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
 "#,
             &bracket_colors_markup(&mut cx),
             "All markdown brackets should be colored based on their depth"
@@ -368,8 +367,8 @@ where
 
         assert_eq!(
             r#"«1{«2{}2»}1»
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
-2 hsla(29.00, 54.00%, 65.88%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
+2 hsla(0.00, 57.02%, 47.45%, 1.00)
 "#,
             &bracket_colors_markup(&mut cx),
             "All markdown brackets should be colored based on their depth, again"
@@ -384,7 +383,7 @@ where
         cx.executor().run_until_parked();
 
         assert_eq!(
-            "«1('')1»«1('')1»\n\n«1(«2('')2»)1»«1('')1»\n\n«1('')1»«1(«2('')2»)1»\n1 hsla(207.80, 16.20%, 69.19%, 1.00)\n2 hsla(29.00, 54.00%, 65.88%, 1.00)\n",
+            "«1('')1»«1('')1»\n\n«1(«2('')2»)1»«1('')1»\n\n«1('')1»«1(«2('')2»)1»\n1 hsla(38.82, 79.07%, 33.73%, 1.00)\n2 hsla(0.00, 57.02%, 47.45%, 1.00)\n",
             &bracket_colors_markup(&mut cx),
             "Markdown quote pairs should not interfere with parenthesis pairing"
         );
@@ -403,7 +402,7 @@ where
         .await;
 
         let rows = 100;
-        let footer = "1 hsla(207.80, 16.20%, 69.19%, 1.00)\n";
+        let footer = "1 hsla(38.82, 79.07%, 33.73%, 1.00)\n";
 
         let simple_brackets = (0..rows).map(|_| "ˇ[]\n").collect::<String>();
         let simple_brackets_highlights = (0..rows).map(|_| "«1[]1»\n").collect::<String>();
@@ -477,8 +476,8 @@ where
     let v: Vec<String> = vec!«2[]2»;
 }1»
 
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
-2 hsla(29.00, 54.00%, 65.88%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
+2 hsla(0.00, 57.02%, 47.45%, 1.00)
 "#,
             &bracket_colors_markup(&mut cx),
             "Markdown does not colorize <> brackets"
@@ -495,8 +494,8 @@ where
     let v: Vec«2<String>2» = vec!«2[]2»;
 }1»
 
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
-2 hsla(29.00, 54.00%, 65.88%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
+2 hsla(0.00, 57.02%, 47.45%, 1.00)
 "#,
             &bracket_colors_markup(&mut cx),
             "After switching to Rust, <> brackets are now colorized"
@@ -540,9 +539,9 @@ fn process_data«1()1» «1{
     let map: Result<
 }1»
 
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
-2 hsla(29.00, 54.00%, 65.88%, 1.00)
-3 hsla(286.00, 51.00%, 75.25%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
+2 hsla(0.00, 57.02%, 47.45%, 1.00)
+3 hsla(149.41, 62.96%, 31.76%, 1.00)
 "#},
             &bracket_colors_markup(&mut cx),
             "Brackets without pairs should be ignored and not colored"
@@ -563,9 +562,9 @@ fn process_data«1()1» «1{
     let map: Result<Option<Foo<'_, «2()2»
 }1»
 
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
-2 hsla(29.00, 54.00%, 65.88%, 1.00)
-3 hsla(286.00, 51.00%, 75.25%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
+2 hsla(0.00, 57.02%, 47.45%, 1.00)
+3 hsla(149.41, 62.96%, 31.76%, 1.00)
 "#},
             &bracket_colors_markup(&mut cx),
         );
@@ -585,9 +584,9 @@ fn process_data«1()1» «1{
     let map: Result<Option<Foo«2<'_, «3()3»>2»
 }1»
 
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
-2 hsla(29.00, 54.00%, 65.88%, 1.00)
-3 hsla(286.00, 51.00%, 75.25%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
+2 hsla(0.00, 57.02%, 47.45%, 1.00)
+3 hsla(149.41, 62.96%, 31.76%, 1.00)
 "#},
             &bracket_colors_markup(&mut cx),
             "When brackets start to get closed, inner brackets are re-colored based on their depth"
@@ -608,10 +607,10 @@ fn process_data«1()1» «1{
     let map: Result<Option«2<Foo«3<'_, «4()4»>3»>2»
 }1»
 
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
-2 hsla(29.00, 54.00%, 65.88%, 1.00)
-3 hsla(286.00, 51.00%, 75.25%, 1.00)
-4 hsla(187.00, 47.00%, 59.22%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
+2 hsla(0.00, 57.02%, 47.45%, 1.00)
+3 hsla(149.41, 62.96%, 31.76%, 1.00)
+4 hsla(265.91, 55.00%, 52.94%, 1.00)
 "#},
             &bracket_colors_markup(&mut cx),
         );
@@ -631,11 +630,11 @@ fn process_data«1()1» «1{
     let map: Result«2<Option«3<Foo«4<'_, «5()5»>4»>3», «3()3»>2» = unimplemented!«2()2»;
 }1»
 
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
-2 hsla(29.00, 54.00%, 65.88%, 1.00)
-3 hsla(286.00, 51.00%, 75.25%, 1.00)
-4 hsla(187.00, 47.00%, 59.22%, 1.00)
-5 hsla(355.00, 65.00%, 75.94%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
+2 hsla(0.00, 57.02%, 47.45%, 1.00)
+3 hsla(149.41, 62.96%, 31.76%, 1.00)
+4 hsla(265.91, 55.00%, 52.94%, 1.00)
+5 hsla(208.49, 62.33%, 43.73%, 1.00)
 "#},
             &bracket_colors_markup(&mut cx),
         );
@@ -687,11 +686,11 @@ mod foo «1{
     }
 }1»
 
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
-2 hsla(29.00, 54.00%, 65.88%, 1.00)
-3 hsla(286.00, 51.00%, 75.25%, 1.00)
-4 hsla(187.00, 47.00%, 59.22%, 1.00)
-5 hsla(355.00, 65.00%, 75.94%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
+2 hsla(0.00, 57.02%, 47.45%, 1.00)
+3 hsla(149.41, 62.96%, 31.76%, 1.00)
+4 hsla(265.91, 55.00%, 52.94%, 1.00)
+5 hsla(208.49, 62.33%, 43.73%, 1.00)
 "#},
                 comment_lines,
             ),
@@ -719,11 +718,11 @@ mod foo «1{
     }2»
 }1»
 
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
-2 hsla(29.00, 54.00%, 65.88%, 1.00)
-3 hsla(286.00, 51.00%, 75.25%, 1.00)
-4 hsla(187.00, 47.00%, 59.22%, 1.00)
-5 hsla(355.00, 65.00%, 75.94%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
+2 hsla(0.00, 57.02%, 47.45%, 1.00)
+3 hsla(149.41, 62.96%, 31.76%, 1.00)
+4 hsla(265.91, 55.00%, 52.94%, 1.00)
+5 hsla(208.49, 62.33%, 43.73%, 1.00)
 "#},
                 comment_lines,
             ),
@@ -750,11 +749,11 @@ mod foo «1{
     }
     «3{«4{}4»}3»}2»}1»
 
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
-2 hsla(29.00, 54.00%, 65.88%, 1.00)
-3 hsla(286.00, 51.00%, 75.25%, 1.00)
-4 hsla(187.00, 47.00%, 59.22%, 1.00)
-5 hsla(355.00, 65.00%, 75.94%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
+2 hsla(0.00, 57.02%, 47.45%, 1.00)
+3 hsla(149.41, 62.96%, 31.76%, 1.00)
+4 hsla(265.91, 55.00%, 52.94%, 1.00)
+5 hsla(208.49, 62.33%, 43.73%, 1.00)
 "#},
                 comment_lines,
             ),
@@ -781,11 +780,11 @@ mod foo «1{
     }
     «3{«4{}4»}3»}2»}1»
 
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
-2 hsla(29.00, 54.00%, 65.88%, 1.00)
-3 hsla(286.00, 51.00%, 75.25%, 1.00)
-4 hsla(187.00, 47.00%, 59.22%, 1.00)
-5 hsla(355.00, 65.00%, 75.94%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
+2 hsla(0.00, 57.02%, 47.45%, 1.00)
+3 hsla(149.41, 62.96%, 31.76%, 1.00)
+4 hsla(265.91, 55.00%, 52.94%, 1.00)
+5 hsla(208.49, 62.33%, 43.73%, 1.00)
 "#},
                 comment_lines,
             ),
@@ -842,11 +841,11 @@ mod foo «1{
     }
     {{}}}}1»
 
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
-2 hsla(29.00, 54.00%, 65.88%, 1.00)
-3 hsla(286.00, 51.00%, 75.25%, 1.00)
-4 hsla(187.00, 47.00%, 59.22%, 1.00)
-5 hsla(355.00, 65.00%, 75.94%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
+2 hsla(0.00, 57.02%, 47.45%, 1.00)
+3 hsla(149.41, 62.96%, 31.76%, 1.00)
+4 hsla(265.91, 55.00%, 52.94%, 1.00)
+5 hsla(208.49, 62.33%, 43.73%, 1.00)
 "#,
                 comment_lines,
             ),
@@ -1353,11 +1352,11 @@ mod foo «1{
     }2»
 }1»
 
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
-2 hsla(29.00, 54.00%, 65.88%, 1.00)
-3 hsla(286.00, 51.00%, 75.25%, 1.00)
-4 hsla(187.00, 47.00%, 59.22%, 1.00)
-5 hsla(355.00, 65.00%, 75.94%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
+2 hsla(0.00, 57.02%, 47.45%, 1.00)
+3 hsla(149.41, 62.96%, 31.76%, 1.00)
+4 hsla(265.91, 55.00%, 52.94%, 1.00)
+5 hsla(208.49, 62.33%, 43.73%, 1.00)
 "#,},
             &editor_bracket_colors_markup(&editor_snapshot),
             "Multi buffers should have their brackets colored even if no excerpts contain the bracket counterpart (after fn `process_data_2()`) \
@@ -1393,31 +1392,24 @@ mod foo «1{
     }2»
 }1»
 
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
-2 hsla(29.00, 54.00%, 65.88%, 1.00)
-3 hsla(286.00, 51.00%, 75.25%, 1.00)
-4 hsla(187.00, 47.00%, 59.22%, 1.00)
-5 hsla(355.00, 65.00%, 75.94%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
+2 hsla(0.00, 57.02%, 47.45%, 1.00)
+3 hsla(149.41, 62.96%, 31.76%, 1.00)
+4 hsla(265.91, 55.00%, 52.94%, 1.00)
+5 hsla(208.49, 62.33%, 43.73%, 1.00)
 "#,},
             &editor_bracket_colors_markup(&editor_snapshot),
         );
 
+        // Colours come from the active theme alone, so a different set of accents
+        // needs a different theme.
         cx.update(|cx| {
-            let theme = cx.theme().name.clone();
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.theme.theme_overrides = HashMap::from_iter([(
-                        theme.to_string(),
-                        ThemeStyleContent {
-                            accents: vec![
-                                AccentContent(Some("#ff0000".to_string())),
-                                AccentContent(Some("#0000ff".to_string())),
-                            ],
-                            ..ThemeStyleContent::default()
-                        },
-                    )]);
-                });
-            });
+            let mut theme = (**cx.theme()).clone();
+            theme.styles.accents = AccentColors(Arc::from(vec![
+                gpui::rgb(0xff0000).into(),
+                gpui::rgb(0x0000ff).into(),
+            ]));
+            GlobalTheme::update_theme(cx, Arc::new(theme));
         });
         cx.executor().advance_clock(Duration::from_millis(100));
         cx.executor().run_until_parked();
@@ -1443,8 +1435,8 @@ mod foo «1{
     }2»
 }1»
 
-1 hsla(0.00, 100.00%, 78.12%, 1.00)
-2 hsla(240.00, 100.00%, 82.81%, 1.00)
+1 hsla(0.00, 100.00%, 50.00%, 1.00)
+2 hsla(240.00, 100.00%, 50.00%, 1.00)
 "#,},
             &editor_bracket_colors_markup(&editor_snapshot),
             "After updating theme accents, the editor should update the bracket coloring"
@@ -1536,10 +1528,10 @@ mod foo «1{
                 "    let other_map: Option\u{00ab}2<Vec\u{00ab}3<\u{00ab}4()4\u{00bb}>3\u{00bb}>2\u{00bb} = None;\n",
                 "}1\u{00bb}\n",
                 "\n",
-                "1 hsla(207.80, 16.20%, 69.19%, 1.00)\n",
-                "2 hsla(29.00, 54.00%, 65.88%, 1.00)\n",
-                "3 hsla(286.00, 51.00%, 75.25%, 1.00)\n",
-                "4 hsla(187.00, 47.00%, 59.22%, 1.00)\n",
+                "1 hsla(38.82, 79.07%, 33.73%, 1.00)\n",
+                "2 hsla(0.00, 57.02%, 47.45%, 1.00)\n",
+                "3 hsla(149.41, 62.96%, 31.76%, 1.00)\n",
+                "4 hsla(265.91, 55.00%, 52.94%, 1.00)\n",
             ),
             &editor_bracket_colors_markup(&editor_snapshot),
             "Two close excerpts from the same buffer (within same tree-sitter chunk) should both have bracket colors"
@@ -1592,9 +1584,9 @@ fn small_function«1()1» «1{
     let x = «2(1, «3(2, 3)3»)2»;
 }1»
 
-1 hsla(207.80, 16.20%, 69.19%, 1.00)
-2 hsla(29.00, 54.00%, 65.88%, 1.00)
-3 hsla(286.00, 51.00%, 75.25%, 1.00)
+1 hsla(38.82, 79.07%, 33.73%, 1.00)
+2 hsla(0.00, 57.02%, 47.45%, 1.00)
+3 hsla(149.41, 62.96%, 31.76%, 1.00)
 "#,},
             bracket_colors_markup(&mut cx),
         );

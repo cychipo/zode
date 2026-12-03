@@ -10626,6 +10626,62 @@ async fn the_panels_button_moves_into_the_docks_own_header(cx: &mut gpui::TestAp
     );
 }
 
+/// An Explorer row is the design's 25 high, and the dock names the panel in
+/// capitals beside its button.
+///
+/// Measured on a real frame: the design's pixel sizes are written for the app's
+/// 16px UI size, and the test settings store starts at 14.
+#[gpui::test]
+async fn an_explorer_row_is_25_high_under_a_header_that_names_the_panel(
+    cx: &mut gpui::TestAppContext,
+) {
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "b.txt": "" })).await;
+    init_test(cx);
+
+    let project = Project::test(fs.clone(), ["/root".as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |mw, _| mw.workspace().clone())
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(16.0.into());
+            });
+        })
+    });
+
+    let panel = workspace.update_in(cx, ProjectPanel::new);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_panel(panel.clone(), window, cx);
+        workspace.right_dock().update(cx, |dock, cx| {
+            dock.set_open(true, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+
+    let row = cx
+        .debug_bounds("ENTRY-b.txt")
+        .expect("the panel must draw a row for b.txt");
+    assert_eq!(row.size.height, px(25.));
+
+    let title = cx
+        .debug_bounds("dock-header-title")
+        .expect("the dock header must carry the panel's name");
+    let header = cx
+        .debug_bounds("dock-header")
+        .expect("the dock must draw its header");
+    assert!(
+        title.right() <= header.right()
+            && title.origin.x > header.origin.x + header.size.width / 2.,
+        "the name stands at the far end of the header, got {title:?} in {header:?}"
+    );
+}
+
 #[gpui::test]
 async fn test_only_private_files_are_offered_to_env_sync(cx: &mut gpui::TestAppContext) {
     init_test_with_editor(cx);
@@ -11038,4 +11094,40 @@ async fn test_pressing_the_reload_button_reloads_and_leaves_the_row_alone(
         !panel.read_with(cx, |panel, _| panel.mouse_down),
         "the press must not leave the panel believing a mouse button is still down"
     );
+}
+
+#[gpui::test]
+async fn deleting_and_trashing_are_drawn_as_destructive_in_the_context_menu(
+    cx: &mut gpui::TestAppContext,
+) {
+    init_test_with_editor(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "file.txt": "content" }))
+        .await;
+    let project = Project::test(fs.clone(), ["/root".as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |mw, _| mw.workspace().clone())
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let panel = workspace.update_in(cx, ProjectPanel::new);
+    cx.run_until_parked();
+
+    let file_id = find_project_entry(&panel, "root/file.txt", cx).expect("the file is listed");
+    panel.update_in(cx, |panel, window, cx| {
+        panel.deploy_context_menu(gpui::point(gpui::px(1.), gpui::px(1.)), file_id, window, cx);
+    });
+    cx.run_until_parked();
+
+    panel.update(cx, |panel, cx| {
+        let (menu, _, _) = panel
+            .context_menu
+            .as_ref()
+            .expect("the context menu is open");
+        let menu = menu.read(cx);
+        assert_eq!(menu.entry_destructive("Delete"), Some(true));
+        assert_eq!(menu.entry_destructive("Rename"), Some(false));
+        assert_eq!(menu.entry_destructive("Copy"), Some(false));
+    });
 }

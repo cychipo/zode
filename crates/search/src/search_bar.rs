@@ -75,7 +75,7 @@ pub(crate) fn input_base_styles(border_color: Hsla, map: impl FnOnce(Div) -> Div
         .pr_1()
         .border_1()
         .border_color(border_color)
-        .rounded_md()
+        .rounded(px(ui::design_metrics::search::FIELD_RADIUS))
 }
 pub(crate) fn filter_search_results_input(
     border_color: Hsla,

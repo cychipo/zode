@@ -2427,3 +2427,32 @@ mod chrome {
         assert!(cx.debug_bounds("floating-pane-title-bar-add").is_none());
     }
 }
+
+/// The window's own strip, as the design draws it.
+mod frame {
+    use gpui::px;
+
+    #[gpui::test]
+    async fn the_title_strip_is_36_high_and_each_window_control_an_11_pixel_dot(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_window, cx) = super::a_painted_window(cx).await;
+
+        let strip = cx
+            .debug_bounds("floating-pane-title")
+            .expect("the window draws its title strip");
+        assert_eq!(strip.size.height, px(36.));
+
+        for name in [
+            "floating-pane-close",
+            "floating-pane-minimise",
+            "floating-pane-maximise",
+        ] {
+            let dot = cx
+                .debug_bounds(name)
+                .unwrap_or_else(|| panic!("the strip draws {name}"));
+            assert_eq!(dot.size.width, px(11.), "{name}");
+            assert_eq!(dot.size.height, px(11.), "{name}");
+        }
+    }
+}

@@ -737,10 +737,11 @@ async fn dragging_the_last_header_between_the_first_two(cx: &mut TestAppContext)
     );
 
     // Upper half of the middle header: the gap above it, i.e. between the first
-    // and second sections.
+    // and second sections. The resize handle straddling that boundary blocks the
+    // mouse for half its own height into the header, so land just clear of it.
     let landing = Point {
         x: middle.center().x,
-        y: middle.origin.y + px(2.),
+        y: middle.origin.y + px(crate::HANDLE_HITBOX_SIZE / 2. + 2.),
     };
     cx.simulate_mouse_move(landing, Some(MouseButton::Left), Modifiers::default());
     cx.run_until_parked();

@@ -2106,6 +2106,17 @@ mod tests {
             cx.set_global(store);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             crate::init(cx);
+            // The pixel widths the wrap tests pick are worked out against a gutter that
+            // reserves four digits, so the wrap columns do not move with the default.
+            gpui::UpdateGlobal::update_global(cx, |store: &mut SettingsStore, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .editor
+                        .gutter
+                        .get_or_insert_default()
+                        .min_line_number_digits = Some(4);
+                });
+            });
         });
         let project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
         let (multi_workspace, cx) =

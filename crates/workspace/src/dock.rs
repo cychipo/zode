@@ -70,6 +70,11 @@ pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
     }
     fn icon(&self, window: &Window, cx: &App) -> Option<ui::IconName>;
     fn icon_tooltip(&self, window: &Window, cx: &App) -> Option<&'static str>;
+    /// The name the dock's header strip writes beside its panel buttons while this
+    /// panel is the one showing. `None` writes nothing.
+    fn header_title(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
+        None
+    }
     fn toggle_action(&self) -> Box<dyn Action>;
     fn icon_label(&self, _window: &Window, _: &App) -> Option<String> {
         None
@@ -137,6 +142,7 @@ pub trait PanelHandle: Send + Sync {
     fn set_flexible_size(&self, flexible: bool, window: &mut Window, cx: &mut App);
     fn icon(&self, window: &Window, cx: &App) -> Option<ui::IconName>;
     fn icon_tooltip(&self, window: &Window, cx: &App) -> Option<&'static str>;
+    fn header_title(&self, window: &Window, cx: &App) -> Option<&'static str>;
     fn toggle_action(&self, window: &Window, cx: &App) -> Box<dyn Action>;
     fn icon_label(&self, window: &Window, cx: &App) -> Option<String>;
     fn panel_focus_handle(&self, cx: &App) -> FocusHandle;
@@ -261,6 +267,10 @@ where
 
     fn icon_tooltip(&self, window: &Window, cx: &App) -> Option<&'static str> {
         self.read(cx).icon_tooltip(window, cx)
+    }
+
+    fn header_title(&self, window: &Window, cx: &App) -> Option<&'static str> {
+        self.read(cx).header_title(window, cx)
     }
 
     fn toggle_action(&self, _: &Window, cx: &App) -> Box<dyn Action> {
@@ -2038,6 +2048,10 @@ impl Dock {
             return None;
         }
 
+        let title = self
+            .visible_entry()
+            .and_then(|entry| entry.panel.header_title(window, cx));
+
         Some(
             h_flex()
                 .id("dock-header")
@@ -2053,6 +2067,15 @@ impl Dock {
                 .border_b_1()
                 .border_color(cx.theme().colors().border)
                 .children(buttons)
+                .children(title.map(|title| {
+                    div()
+                        .id("dock-header-title")
+                        .debug_selector(|| "dock-header-title".into())
+                        .flex_none()
+                        .ml_auto()
+                        .px_2()
+                        .child(Label::panel_title(title))
+                }))
                 .into_any_element(),
         )
     }

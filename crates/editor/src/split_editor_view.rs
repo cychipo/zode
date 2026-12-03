@@ -165,7 +165,7 @@ impl RenderOnce for SplitEditorView {
         let left_ratio = self.split_state.read(cx).left_ratio();
         let right_ratio = self.split_state.read(cx).right_ratio();
 
-        let separator_color = cx.theme().colors().border_variant;
+        let separator_color = cx.theme().colors().border;
 
         let resize_handle = render_resize_handle(&self.split_state, separator_color, window, cx);
 

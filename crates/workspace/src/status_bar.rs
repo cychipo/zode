@@ -9,8 +9,20 @@ use settings::SettingsStore;
 use std::any::TypeId;
 use theme::CLIENT_SIDE_DECORATION_ROUNDING;
 use ui::ContextMenu;
+use ui::design_metrics::overlay;
 use ui::prelude::*;
 use util::ResultExt;
+
+/// The button a status bar item is built from: Caption text in the muted colour
+/// on the tightest button the design system has. The bar already spaces its
+/// items 18 apart, so a button that carried its own horizontal padding would
+/// make that gap look twice as wide.
+pub fn status_bar_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id, label)
+        .size(ButtonSize::None)
+        .label_size(LabelSize::Caption)
+        .color(Color::Muted)
+}
 
 pub trait StatusItemView: Render {
     /// Event callback that is triggered when the active pane item changes.
@@ -109,15 +121,23 @@ impl Render for StatusBar {
         let sidebar = SidebarStatus::query(&self.multi_workspace, cx);
 
         h_flex()
+            .debug_selector(|| "status-bar".into())
             .w_full()
             // No `justify_between`: the filler child between the two groups
             // (`render_toggle_menu_surface`) is `flex_1`, so it already
             // absorbs all the free space `justify_between` would have
             // distributed -- keeping both would just make the second one a
             // no-op.
-            .gap(DynamicSpacing::Base08.rems(cx))
-            .p(DynamicSpacing::Base04.rems(cx))
+            .h(rems_from_px(overlay::STATUS_BAR_HEIGHT))
+            .gap(rems_from_px(overlay::STATUS_BAR_GAP))
+            .px(rems_from_px(overlay::STATUS_BAR_PADDING_X))
+            // Caption text in the muted colour; an item that draws its own label
+            // colour keeps it, anything plain inherits these.
+            .text_ui_size(TextSize::Caption, cx)
+            .text_color(cx.theme().colors().text_muted)
             .bg(cx.theme().colors().status_bar_background)
+            .border_t_1()
+            .border_color(cx.theme().colors().border)
             .map(|el| match window.window_decorations() {
                 Decorations::Server => el,
                 Decorations::Client { tiling, .. } => el
@@ -154,7 +174,7 @@ impl Render for StatusBar {
 impl StatusBar {
     fn render_left_tools(&self) -> impl IntoElement {
         h_flex()
-            .gap_1()
+            .gap(rems_from_px(overlay::STATUS_BAR_GAP))
             .min_w_0()
             .overflow_x_hidden()
             .children(self.left_items.iter().map(|slot| slot.item.to_any()))
@@ -163,7 +183,7 @@ impl StatusBar {
     fn render_right_tools(&self) -> impl IntoElement {
         h_flex()
             .flex_shrink_0()
-            .gap_1()
+            .gap(rems_from_px(overlay::STATUS_BAR_GAP))
             .overflow_x_hidden()
             .children(self.right_items.iter().rev().map(|slot| slot.item.to_any()))
     }

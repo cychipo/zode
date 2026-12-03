@@ -44,6 +44,7 @@ use std::{
     time::Duration,
 };
 use theme_settings::ThemeSettings;
+use ui::design_metrics::{overlay as overlay_metrics, tab as tab_metrics};
 use ui::{
     ContextMenu, ContextMenuEntry, ContextMenuItem, DecoratedIcon, IconButtonShape, IconDecoration,
     IconDecorationKind, Indicator, PopoverMenu, PopoverMenuHandle, Tab, TabBar, TabPosition,
@@ -2822,9 +2823,9 @@ impl Pane {
         cx: &mut Context<Pane>,
     ) -> impl IntoElement + use<> {
         let is_active = ix == self.active_item_index;
-        // Icons on the open tab sit on its orange fill, so they take the colour
-        // that reads there rather than the grey they rest in elsewhere.
-        let muted_on_tab = if is_active {
+        // The open tab is the raised fill, so its file icon takes the label colour
+        // that reads there; resting tabs keep the muted grey.
+        let file_icon_color = if is_active {
             Color::OnBrand
         } else {
             Color::Muted
@@ -2870,7 +2871,7 @@ impl Pane {
             };
 
             Some(DecoratedIcon::new(
-                icon.size(IconSize::Small).color(muted_on_tab),
+                icon.size(tab_metrics::ICON_SIZE).color(file_icon_color),
                 Some(
                     IconDecoration::new(icon_decoration, knockout_item_color, cx)
                         .color(icon_color.color(cx))
@@ -2888,9 +2889,9 @@ impl Pane {
                 Some(&DiagnosticSeverity::WARNING) => None,
                 _ => item
                     .tab_icon(window, cx)
-                    .map(|icon| icon.color(muted_on_tab)),
+                    .map(|icon| icon.color(file_icon_color)),
             }
-            .map(|icon| icon.size(IconSize::Small))
+            .map(|icon| icon.size(tab_metrics::ICON_SIZE))
         } else {
             None
         };
@@ -3035,9 +3036,9 @@ impl Pane {
                     end_slot_tooltip_text = "Unpin Tab";
                     IconButton::new("unpin tab", IconName::Pin)
                         .shape(IconButtonShape::Square)
-                        .icon_color(muted_on_tab)
+                        .icon_color(Color::Muted)
                         .size(ButtonSize::None)
-                        .icon_size(IconSize::Small)
+                        .icon_size(tab_metrics::ICON_SIZE)
                         .on_click(cx.listener(move |pane, _, window, cx| {
                             pane.unpin_tab_at(ix, window, cx);
                         }))
@@ -3055,9 +3056,9 @@ impl Pane {
                         ShowCloseButton::Hidden => return this,
                     }
                     .shape(IconButtonShape::Square)
-                    .icon_color(muted_on_tab)
+                    .icon_color(Color::Muted)
                     .size(ButtonSize::None)
-                    .icon_size(IconSize::Small)
+                    .icon_size(tab_metrics::ICON_SIZE)
                     .on_click(cx.listener(move |pane, _, window, cx| {
                         pane.close_item_by_id(item_id, SaveIntent::Close, window, cx)
                             .detach_and_log_err(cx);
@@ -3083,7 +3084,7 @@ impl Pane {
             .child(
                 h_flex()
                     .id(("pane-tab-content", ix))
-                    .gap_1()
+                    .gap(px(tab_metrics::CONTENT_GAP))
                     .children(if let Some(decorated_icon) = decorated_icon {
                         Some(decorated_icon.into_any_element())
                     } else if let Some(icon) = icon {
@@ -5057,6 +5058,8 @@ impl Render for DraggedTab {
 /// What the "+" of a centre pane offers: everything opens into that pane.
 pub(crate) fn new_item_menu(menu: ContextMenu) -> ContextMenu {
     let menu = menu
+        .row_height(overlay_metrics::MENU_ITEM_HEIGHT_LARGE)
+        .fixed_width(rems_from_px(overlay_metrics::NEW_MENU_WIDTH).into())
         .action("New File", NewFile.boxed_clone())
         .action("Open File", ToggleFileFinder::default().boxed_clone())
         .separator()
@@ -8536,9 +8539,11 @@ mod tests {
         // their own too. Flat tabs carry an inset hover surface instead of side
         // borders, about 5px wider each, which across five tabs is the 25px to
         // -72.5. Every tab's surface then took a 1px border, 2px wider each, the
-        // 10px to -82.5. The assertions either side are the behaviour this test
-        // actually guards.
-        assert_eq!(scroll_offset.x, px(-82.5));
+        // 10px to -82.5. The design's tab (30 high, padding 0 14 and 0 8 0 14 with
+        // its close glyph, 6 between tabs) is wider again, which across five tabs
+        // is the 32.5px to -115. The assertions either side are the behaviour this
+        // test actually guards.
+        assert_eq!(scroll_offset.x, px(-115.));
         assert!(
             !tab_bounds.intersects(&new_tab_button_bounds),
             "Tab should not overlap with the new tab button, if this is failing check if there's been a redesign!"
@@ -8576,8 +8581,8 @@ mod tests {
         );
     }
 
-    /// A tab that is not open carries an orange outline, so the strip reads as
-    /// a row of tabs rather than loose labels beside the one filled pill.
+    /// A tab that is not open reserves the same rim as the open one, drawn
+    /// transparent, so switching tabs changes no size.
     #[gpui::test]
     async fn test_inactive_tab_is_outlined_inside_itself(cx: &mut TestAppContext) {
         init_test(cx);
@@ -8594,7 +8599,7 @@ mod tests {
 
         let outline = cx
             .debug_bounds("TAB_INACTIVE_OUTLINE")
-            .expect("the inactive tab is outlined");
+            .expect("the inactive tab reserves a rim");
         let inactive_tab = cx.debug_bounds("TAB-0").expect("the first tab is drawn");
         assert!(
             inactive_tab.contains(&outline.center()),

@@ -991,6 +991,7 @@ impl Render for KeepAwake {
                 .anchor(Anchor::BottomLeft)
                 .trigger_with_tooltip(
                     IconButton::new("keep-awake-trigger", KEEP_AWAKE_ICON)
+                        .size(ButtonSize::None)
                         .icon_size(IconSize::Small)
                         .icon_color(status.icon_color())
                         // `PopoverMenu` sets the toggle state while the menu is

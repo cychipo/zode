@@ -202,6 +202,8 @@ impl ApplicationMenu {
                             menu_name,
                         )
                         .style(ButtonStyle::Subtle)
+                        .size(ButtonSize::Compact)
+                        .color(Color::Muted)
                         .label_size(LabelSize::Small),
                     )
                     .with_handle(current_handle.clone()),

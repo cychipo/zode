@@ -207,10 +207,7 @@ fn test_item_end(lines: &[&str], attribute: usize) -> usize {
 /// so only a line it is known to cross proves it did not.
 const MID_FILE_TEST_ITEM_FILES: &[(&str, &str)] = &[
     // Registers `#[cfg(test)] mod` declarations on its second line.
-    (
-        "zode/src/zode.rs",
-        "pub(crate) fn eager_load_active_theme_and_icon_theme(",
-    ),
+    ("zode/src/zode.rs", "fn open_settings_file("),
     // A test module, then shipping functions below it.
     ("cli/src/main.rs", "fn parse_path_in_wsl("),
     // Test-only field and `mod` declarations near the top, a test module near the

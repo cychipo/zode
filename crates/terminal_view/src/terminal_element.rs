@@ -966,7 +966,12 @@ impl Element for TerminalElement {
                         .advance(font_id, font_pixels, 'm')
                         .unwrap()
                         .width;
-                    gutter = cell_width;
+                    // A standalone terminal is padded by its view, so the cells
+                    // start at the padding rather than a column in from it.
+                    gutter = match &self.mode {
+                        TerminalMode::Standalone => px(0.),
+                        TerminalMode::Embedded { .. } => cell_width,
+                    };
 
                     let mut size = bounds.size;
                     size.width -= gutter;

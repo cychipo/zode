@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
-use gpui::{DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement};
+use gpui::{DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement};
+use ui::design_metrics::overlay;
 use ui::{Tooltip, prelude::*};
 use workspace::{ToastAction, ToastView};
 use zode_actions::toast;
@@ -76,34 +77,41 @@ impl StatusToast {
 
 impl Render for StatusToast {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_action_or_dismiss = self.action.is_some() || self.show_dismiss;
+        let tile = StatusTileColors::resolve(cx);
 
         h_flex()
             .id("status-toast")
-            .elevation_3(cx)
-            .gap_2()
-            .py_1p5()
-            .pl_2p5()
-            .map(|this| {
-                if has_action_or_dismiss {
-                    this.pr_1p5()
-                } else {
-                    this.pr_2p5()
-                }
-            })
+            .debug_selector(|| "status-toast".into())
+            .toast_surface(cx)
+            .gap(rems_from_px(overlay::TOAST_GAP))
+            .py(rems_from_px(overlay::TOAST_PADDING_Y))
+            .pl(rems_from_px(overlay::TOAST_PADDING_LEFT))
+            .pr(rems_from_px(overlay::TOAST_PADDING_RIGHT))
             .flex_none()
-            .bg(cx.theme().colors().surface_background)
-            .shadow_lg()
-            .when_some(self.icon.clone(), |this, icon| this.child(icon))
+            .when_some(self.icon.clone(), |this, icon| {
+                this.child(
+                    h_flex()
+                        .flex_none()
+                        .debug_selector(|| "status-toast-tile".into())
+                        .size(rems_from_px(overlay::TOAST_TILE))
+                        .justify_center()
+                        .rounded(px(overlay::TOAST_TILE_RADIUS))
+                        .bg(tile.background)
+                        .border_1()
+                        .border_color(tile.border)
+                        .child(icon),
+                )
+            })
             .child(Label::new(self.text.clone()).color(Color::Default))
             .when_some(self.action.as_ref(), |this, action| {
                 this.child(
                     Button::new(action.id.clone(), action.label.clone())
+                        .style(ButtonStyle::Outlined)
+                        .size(ButtonSize::Compact)
                         .tooltip(Tooltip::for_action_title(
                             action.label.clone(),
                             &toast::RunAction,
                         ))
-                        .color(Color::Muted)
                         .when_some(action.on_click.clone(), |el, handler| {
                             el.on_click(move |_click_event, window, cx| handler(window, cx))
                         }),
@@ -124,6 +132,24 @@ impl Render for StatusToast {
                         }),
                 )
             })
+    }
+}
+
+/// The tile behind a toast's status icon: the panel fill under a control-coloured
+/// hairline, so the icon's own colour carries the status.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct StatusTileColors {
+    background: Hsla,
+    border: Hsla,
+}
+
+impl StatusTileColors {
+    fn resolve(cx: &App) -> Self {
+        let colors = cx.theme().colors();
+        Self {
+            background: colors.panel_background,
+            border: colors.border_selected,
+        }
     }
 }
 
@@ -253,5 +279,70 @@ impl Component for StatusToast {
                 ])
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AvailableSpace, TestAppContext, point, size};
+    use theme::{DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, GlobalTheme, ThemeRegistry};
+    use ui::prelude::*;
+
+    use super::*;
+
+    #[gpui::test]
+    fn the_status_tile_is_a_panel_fill_with_a_control_hairline(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            for name in [DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME] {
+                let theme = ThemeRegistry::global(cx)
+                    .get(name)
+                    .expect("the base themes are registered");
+                GlobalTheme::update_theme(cx, std::sync::Arc::new((*theme).clone()));
+                let colors = cx.theme().colors().clone();
+                let tile = StatusTileColors::resolve(cx);
+                assert_eq!(tile.background, colors.panel_background, "{name}");
+                assert_eq!(tile.border, colors.border_selected, "{name}");
+                assert_ne!(
+                    tile.background, colors.element_background,
+                    "{name}: the tile must be distinguishable from the toast's own fill"
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn a_toast_holds_its_icon_in_a_22_tile_12_in_from_the_left(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let cx = cx.add_empty_window();
+        let toast = cx.update(|_, cx| {
+            StatusToast::new("Saved", cx, |this, _| {
+                this.icon(Icon::new(IconName::Check).color(Color::Success))
+            })
+        });
+        cx.draw(
+            point(px(0.), px(0.)),
+            size(
+                AvailableSpace::Definite(px(600.)),
+                AvailableSpace::Definite(px(200.)),
+            ),
+            |_, _| div().child(toast),
+        );
+
+        let toast = cx.debug_bounds("status-toast").expect("the toast is drawn");
+        let tile = cx
+            .debug_bounds("status-toast-tile")
+            .expect("and so is the tile behind its icon");
+        assert_eq!(tile.size, size(px(22.), px(22.)));
+        // The toast's own 1px border, then the design's 12px of left padding.
+        assert_eq!(tile.origin.x - toast.origin.x, px(13.));
+        // 10px of padding above and below, inside the same border.
+        assert_eq!(toast.size.height, px(1. + 10. + 22. + 10. + 1.));
     }
 }

@@ -13,11 +13,12 @@
 //! drags, and the Split menu, which has no other natural home.
 
 use gpui::{
-    Anchor, Bounds, ClickEvent, DragMoveEvent, MouseButton, MouseDownEvent, Pixels, Point, Size,
-    WeakEntity, px,
+    Anchor, Bounds, ClickEvent, DragMoveEvent, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
+    Size, WeakEntity, px,
 };
+use ui::design_metrics::{floating_window as metrics, overlay};
 use ui::prelude::*;
-use ui::{ContextMenu, ContextMenuEntry, ListItem, ListItemSpacing, PopoverMenu, Tab, Tooltip};
+use ui::{ContextMenu, ContextMenuEntry, ListItem, OverlayShadow, PopoverMenu, Tooltip};
 use workspace::{
     ActivatePaneDown, ActivatePaneLeft, ActivatePaneRight, ActivatePaneUp, ActivePaneDecorator,
     MovePaneDown, MovePaneLeft, MovePaneRight, MovePaneUp, SplitDirection, SwapPaneDown,
@@ -94,6 +95,28 @@ pub(crate) fn tab_bar_split_button(this: WeakEntity<FloatingPane>) -> AnyElement
 /// Wide enough to hit without aiming, narrow enough that the tab bar and the
 /// terminal underneath keep their own clicks.
 const GRIP: Pixels = px(6.);
+
+/// What the window's frame is painted with: the editor fill behind the panes, the
+/// control border around it, and the panel fill of the strip that moves it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FrameColors {
+    frame: Hsla,
+    border: Hsla,
+    title_bar: Hsla,
+    title_bar_border: Hsla,
+}
+
+impl FrameColors {
+    fn resolve(cx: &App) -> Self {
+        let colors = cx.theme().colors();
+        Self {
+            frame: colors.editor_background,
+            border: colors.border_selected,
+            title_bar: colors.panel_background,
+            title_bar_border: colors.border,
+        }
+    }
+}
 
 impl Render for FloatingPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -228,7 +251,7 @@ impl FloatingPane {
     }
 
     fn render_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors();
+        let colors = FrameColors::resolve(cx);
         // Laid out from the container, which is only known while painting. The
         // element is positioned by its stored offset and clamped by `canvas`
         // measurement on the next frame; until one has happened it takes the
@@ -260,12 +283,16 @@ impl FloatingPane {
             .h(placement.size.height)
             .flex()
             .flex_col()
-            .when(!self.maximized, |window| window.rounded_xl())
+            .when(!self.maximized, |window| {
+                window.rounded(px(metrics::RADIUS))
+            })
             .overflow_hidden()
-            .bg(colors.elevated_surface_background)
+            .bg(colors.frame)
             .border_1()
             .border_color(colors.border)
-            .when(!self.maximized, |window| window.shadow_xl())
+            .when(!self.maximized, |window| {
+                window.shadow(OverlayShadow::Modal.shadows(cx))
+            })
             // Re-handles the workspace's own pane-navigation actions here,
             // the same way `terminal_panel` does inside the dock: GPUI
             // dispatches from the focused element outward, so these only run
@@ -365,7 +392,7 @@ impl FloatingPane {
         // An empty window shows the same list as its body, and has no tab bar.
         let needs_plus = !workspace::tab_bar_buttons_shown(cx) && !self.is_empty(cx);
         let maximized = self.maximized;
-        let colors = cx.theme().colors();
+        let colors = FrameColors::resolve(cx);
         let status = cx.theme().status();
         let title: SharedString = self
             .active_pane
@@ -377,12 +404,13 @@ impl FloatingPane {
 
         h_flex()
             .id("floating-pane-title")
-            .h(Tab::container_height(cx))
+            .debug_selector(|| "floating-pane-title".into())
+            .h(px(metrics::TITLE_HEIGHT))
             .flex_none()
             .px_3()
-            .bg(colors.tab_bar_background)
+            .bg(colors.title_bar)
             .border_b_1()
-            .border_color(colors.border)
+            .border_color(colors.title_bar_border)
             // Filling the layer, it has nowhere to be moved to.
             .when(!maximized, |title_bar| {
                 title_bar
@@ -402,7 +430,7 @@ impl FloatingPane {
                     .group(WINDOW_CONTROLS)
                     .w(side_width)
                     .flex_none()
-                    .gap_2()
+                    .gap(px(metrics::DOT_GAP))
                     // Red and yellow, and the difference between them is the
                     // whole reason both exist: one ends everything the window
                     // holds, the other hides it and leaves everything running.
@@ -561,13 +589,20 @@ impl FloatingPane {
                             .child(
                                 ListItem::new(entry.id())
                                     .inset(true)
-                                    .spacing(ListItemSpacing::Dense)
+                                    .menu_entry(
+                                        overlay::MENU_ITEM_HEIGHT_LAUNCHER,
+                                        overlay::MENU_ITEM_RADIUS,
+                                    )
                                     .start_slot(
                                         Icon::new(entry.icon())
                                             .size(IconSize::Small)
                                             .color(Color::Muted),
                                     )
-                                    .child(Label::new(entry.label()).truncate())
+                                    .child(
+                                        Label::new(entry.label())
+                                            .color(Color::Custom(ui::brand_text_secondary(cx)))
+                                            .truncate(),
+                                    )
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
                                             entry.run(this, window, cx)
@@ -657,3 +692,44 @@ impl FloatingPane {
 /// The group the three window controls share, so hovering any one of them
 /// shows the glyph in all three -- the way a macOS window does.
 const WINDOW_CONTROLS: &str = "floating-pane-window-controls";
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui::TestAppContext;
+    use theme::{Appearance, DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, GlobalTheme, ThemeRegistry};
+
+    use super::*;
+
+    #[gpui::test]
+    fn the_frame_is_the_editor_fill_in_a_control_border_over_a_panel_title_strip(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            for (appearance, name) in [
+                (Appearance::Dark, DEFAULT_DARK_THEME),
+                (Appearance::Light, DEFAULT_LIGHT_THEME),
+            ] {
+                let theme = ThemeRegistry::global(cx)
+                    .get(name)
+                    .expect("the base themes are registered");
+                GlobalTheme::update_theme(cx, Arc::new((*theme).clone()));
+                let colors = cx.theme().colors().clone();
+                assert_eq!(
+                    FrameColors::resolve(cx),
+                    FrameColors {
+                        frame: colors.editor_background,
+                        border: colors.border_selected,
+                        title_bar: colors.panel_background,
+                        title_bar_border: colors.border,
+                    },
+                    "{appearance:?}"
+                );
+            }
+        });
+    }
+}

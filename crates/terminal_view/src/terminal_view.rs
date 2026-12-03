@@ -45,6 +45,7 @@ use terminal_element::TerminalElement;
 use terminal_panel::TerminalPanel;
 use terminal_path_like_target::{hover_path_like_target, open_path_like_target};
 use terminal_scrollbar::TerminalScrollHandle;
+use ui::design_metrics::terminal as metrics;
 use ui::{
     ContextMenu, Divider, ScrollAxes, Scrollbars, Tooltip, WithScrollbar,
     prelude::*,
@@ -1334,25 +1335,40 @@ impl Render for TerminalView {
                 // TODO: Oddly this wrapper div is needed for TerminalElement to not steal events from the context menu
                 div()
                     .id("terminal-view-container")
+                    .debug_selector(|| "terminal-view-container".into())
                     .size_full()
-                    .bg(cx.theme().colors().editor_background)
-                    .child(TerminalElement::new(
-                        terminal_handle,
-                        terminal_view_handle,
-                        self.workspace.clone(),
-                        self.focus_handle.clone(),
-                        focused,
-                        self.should_show_cursor(focused, cx),
-                        self.block_below_cursor.clone(),
-                        self.mode.clone(),
-                    ))
+                    .bg(cx.theme().colors().terminal_background)
+                    .child(
+                        div()
+                            .size_full()
+                            .when(matches!(self.mode, TerminalMode::Standalone), |content| {
+                                content
+                                    .px(px(metrics::CONTENT_PADDING_X))
+                                    .py(px(metrics::CONTENT_PADDING_Y))
+                            })
+                            .child(
+                                div()
+                                    .debug_selector(|| "terminal-view-content".into())
+                                    .size_full()
+                                    .child(TerminalElement::new(
+                                        terminal_handle,
+                                        terminal_view_handle,
+                                        self.workspace.clone(),
+                                        self.focus_handle.clone(),
+                                        focused,
+                                        self.should_show_cursor(focused, cx),
+                                        self.block_below_cursor.clone(),
+                                        self.mode.clone(),
+                                    )),
+                            ),
+                    )
                     .when(content_mode.is_scrollable(), |div| {
                         div.custom_scrollbars(
                             Scrollbars::for_settings::<TerminalScrollbarSettingsWrapper>()
                                 .show_along(ScrollAxes::Vertical)
                                 .with_track_along(
                                     ScrollAxes::Vertical,
-                                    cx.theme().colors().editor_background,
+                                    cx.theme().colors().terminal_background,
                                 )
                                 .tracked_scroll_handle(&self.scroll_handle),
                             window,
@@ -2964,5 +2980,46 @@ mod tests {
             terminal_view.update_in(cx, |view, window, _| view.focus_handle.is_focused(window)),
             "clicking the button must give focus to the terminal"
         );
+    }
+
+    /// A terminal pane keeps its cells 24 in from the sides and 16 in from the
+    /// top and bottom, as the design draws it.
+    #[gpui::test]
+    async fn a_standalone_terminal_is_inset_24_across_and_16_down(cx: &mut TestAppContext) {
+        let (project, workspace) = init_test(cx).await;
+        let (_terminal_view, cx) = cx.add_window_view(|window, cx| {
+            let terminal = cx.new(|cx| {
+                terminal::TerminalBuilder::new_display_only(
+                    CursorShape::default(),
+                    terminal::terminal_settings::AlternateScroll::On,
+                    None,
+                    0,
+                    cx.background_executor(),
+                    PathStyle::local(),
+                )
+                .unwrap()
+                .subscribe(cx)
+            });
+            TerminalView::new(
+                terminal,
+                workspace.downgrade(),
+                None,
+                project.downgrade(),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        let pane = cx
+            .debug_bounds("terminal-view-container")
+            .expect("the terminal pane is drawn");
+        let cells = cx
+            .debug_bounds("terminal-view-content")
+            .expect("its cells are drawn");
+        assert_eq!(cells.left() - pane.left(), px(24.));
+        assert_eq!(pane.right() - cells.right(), px(24.));
+        assert_eq!(cells.top() - pane.top(), px(16.));
+        assert_eq!(pane.bottom() - cells.bottom(), px(16.));
     }
 }
