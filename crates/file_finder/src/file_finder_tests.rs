@@ -4389,3 +4389,21 @@ async fn test_exact_filename_with_directory_token(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui::test]
+fn quick_open_is_500_wide_at_its_default_width_and_never_narrower(cx: &mut TestAppContext) {
+    let cx = cx.add_empty_window();
+    cx.update(|window, _| {
+        assert_eq!(
+            FileFinder::modal_max_width(FileFinderWidth::Small, window),
+            px(500.)
+        );
+        for width in [
+            FileFinderWidth::Medium,
+            FileFinderWidth::Large,
+            FileFinderWidth::XLarge,
+        ] {
+            assert!(FileFinder::modal_max_width(width, window) >= px(500.));
+        }
+    });
+}

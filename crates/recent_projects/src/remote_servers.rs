@@ -44,6 +44,7 @@ use std::{
     },
 };
 
+use ui::design_metrics::dialog;
 use ui::{
     CommonAnimationExt, IconButtonShape, KeyBinding, List, ListItem, ListSeparator, Modal,
     ModalFooter, ModalHeader, Navigable, NavigableEntry, ScrollAxes, Scrollbars, Section, Tooltip,
@@ -3093,8 +3094,12 @@ impl Render for RemoteServerProjects {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .elevation_3(cx)
-            .w(rems(34.))
+            .w(match self.mode {
+                Mode::RelayDevices(_) => rems_from_px(dialog::OTHER_ZODES_WIDTH),
+                _ => rems(34.),
+            })
             .key_context("RemoteServerModal")
+            .debug_selector(|| "remote-servers-modal".into())
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {

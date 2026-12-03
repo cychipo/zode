@@ -12,9 +12,8 @@ use ui::{
 };
 use vim_mode_setting::VimModeSetting;
 
-/// Only the 2026 family ships, so there is nothing to choose between -- the
-/// mode toggle stays because Light/Dark/System is still a real choice, and
-/// System is the one that follows the OS.
+/// Zode ships two themes, so the only choice is which one: Light, Dark, or
+/// System, which follows the OS.
 fn render_theme_section(tab_index: &mut isize, cx: &mut App) -> impl IntoElement {
     let theme_selection = ThemeSettings::get_global(cx).theme.clone();
     let system_appearance = theme::SystemAppearance::global(cx);
@@ -142,9 +141,9 @@ const FONT_SIZE_PRESETS: [f32; 4] = [10.5, 12.0, 13.0, 14.0];
 /// Split out so a test can reach it: the closure it is called from lives inside
 /// a toggle button and cannot be invoked without a window.
 ///
-/// Editor only. Code and chrome are read at different distances and the shipped
-/// defaults already disagree (10.5 against 13), so one number cannot serve both
-/// without quietly overriding whichever the user did not have in mind.
+/// Editor only. Code and chrome are read at different distances, so one number
+/// cannot serve both without quietly overriding whichever the user did not have
+/// in mind.
 fn write_font_size(size: f32, settings: &mut settings::SettingsContent) {
     settings.theme.buffer_font_size = Some(settings::FontSize(size));
 }
@@ -462,12 +461,12 @@ mod tests {
 
     /// The first screen a user ever sees must not be able to abort the process.
     ///
-    /// It used to: the theme section looked its themes up by name and
-    /// `unwrap()`ed the result, so a registry without them took the app down on
-    /// launch. `LoadThemes::JustBase` reproduces exactly that -- it loads the
-    /// base theme only, so "Dark 2026" and "Light 2026" are genuinely absent.
+    /// `LoadThemes::JustBase` loads no theme file, so the registry holds only
+    /// the compile-time copy of "Zode Dark" and "Zode Light", which it always
+    /// carries: the page has to render from those alone, as it does when the
+    /// bundled theme asset fails to load.
     #[gpui::test]
-    fn the_page_renders_without_the_themes_it_expects(cx: &mut TestAppContext) {
+    fn the_page_renders_with_only_the_compile_time_themes(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let settings_store = settings::SettingsStore::test(cx);
             cx.set_global(settings_store);

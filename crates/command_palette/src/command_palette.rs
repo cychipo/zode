@@ -21,10 +21,11 @@ use gpui::{
 };
 use persistence::CommandPaletteDB;
 use picker::Direction;
-use picker::{Picker, PickerDelegate};
+use picker::{Picker, PickerDelegate, footer_bar};
 use postage::{sink::Sink, stream::Stream};
 use settings::Settings;
-use ui::{HighlightedLabel, Icon, IconSize, KeyBinding, ListItem, ListItemSpacing, prelude::*};
+use ui::design_metrics::overlay;
+use ui::{HighlightedLabel, Icon, IconSize, KeyBinding, ListItem, prelude::*};
 use util::ResultExt;
 use workspace::{ModalView, Workspace, WorkspaceSettings};
 use zode_actions::{OpenZodeUrl, command_palette::Toggle};
@@ -155,7 +156,8 @@ impl Render for CommandPalette {
     fn render(&mut self, _window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .key_context("CommandPalette")
-            .w(rems(34.))
+            .debug_selector(|| "command-palette".into())
+            .w(px(overlay::COMMAND_PALETTE_WIDTH))
             .child(self.picker.clone())
     }
 }
@@ -376,10 +378,14 @@ impl CommandPaletteDelegate {
 }
 
 impl PickerDelegate for CommandPaletteDelegate {
-    type ListItem = ListItem;
+    type ListItem = Div;
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
         "Execute a command...".into()
+    }
+
+    fn editor_row_height(&self) -> Pixels {
+        px(overlay::COMMAND_PALETTE_INPUT_HEIGHT)
     }
 
     fn select_history(
@@ -617,33 +623,40 @@ impl PickerDelegate for CommandPaletteDelegate {
         let command = self.commands.get(matching_command.candidate_id)?;
 
         Some(
-            ListItem::new(ix)
-                .inset(true)
-                .spacing(ListItemSpacing::Sparse)
-                .toggle_state(selected)
+            div()
+                .px(rems_from_px(overlay::MENU_PADDING))
+                .debug_selector(|| format!("command-palette-row-{ix}"))
                 .child(
-                    h_flex()
-                        .w_full()
-                        .py_px()
-                        .justify_between()
+                    ListItem::new(ix)
+                        .inset(true)
+                        .menu_entry(
+                            overlay::COMMAND_PALETTE_ITEM_HEIGHT,
+                            overlay::COMMAND_PALETTE_ITEM_RADIUS,
+                        )
+                        .toggle_state(selected)
                         .child(
                             h_flex()
-                                .gap_2()
+                                .w_full()
+                                .justify_between()
                                 .child(
-                                    Icon::new(command_icons::command_icon(&command.name))
-                                        .size(IconSize::Small)
-                                        .color(Color::Muted),
+                                    h_flex()
+                                        .gap_2()
+                                        .child(
+                                            Icon::new(command_icons::command_icon(&command.name))
+                                                .size(IconSize::Small)
+                                                .color(Color::Muted),
+                                        )
+                                        .child(HighlightedLabel::new(
+                                            command.name.clone(),
+                                            matching_command.positions.clone(),
+                                        )),
                                 )
-                                .child(HighlightedLabel::new(
-                                    command.name.clone(),
-                                    matching_command.positions.clone(),
+                                .child(KeyBinding::for_action_in(
+                                    &*command.action,
+                                    &self.previous_focus_handle,
+                                    cx,
                                 )),
-                        )
-                        .child(KeyBinding::for_action_in(
-                            &*command.action,
-                            &self.previous_focus_handle,
-                            cx,
-                        )),
+                        ),
                 ),
         )
     }
@@ -679,13 +692,10 @@ impl PickerDelegate for CommandPaletteDelegate {
         };
 
         Some(
-            h_flex()
-                .w_full()
+            footer_bar(self.modal_corner_radius(), cx)
                 .p_1p5()
                 .gap_1()
                 .justify_end()
-                .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
                 .child(keybinding_buttons)
                 .child(
                     Button::new("run-action", "Run")
@@ -741,7 +751,7 @@ mod tests {
     use super::*;
     use editor::Editor;
     use go_to_line::GoToLine;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
     use language::Point;
     use project::Project;
     use settings::KeymapFile;
@@ -908,6 +918,42 @@ mod tests {
         palette.read_with(cx, |palette, _| {
             assert_eq!(palette.delegate.matches[0].string, "editor: backspace");
         });
+    }
+
+    #[gpui::test]
+    async fn the_palette_is_520_wide_with_a_48_input_row_and_32_high_rows(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let _workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+
+        // The design's pixel sizes are written for the app's default 16px UI size; the
+        // test settings store starts at 14.
+        cx.update(|_, cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(16.0.into());
+                });
+            })
+        });
+        cx.simulate_keystrokes("cmd-shift-p");
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let palette = cx
+            .debug_bounds("command-palette")
+            .expect("the palette is open");
+        assert_eq!(palette.size.width, px(520.));
+        let input = cx
+            .debug_bounds("picker-editor-row")
+            .expect("and draws its query row");
+        assert_eq!(input.size.height, px(48.));
+        let row = cx
+            .debug_bounds("command-palette-row-0")
+            .expect("and lists at least one command");
+        assert_eq!(row.size.height, px(32.));
     }
 
     #[gpui::test]

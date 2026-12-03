@@ -4,7 +4,11 @@ use gpui::{
     App, ClipboardItem, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
     Subscription, Task, Window,
 };
-use ui::{Checkbox, KeyBinding, Modal, ModalFooter, ModalHeader, Section, Tooltip, prelude::*};
+use ui::design_metrics::dialog;
+use ui::{
+    Checkbox, KeyBinding, Modal, ModalFooter, ModalHeader, Section, Severity, Tooltip, brand_tile,
+    dialog_banner, dialog_well, prelude::*,
+};
 use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt as _;
 use workspace::{DismissDecision, ModalView};
@@ -312,7 +316,6 @@ fn classify(typed: &str) -> TypedState {
 
 impl Render for RecoveryKeyModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
         let copied = self.copied_reset.is_some();
         let confirm_binding = KeyBinding::for_action_in(&menu::Confirm, &self.focus_handle(cx), cx)
             .map(|binding| binding.size(rems_from_px(12.)));
@@ -325,7 +328,7 @@ impl Render for RecoveryKeyModal {
             .track_focus(&self.focus_handle)
             .elevation_3(cx)
             .occlude()
-            .w(rems(28.))
+            .w(rems_from_px(dialog::KEY_WIDTH))
             .max_h(rems(40.))
             .debug_selector(|| "account-recovery-key-modal".into())
             .on_action(cx.listener(|this, _: &menu::Confirm, _window, cx| this.confirm(cx)))
@@ -336,6 +339,15 @@ impl Render for RecoveryKeyModal {
             }));
 
         let header = ModalHeader::new()
+            .when(self.mode != RecoveryKeyMode::Enter, |header| {
+                header.tile(brand_tile(
+                    IconName::LockOutlined,
+                    px(dialog::KEY_TILE),
+                    px(dialog::KEY_TILE_RADIUS),
+                    dialog::KEY_TILE_ICON,
+                    cx,
+                ))
+            })
             .child(Headline::new(self.title()).size(HeadlineSize::Small))
             .description(match self.mode {
                 RecoveryKeyMode::Enter => "Type the key from a machine that is already syncing.",
@@ -369,30 +381,34 @@ impl Render for RecoveryKeyModal {
                             .color(Color::Error),
                     }),
             ),
-            _ => modal.child(
-                v_flex()
-                    .w_full()
-                    .py_4()
-                    .px_3()
-                    .gap_1p5()
-                    .items_center()
-                    .bg(colors.editor_background)
-                    .border_y_1()
-                    .border_color(colors.border_variant)
-                    .child(match self.phrase.clone() {
-                        Some(phrase) => Label::new(phrase)
-                            .size(LabelSize::Small)
-                            .buffer_font(cx)
-                            .into_any_element(),
-                        None => Label::new("Generating…")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .into_any_element(),
-                    })
-                    .child(
-                        Button::new("recovery-key-copy", if copied { "Copied" } else { "Copy" })
+            _ => modal.section(
+                Section::new().child(
+                    dialog_well(cx)
+                        .p(rems_from_px(dialog::KEY_WELL_PADDING))
+                        .gap(rems_from_px(dialog::KEY_WELL_GAP))
+                        .items_center()
+                        .child(match self.phrase.clone() {
+                            Some(phrase) => Label::new(phrase)
+                                .size(LabelSize::Custom(rems_from_px(dialog::KEY_SIZE)))
+                                .buffer_font(cx)
+                                .into_any_element(),
+                            None => Label::new("Generating…")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .into_any_element(),
+                        })
+                        .child(
+                            Button::new(
+                                "recovery-key-copy",
+                                if copied { "Copied" } else { "Copy" },
+                            )
+                            .style(ButtonStyle::Filled)
                             .label_size(LabelSize::Small)
-                            .color(if copied { Color::Success } else { Color::Muted })
+                            .color(if copied {
+                                Color::Success
+                            } else {
+                                Color::Default
+                            })
                             .start_icon(
                                 Icon::new(if copied {
                                     IconName::Check
@@ -403,14 +419,14 @@ impl Render for RecoveryKeyModal {
                             )
                             .disabled(self.phrase.is_none())
                             .on_click(cx.listener(|this, _, _window, cx| this.copy(cx))),
-                    ),
+                        ),
+                ),
             ),
         };
 
         let modal = modal.children(self.error.clone().map(|error| {
             Section::new().child(
-                h_flex()
-                    .gap_1p5()
+                dialog_banner(Severity::Error, cx)
                     .items_center()
                     .child(
                         Icon::new(IconName::XCircle)
@@ -433,10 +449,7 @@ impl Render for RecoveryKeyModal {
                     }))
             });
 
-        // `ModalFooter` has no fill of its own, so this band gives it the editor
-        // background the body above it uses.
-        let footer = div().w_full().bg(colors.editor_background).child(
-            ModalFooter::new()
+        let footer = ModalFooter::new()
                 .start_slot::<Checkbox>(acknowledgement)
                 .end_slot(
                 h_flex()
@@ -444,6 +457,7 @@ impl Render for RecoveryKeyModal {
                     .when(self.mode == RecoveryKeyMode::Enter, |element| {
                         element.child(
                             Button::new("recovery-key-cancel", "Cancel")
+                                .style(ButtonStyle::Filled)
                                 .on_click(cx.listener(|_, _, _window, cx| cx.emit(DismissEvent))),
                         )
                     })
@@ -455,7 +469,7 @@ impl Render for RecoveryKeyModal {
                                 _ => "Done",
                             },
                         )
-                        .style(ButtonStyle::Filled)
+                        .style(ButtonStyle::Brand)
                         .key_binding(confirm_binding)
                         .disabled(match self.mode {
                             RecoveryKeyMode::Enter => self.typed_state != TypedState::Valid,
@@ -474,10 +488,9 @@ impl Render for RecoveryKeyModal {
                         )
                         .on_click(cx.listener(|this, _, _window, cx| this.confirm(cx))),
                     ),
-            ),
-        );
+            );
 
-        shell.child(modal).child(footer)
+        shell.child(modal.footer(footer))
     }
 }
 
@@ -574,10 +587,11 @@ mod tests {
         draw(RecoveryKeyMode::Enter, cx);
     }
 
-    /// A window that shows a key is the small tier of modal widths.
+    /// The window is the design's 500px, at the design's 16px UI size.
     #[gpui::test]
-    fn the_window_is_the_small_width(cx: &mut TestAppContext) {
+    fn the_window_is_500_wide(cx: &mut TestAppContext) {
         init_test(cx);
+        crate::test_support::use_design_ui_size(cx);
         let session = session(cx);
         let (_modal, cx) = cx.add_window_view(|window, cx| {
             RecoveryKeyModal::new(session, RecoveryKeyMode::Reveal, window, cx)
@@ -589,8 +603,7 @@ mod tests {
         let bounds = cx
             .debug_bounds("account-recovery-key-modal")
             .expect("the modal must be drawn");
-        let small = cx.update(|window, _| rems(28.).to_pixels(window.rem_size()));
-        assert_eq!(bounds.size.width, small);
+        assert_eq!(bounds.size.width, px(500.));
     }
 
     /// The verdict under the field follows what is typed, which is wired through

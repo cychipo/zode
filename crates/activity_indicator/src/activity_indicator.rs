@@ -22,6 +22,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use ui::design_metrics::overlay;
 use ui::{
     ButtonLike, CommonAnimationExt, ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip,
     prelude::*,
@@ -875,40 +876,47 @@ impl Render for ActivityIndicator {
         result.gap_2().child(
             PopoverMenu::new("activity-indicator-popover")
                 .trigger(
-                    ButtonLike::new("activity-indicator-trigger").child(
-                        h_flex()
-                            .id("activity-indicator-status")
-                            .gap_2()
-                            .children(content.icon)
-                            .map(|button| {
-                                if truncate_content {
-                                    button
-                                        .child(
-                                            Label::new(truncate_and_trailoff(
-                                                &content.message,
-                                                MAX_MESSAGE_LEN,
-                                            ))
-                                            .size(LabelSize::Small),
-                                        )
-                                        .tooltip(Tooltip::text(content.message))
-                                } else {
-                                    button
-                                        .child(Label::new(content.message).size(LabelSize::Small))
-                                        .when_some(
-                                            content.tooltip_message,
-                                            |this, tooltip_message| {
-                                                this.tooltip(Tooltip::text(tooltip_message))
-                                            },
-                                        )
-                                }
-                            })
-                            .when_some(content.on_click, |this, handler| {
-                                this.on_click(cx.listener(move |this, _, window, cx| {
-                                    handler(this, window, cx);
-                                }))
-                                .cursor(CursorStyle::PointingHand)
-                            }),
-                    ),
+                    ButtonLike::new("activity-indicator-trigger")
+                        .size(ButtonSize::None)
+                        .child(
+                            h_flex()
+                                .id("activity-indicator-status")
+                                .gap(rems_from_px(overlay::STATUS_BAR_ITEM_GAP))
+                                .children(content.icon)
+                                .map(|button| {
+                                    if truncate_content {
+                                        button
+                                            .child(
+                                                Label::new(truncate_and_trailoff(
+                                                    &content.message,
+                                                    MAX_MESSAGE_LEN,
+                                                ))
+                                                .size(LabelSize::Caption)
+                                                .color(Color::Muted),
+                                            )
+                                            .tooltip(Tooltip::text(content.message))
+                                    } else {
+                                        button
+                                            .child(
+                                                Label::new(content.message)
+                                                    .size(LabelSize::Caption)
+                                                    .color(Color::Muted),
+                                            )
+                                            .when_some(
+                                                content.tooltip_message,
+                                                |this, tooltip_message| {
+                                                    this.tooltip(Tooltip::text(tooltip_message))
+                                                },
+                                            )
+                                    }
+                                })
+                                .when_some(content.on_click, |this, handler| {
+                                    this.on_click(cx.listener(move |this, _, window, cx| {
+                                        handler(this, window, cx);
+                                    }))
+                                    .cursor(CursorStyle::PointingHand)
+                                }),
+                        ),
                 )
                 .anchor(gpui::Anchor::BottomLeft)
                 .menu(move |window, cx| {

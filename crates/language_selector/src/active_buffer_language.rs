@@ -5,8 +5,10 @@ use gpui::{
 };
 use language::LanguageName;
 use settings::Settings as _;
-use ui::{Button, ButtonCommon, Clickable, FluentBuilder, LabelSize, Tooltip};
-use workspace::{StatusBarSettings, StatusItemView, Workspace, item::ItemHandle};
+use ui::{ButtonCommon, Clickable, FluentBuilder, Tooltip};
+use workspace::{
+    StatusBarSettings, StatusItemView, Workspace, item::ItemHandle, status_bar_button,
+};
 
 use crate::{LanguageSelector, Toggle};
 
@@ -53,8 +55,7 @@ impl Render for ActiveBufferLanguage {
             };
 
             el.child(
-                Button::new("change-language", active_language_text)
-                    .label_size(LabelSize::Small)
+                status_bar_button("change-language", active_language_text)
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(workspace) = this.workspace.upgrade() {
                             workspace.update(cx, |workspace, cx| {

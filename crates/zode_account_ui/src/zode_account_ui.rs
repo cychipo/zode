@@ -11,6 +11,8 @@ mod plan_badge;
 mod recovery_key_modal;
 mod sign_in_modal;
 mod sync_modal;
+#[cfg(test)]
+mod test_support;
 
 use gpui::{App, Window, actions};
 use ui::prelude::*;

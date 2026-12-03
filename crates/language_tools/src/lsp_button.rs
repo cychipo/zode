@@ -253,7 +253,7 @@ impl LanguageServerState {
 
                 let restart = *restart;
 
-                let button = ContextMenuEntry::new(label).handler({
+                let button = ContextMenuEntry::new(label).destructive(!restart).handler({
                     let state = cx.entity();
                     move |_, cx| {
                         let lsp_store = state.read(cx).lsp_store.clone();
@@ -523,21 +523,23 @@ impl LanguageServerState {
                             let lsp_store_for_stop = lsp_store.clone();
                             let server_selector_for_stop = server_selector.clone();
 
-                            submenu = submenu.entry("Stop Server", None, move |_window, cx| {
-                                lsp_store_for_stop
-                                    .update(cx, |lsp_store, cx| {
-                                        lsp_store
-                                            .stop_language_servers_for_buffers(
-                                                Vec::new(),
-                                                HashSet::from_iter([
-                                                    server_selector_for_stop.clone()
-                                                ]),
-                                                cx,
-                                            )
-                                            .detach_and_log_err(cx);
-                                    })
-                                    .ok();
-                            });
+                            submenu = submenu
+                                .entry("Stop Server", None, move |_window, cx| {
+                                    lsp_store_for_stop
+                                        .update(cx, |lsp_store, cx| {
+                                            lsp_store
+                                                .stop_language_servers_for_buffers(
+                                                    Vec::new(),
+                                                    HashSet::from_iter([
+                                                        server_selector_for_stop.clone()
+                                                    ]),
+                                                    cx,
+                                                )
+                                                .detach_and_log_err(cx);
+                                        })
+                                        .ok();
+                                })
+                                .destructive_entry();
                         }
 
                         submenu = submenu.separator().custom_row({

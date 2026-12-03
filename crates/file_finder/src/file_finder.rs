@@ -11,13 +11,13 @@ use fuzzy_nucleo::{PathMatch, PathMatchCandidate};
 use gpui::{
     Action, AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     KeyContext, Modifiers, ModifiersChangedEvent, ParentElement, Render, Styled, Task, WeakEntity,
-    Window, actions, rems,
+    Window, actions,
 };
 use open_path_prompt::{
     OpenPathPrompt,
     file_finder_settings::{FileFinderSettings, FileFinderWidth},
 };
-use picker::{Picker, PickerDelegate};
+use picker::{Picker, PickerDelegate, footer_bar};
 use project::{
     PathMatchCandidateSet, Project, ProjectPath, WorktreeId, worktree_store::WorktreeStore,
 };
@@ -33,6 +33,7 @@ use std::{
         atomic::{self, AtomicBool},
     },
 };
+use ui::design_metrics::overlay;
 use ui::{
     ButtonLike, ContextMenu, HighlightedLabel, Indicator, KeyBinding, ListItem, ListItemSpacing,
     PopoverMenu, PopoverMenuHandle, TintColor, Tooltip, prelude::*,
@@ -344,7 +345,7 @@ impl FileFinder {
 
     pub fn modal_max_width(width_setting: FileFinderWidth, window: &mut Window) -> Pixels {
         let window_width = window.viewport_size().width;
-        let small_width = rems(34.).to_pixels(window.rem_size());
+        let small_width = px(overlay::QUICK_OPEN_WIDTH);
 
         match width_setting {
             FileFinderWidth::Small => small_width,
@@ -1300,6 +1301,14 @@ impl PickerDelegate for FileFinderDelegate {
         "Search project files...".into()
     }
 
+    fn editor_row_height(&self) -> Pixels {
+        px(overlay::QUICK_OPEN_INPUT_HEIGHT)
+    }
+
+    fn modal_corner_radius(&self) -> Pixels {
+        px(overlay::QUICK_OPEN_RADIUS)
+    }
+
     fn match_count(&self) -> usize {
         self.matches.len()
     }
@@ -1654,12 +1663,9 @@ impl PickerDelegate for FileFinderDelegate {
         let focus_handle = self.focus_handle.clone();
 
         Some(
-            h_flex()
-                .w_full()
+            footer_bar(self.modal_corner_radius(), cx)
                 .p_1p5()
                 .justify_between()
-                .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
                 .child(
                     PopoverMenu::new("filter-menu-popover")
                         .with_handle(self.filter_popover_menu_handle.clone())

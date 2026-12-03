@@ -8,9 +8,9 @@ use gpui::{
 use language::Diagnostic;
 use project::project_settings::{GoToDiagnosticSeverityFilter, ProjectSettings};
 use settings::Settings;
-use ui::{Button, ButtonLike, Color, Icon, IconName, Label, Tooltip, h_flex, prelude::*};
+use ui::{ButtonLike, Color, Icon, IconName, Label, Tooltip, h_flex, prelude::*};
 use util::ResultExt;
-use workspace::{StatusItemView, ToolbarItemEvent, Workspace, item::ItemHandle};
+use workspace::{StatusItemView, ToolbarItemEvent, Workspace, item::ItemHandle, status_bar_button};
 
 use crate::{Deploy, IncludeWarnings, ProjectDiagnosticsEditor};
 
@@ -47,7 +47,7 @@ impl Render for DiagnosticIndicator {
                             .size(IconSize::Small)
                             .color(Color::Error),
                     )
-                    .child(Label::new(error_count.to_string()).size(LabelSize::Small))
+                    .child(Label::new(error_count.to_string()).size(LabelSize::Caption))
                 })
                 .when(warning_count > 0, |this| {
                     this.child(
@@ -55,7 +55,7 @@ impl Render for DiagnosticIndicator {
                             .size(IconSize::Small)
                             .color(Color::Warning),
                     )
-                    .child(Label::new(warning_count.to_string()).size(LabelSize::Small))
+                    .child(Label::new(warning_count.to_string()).size(LabelSize::Caption))
                 }),
         };
 
@@ -65,8 +65,7 @@ impl Render for DiagnosticIndicator {
                 .split_once('\n')
                 .map_or(&*diagnostic.message, |(first, _)| first);
             Some(
-                Button::new("diagnostic_message", SharedString::new(message))
-                    .label_size(LabelSize::Small)
+                status_bar_button("diagnostic_message", SharedString::new(message))
                     .truncate(true)
                     .tooltip(|_window, cx| {
                         Tooltip::for_action(
@@ -86,6 +85,7 @@ impl Render for DiagnosticIndicator {
         indicator
             .child(
                 ButtonLike::new("diagnostic-indicator")
+                    .size(ButtonSize::None)
                     .child(diagnostic_indicator)
                     .tooltip(move |_window, cx| {
                         Tooltip::for_action("Project Diagnostics", &Deploy, cx)
