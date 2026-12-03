@@ -5,14 +5,15 @@
 //! until Confirm, and the avatar shows the candidate colour the whole time —
 //! people pick a colour to look at the avatar, not to look at a swatch.
 
-use crate::Sidebar;
+use crate::{Sidebar, initials_modal::tile_initials};
 use gpui::{DismissEvent, Entity, EventEmitter, Focusable, Hsla, SharedString, WeakEntity};
 use project::ProjectGroupKey;
+use ui::design_metrics::dialog;
 use ui::{
     COLOR_PICKER_KEY_STEP, ColorChanged, ColorPicker, KeyBinding, Modal, ModalFooter, ModalHeader,
-    Section, prelude::*,
+    Section, prelude::*, preview_tile,
 };
-use workspace::{ModalView, MultiWorkspace};
+use workspace::{ModalView, MultiWorkspace, project_appearance::label_colour_for};
 
 pub struct ColourModal {
     multi_workspace: WeakEntity<MultiWorkspace>,
@@ -70,6 +71,19 @@ impl ColourModal {
             focus_handle: cx.focus_handle(),
             _subscription: subscription,
         }
+    }
+
+    /// The initials the project's rail tile draws, which the header's tile shows
+    /// under the colour being picked.
+    pub(crate) fn preview_initials(&self, cx: &App) -> SharedString {
+        let custom = self
+            .multi_workspace
+            .read_with(cx, |multi_workspace, _| {
+                multi_workspace.project_presentation(&self.key).initials
+            })
+            .ok()
+            .flatten();
+        tile_initials(custom.as_ref().map(SharedString::as_ref), &self.label)
     }
 
     fn preview(&mut self, colour: Hsla, cx: &mut Context<Self>) {
@@ -156,6 +170,8 @@ impl ColourModal {
 
 impl Render for ColourModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colour = self.picker.read(cx).colour();
+        let initial = self.preview_initials(cx);
         div()
             .key_context("ColourModal")
             .debug_selector(|| "colour-modal".into())
@@ -165,11 +181,19 @@ impl Render for ColourModal {
             .on_key_down(cx.listener(Self::key_down))
             .elevation_3(cx)
             .occlude()
-            .w(rems(28.))
+            .w(rems_from_px(dialog::PROJECT_FORM_WIDTH))
             .max_h(rems(40.))
             .child(
                 Modal::new("colour-modal-body", None)
-                    .header(ModalHeader::new().headline(format!("Colour for {}", self.label)))
+                    .header(
+                        ModalHeader::new()
+                            .tile(
+                                preview_tile(initial, cx)
+                                    .bg(colour)
+                                    .text_color(label_colour_for(colour)),
+                            )
+                            .headline(format!("Colour for {}", self.label)),
+                    )
                     .section(Section::new().child(self.picker.clone()))
                     .footer(
                         ModalFooter::new()
@@ -190,7 +214,7 @@ impl Render for ColourModal {
                                     ))
                                     .child(
                                         Button::new("colour-confirm", "Set Colour")
-                                            .style(ButtonStyle::Filled)
+                                            .style(ButtonStyle::Brand)
                                             .key_binding(
                                                 KeyBinding::for_action(&menu::Confirm, cx)
                                                     .map(|binding| binding.size(rems_from_px(12.))),

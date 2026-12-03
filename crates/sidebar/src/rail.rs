@@ -6,36 +6,106 @@ use gpui::{AnyElement, App, Context, Window, px};
 use ui::{Tooltip, prelude::*};
 use workspace::pane_group::SURFACE_ROUNDING;
 
-/// Width of the always-visible project rail. Sized so a 32px project
-/// square sits centred with room for the active-project indicator on the
-/// leading edge.
-pub const RAIL_WIDTH: Pixels = px(48.0);
+/// Width of the always-visible project rail, its right border included.
+pub const RAIL_WIDTH: Pixels = px(56.0);
+
+/// What is left of the rail once its right border is taken off: the width the
+/// rows and blocks inside it share, and the line their contents centre on.
+pub(crate) const RAIL_INNER_WIDTH: Pixels = px(55.0);
+
+/// A panel or tool button: a square of this edge, in pixels, whatever the UI
+/// font size, because the column it stands in is fixed in pixels too.
+pub(crate) const RAIL_BUTTON_SIZE: f32 = 38.0;
+const RAIL_BUTTON_RADIUS: f32 = 10.0;
+const RAIL_ICON_SIZE: f32 = 18.0;
+
+/// Between the buttons of a block, and below the last one.
+pub(crate) const RAIL_ICON_GAP: Pixels = px(8.0);
+
+/// Above the first project and below the last footer button.
+pub(crate) const RAIL_EDGE_PADDING: Pixels = px(10.0);
+
+const RAIL_SEPARATOR_WIDTH: f32 = 24.0;
+const RAIL_SEPARATOR_MARGIN: f32 = 6.0;
+
+/// The active-button marker: a tab on the rail's own edge, 3 wide, so it reads as
+/// belonging to the rail rather than to the button it points at.
+pub(crate) const MARKER_WIDTH: f32 = 3.0;
+const BUTTON_MARKER_HEIGHT: f32 = 16.0;
+const BUTTON_MARKER_TOP: f32 = 10.0;
+
+pub(crate) const BUTTON_MARKER_SELECTOR: &str = "project-rail-button-marker";
+
+/// How far left of the button's padding box the rail's inner edge lies: half of
+/// the air around a centred button, plus the button's own one-pixel border.
+fn button_marker_left() -> f32 {
+    -((RAIL_INNER_WIDTH.as_f32() - RAIL_BUTTON_SIZE) / 2.0 + 1.0)
+}
+
+/// The marker's right corners are rounded and its left ones flush with the rail.
+pub(crate) fn edge_marker(
+    width: f32,
+    height: f32,
+    top: f32,
+    left: f32,
+    colour: gpui::Hsla,
+) -> gpui::Div {
+    div()
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(px(width))
+        .h(px(height))
+        .rounded_r(px(3.0))
+        .bg(colour)
+}
 
 /// Every glyph in the column is drawn by this, so they cannot drift apart.
 ///
-/// `ButtonSize` and `IconSize` are rems against the UI font size, not pixels. On
-/// the shipped 15px font `Large` draws about 34px and `Medium` 15px, while the
-/// column's own 48px width does not move.
-///
-/// The width is pinned to the same `Large` length as the height: left to its
-/// content, a button is only as wide as its glyph plus padding, which matches
-/// the height only for one particular button scale.
+/// Resting, a button is bare with its icon muted; selected, it is raised with
+/// the control border, its icon at full strength, and a marker on the rail's
+/// edge. The border is reserved at rest so selecting one moves nothing.
 pub(crate) fn rail_button(id: impl Into<ElementId>, icon: IconName) -> IconButton {
     IconButton::new(id, icon)
-        .size(ButtonSize::Large)
-        .width(ButtonSize::Large.rems())
-        .icon_size(IconSize::Medium)
+        .fixed_size(px(RAIL_BUTTON_SIZE), px(RAIL_BUTTON_RADIUS))
+        .icon_size(IconSize::Custom(rems_from_px(RAIL_ICON_SIZE)))
+        .icon_color(Color::Muted)
+        .selected_style(ButtonStyle::Selected)
+        .selected_marker(|cx| {
+            edge_marker(
+                MARKER_WIDTH,
+                BUTTON_MARKER_HEIGHT,
+                BUTTON_MARKER_TOP,
+                button_marker_left(),
+                cx.theme().colors().text_muted,
+            )
+            .debug_selector(|| BUTTON_MARKER_SELECTOR.into())
+            .into_any_element()
+        })
 }
 
-/// Absolute, not a spacing helper: those are rems against the UI font, and the
-/// column's width does not shrink with the font, so neither should the air
-/// between its buttons. Small because a `Large` button already pads its 15px
-/// glyph by about 9px on each side; this is added on top of that.
-pub(crate) const RAIL_ICON_GAP: Pixels = px(4.0);
+/// A group of rail buttons under a 24px rule, centred, with the design's air
+/// around the rule.
+pub(crate) fn rail_block<T: IntoElement>(buttons: Vec<T>, cx: &App) -> AnyElement {
+    v_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(RAIL_ICON_GAP)
+        .pb(RAIL_ICON_GAP)
+        .child(rail_separator(cx))
+        .children(buttons)
+        .into_any_element()
+}
 
-/// Between a block's first or last glyph and the rule that separates it from
-/// the next block, wider than the gap between glyphs so a block reads as one.
-pub(crate) const RAIL_BLOCK_PADDING: Pixels = px(8.0);
+pub(crate) fn rail_separator(cx: &App) -> AnyElement {
+    div()
+        .w(px(RAIL_SEPARATOR_WIDTH))
+        .h(px(1.0))
+        .my(px(RAIL_SEPARATOR_MARGIN))
+        .flex_none()
+        .bg(cx.theme().colors().border)
+        .into_any_element()
+}
 
 impl Sidebar {
     /// Whether the wide panel is showing. Owned by `MultiWorkspace` rather
@@ -107,6 +177,7 @@ impl Sidebar {
             .child(
                 v_flex()
                     .id("project-rail-items")
+                    .pt(RAIL_EDGE_PADDING)
                     .debug_selector(|| "project-rail-items".into())
                     .flex_1()
                     .min_h_0()
@@ -218,17 +289,7 @@ impl Sidebar {
         if buttons.is_empty() {
             return None;
         }
-        Some(
-            v_flex()
-                .flex_shrink_0()
-                .py(RAIL_BLOCK_PADDING)
-                .gap(RAIL_ICON_GAP)
-                .items_center()
-                .border_t_1()
-                .border_color(cx.theme().colors().border)
-                .children(buttons)
-                .into_any_element(),
-        )
+        Some(rail_block(buttons, cx))
     }
 
     /// Toggle for the wide panel plus an "add project" button -- the rail
@@ -245,17 +306,14 @@ impl Sidebar {
             return None;
         }
         let panel_open = self.panel_open(cx);
-        let border = cx.theme().colors().border;
-
         Some(
             v_flex()
                 .flex_shrink_0()
-                .py(RAIL_BLOCK_PADDING)
-                .gap(RAIL_ICON_GAP)
                 .items_center()
-                .border_t_1()
-                .border_color(border)
+                .gap(RAIL_ICON_GAP)
+                .pb(RAIL_EDGE_PADDING)
                 .debug_selector(|| "project-rail-footer".into())
+                .child(rail_separator(cx))
                 .when(rail_button_shown("projects", cx), |footer| {
                     footer.child(
                         // Not a tree glyph: the panel switcher directly above already
@@ -353,16 +411,21 @@ fn drop_indicator(colour: gpui::Hsla) -> AnyElement {
 mod tests {
     use crate::rail_test_support::{TwoProjects, two_projects};
     use gpui::TestAppContext;
-    use ui::ButtonSize;
+
+    /// The marker sits on the rail's inner edge: half the air around a centred button and
+    /// the button's own border to the left of it.
+    #[test]
+    fn the_button_marker_reaches_the_rails_inner_edge() {
+        assert_eq!(super::button_marker_left(), -9.5);
+    }
 
     /// Every glyph in the column is one size, whichever block draws it. A
     /// button drawn by hand with its own `IconButton::new` would leave the
-    /// default-sized box among `Large` ones, and nothing but a measurement notices.
+    /// default-sized box among the 38px ones, and nothing but a measurement notices.
     #[gpui::test]
-    async fn every_rail_glyph_button_is_large(cx: &mut TestAppContext) {
+    async fn every_rail_glyph_button_is_the_design_square(cx: &mut TestAppContext) {
         let (TwoProjects { .. }, cx) = two_projects(cx).await;
-        let rem_size = cx.update(|window, _| window.rem_size());
-        let large = ButtonSize::Large.rems().to_pixels(rem_size);
+        let large = gpui::px(super::RAIL_BUTTON_SIZE);
 
         for selector in [
             "ICON-Menu",

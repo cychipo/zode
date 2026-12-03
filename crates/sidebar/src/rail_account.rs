@@ -3,6 +3,7 @@ use crate::rail::rail_button;
 use gpui::{AnyElement, Context};
 use release_channel::AppVersion;
 use remote_control::RemoteControlSettings;
+use ui::design_metrics::overlay;
 use ui::{ContextMenu, PopoverMenu, Tooltip, prelude::*};
 use zode_account::{Account, AccountStatus};
 
@@ -76,83 +77,11 @@ impl Sidebar {
                                 .and_then(|account| account.read(cx).plan()),
                         );
                         Some(ContextMenu::build(window, cx, move |menu, _window, cx| {
-                            let remote_control_on = RemoteControlSettings::is_enabled(cx);
-                            let menu = menu
-                                .when_some(plan.line.clone(), |menu, line| menu.label(line))
-                                .when(plan.upgrade, |menu| {
-                                    menu.action(
-                                        "Upgrade\u{2026}",
-                                        Box::new(zode_account_ui::UpgradePlan),
-                                    )
-                                })
-                                .when(plan.manage, |menu| {
-                                    menu.action(
-                                        "Manage Plan\u{2026}",
-                                        Box::new(zode_account_ui::ManagePlan),
-                                    )
-                                })
-                                .separator();
-                            menu.action(
-                                "Sync Settings\u{2026}",
-                                Box::new(zode_actions::account::SyncSettings),
-                            )
-                            .action(
-                                "Show Recovery Key",
-                                Box::new(zode_actions::account::ShowRecoveryKey),
-                            )
-                            .action(
-                                "Enter Recovery Key\u{2026}",
-                                Box::new(zode_actions::account::EnterRecoveryKey),
-                            )
-                            .action(
-                                "Rotate Recovery Key\u{2026}",
-                                Box::new(zode_actions::account::RotateRecoveryKey),
-                            )
-                            .separator()
-                            .action(
-                                "Environment Files\u{2026}",
-                                Box::new(zode_actions::env_sync::OpenEnvVault),
-                            )
-                            .separator()
-                            .toggleable_entry(
-                                "Remote Control",
-                                remote_control_on,
-                                IconPosition::End,
-                                None,
-                                move |window, cx| {
-                                    if remote_control_on {
-                                        window
-                                            .dispatch_action(Box::new(remote_control::Disable), cx)
-                                    } else {
-                                        window.dispatch_action(Box::new(remote_control::Enable), cx)
-                                    }
-                                },
-                            )
-                            // Offered while off too: a lost device is forgotten
-                            // before remote control is turned back on.
-                            .action(
-                                "Pair a Phone with QR Code\u{2026}",
-                                Box::new(remote_control::PairPhoneWithQr),
-                            )
-                            .action(
-                                "Manage Trusted Devices\u{2026}",
-                                Box::new(remote_control::ManageDevices),
-                            )
-                            .action(
-                                "Open a Zode on Your Account\u{2026}",
-                                Box::new(zode_actions::OpenZodeOnAccount),
-                            )
-                            .separator()
-                            .action(
-                                "Account on the Web",
-                                Box::new(zode_actions::account::OpenAccountOnWeb),
-                            )
-                            .separator()
-                            .action("Sign Out", Box::new(zode_actions::account::SignOut))
-                            .separator()
-                            .action(
-                                format!("About Zode (v{})", AppVersion::display(cx)),
-                                Box::new(zode_actions::About),
+                            fill_account_menu(
+                                menu,
+                                &plan,
+                                RemoteControlSettings::is_enabled(cx),
+                                AppVersion::display(cx),
                             )
                         }))
                     })
@@ -160,6 +89,89 @@ impl Sidebar {
             }
         }
     }
+}
+
+/// The account menu's entries, in order. Separate from the popover so the
+/// entries can be read back in tests.
+fn fill_account_menu(
+    menu: ContextMenu,
+    plan: &zode_account_ui::PlanMenu,
+    remote_control_on: bool,
+    version: impl std::fmt::Display,
+) -> ContextMenu {
+    let menu = menu
+        .row_height(overlay::MENU_ITEM_HEIGHT_LARGE)
+        .fixed_width(rems_from_px(overlay::ACCOUNT_MENU_WIDTH).into())
+        .when_some(plan.line.clone(), |menu, line| menu.label(line))
+        .when(plan.upgrade, |menu| {
+            menu.action("Upgrade\u{2026}", Box::new(zode_account_ui::UpgradePlan))
+        })
+        .when(plan.manage, |menu| {
+            menu.action("Manage Plan\u{2026}", Box::new(zode_account_ui::ManagePlan))
+        })
+        .separator();
+    menu.action(
+        "Sync Settings\u{2026}",
+        Box::new(zode_actions::account::SyncSettings),
+    )
+    .action(
+        "Show Recovery Key",
+        Box::new(zode_actions::account::ShowRecoveryKey),
+    )
+    .action(
+        "Enter Recovery Key\u{2026}",
+        Box::new(zode_actions::account::EnterRecoveryKey),
+    )
+    .action(
+        "Rotate Recovery Key\u{2026}",
+        Box::new(zode_actions::account::RotateRecoveryKey),
+    )
+    .separator()
+    .action(
+        "Environment Files\u{2026}",
+        Box::new(zode_actions::env_sync::OpenEnvVault),
+    )
+    .separator()
+    .toggleable_entry(
+        "Remote Control",
+        remote_control_on,
+        IconPosition::End,
+        None,
+        move |window, cx| {
+            if remote_control_on {
+                window.dispatch_action(Box::new(remote_control::Disable), cx)
+            } else {
+                window.dispatch_action(Box::new(remote_control::Enable), cx)
+            }
+        },
+    )
+    // Offered while off too: a lost device is forgotten
+    // before remote control is turned back on.
+    .action(
+        "Pair a Phone with QR Code\u{2026}",
+        Box::new(remote_control::PairPhoneWithQr),
+    )
+    .action(
+        "Manage Trusted Devices\u{2026}",
+        Box::new(remote_control::ManageDevices),
+    )
+    .action(
+        "Open a Zode on Your Account\u{2026}",
+        Box::new(zode_actions::OpenZodeOnAccount),
+    )
+    .separator()
+    .action(
+        "Account on the Web",
+        Box::new(zode_actions::account::OpenAccountOnWeb),
+    )
+    .separator()
+    .action("Sign Out", Box::new(zode_actions::account::SignOut))
+    .destructive_entry()
+    .separator()
+    .action(
+        format!("About Zode (v{version})"),
+        Box::new(zode_actions::About),
+    )
 }
 
 #[cfg(test)]
@@ -245,5 +257,30 @@ mod tests {
     #[gpui::test]
     async fn the_rail_draws_offline(cx: &mut TestAppContext) {
         draw_rail_with(Some(AccountStatus::Offline(a_user())), cx).await;
+    }
+
+    /// The menu is the design's 30px rows, and the one entry that ends the
+    /// session is the only one drawn as destructive.
+    #[gpui::test]
+    async fn only_sign_out_is_destructive_in_the_account_menu(cx: &mut TestAppContext) {
+        use ui::ContextMenu;
+
+        init_test(cx);
+        let cx = cx.add_empty_window();
+        let menu = cx.update(|window, cx| {
+            ContextMenu::build(window, cx, |menu, _, _| {
+                super::fill_account_menu(menu, &zode_account_ui::plan_menu(None), false, "1.0.0")
+            })
+        });
+        menu.update_in(cx, |menu, _, _| {
+            assert_eq!(menu.entry_destructive("Sign Out"), Some(true));
+            for label in [
+                "Sync Settings\u{2026}",
+                "Account on the Web",
+                "About Zode (v1.0.0)",
+            ] {
+                assert_eq!(menu.entry_destructive(label), Some(false), "{label}");
+            }
+        });
     }
 }

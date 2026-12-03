@@ -1,8 +1,9 @@
 use crate::Sidebar;
-use crate::rail::{RAIL_BLOCK_PADDING, RAIL_ICON_GAP, rail_button};
+use crate::rail::{rail_block, rail_button};
 use agent_ui::AgentView;
 use gpui::{AnyElement, App, Context, Window};
 use project::AgentId;
+use ui::design_metrics::overlay;
 use ui::{ContextMenu, ContextMenuEntry, Tooltip, prelude::*, right_click_menu};
 use zode_actions::agent::{NewAgent, PermissionPrompts, ToggleAgent};
 
@@ -95,9 +96,13 @@ impl Sidebar {
                         let new_session = new_session.clone();
                         let unprompted = unprompted.clone();
                         ContextMenu::build(window, cx, move |menu, _window, _cx| {
+                            let menu = menu
+                                .row_height(overlay::MENU_ITEM_HEIGHT_TALL)
+                                .fixed_width(rems_from_px(overlay::NEW_MENU_WIDTH).into());
                             let menu = menu.item(
                                 ContextMenuEntry::new("New Session")
                                     .icon(IconName::Plus)
+                                    .icon_tile(true)
                                     .icon_position(IconPosition::Start)
                                     .handler(move |window, cx| {
                                         window.dispatch_action(Box::new(new_session.clone()), cx);
@@ -109,6 +114,8 @@ impl Sidebar {
                             menu.item(
                                 ContextMenuEntry::new("New Session Without Permission Prompts")
                                     .icon(IconName::FastForward)
+                                    .icon_color(Color::Warning)
+                                    .icon_tile(true)
                                     .icon_position(IconPosition::Start)
                                     .handler(move |window, cx| {
                                         window.dispatch_action(Box::new(unprompted.clone()), cx);
@@ -148,17 +155,7 @@ impl Sidebar {
             return None;
         }
 
-        Some(
-            v_flex()
-                .flex_shrink_0()
-                .py(RAIL_BLOCK_PADDING)
-                .gap(RAIL_ICON_GAP)
-                .items_center()
-                .border_t_1()
-                .border_color(cx.theme().colors().border)
-                .children(buttons)
-                .into_any_element(),
-        )
+        Some(rail_block(buttons, cx))
     }
 }
 

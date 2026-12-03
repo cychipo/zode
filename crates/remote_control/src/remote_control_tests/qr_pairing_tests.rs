@@ -790,6 +790,32 @@ mod in_a_window {
         );
     }
 
+    /// 480 wide, the confirmation set in boxes 40 high, and the code's frame
+    /// still square with its border.
+    #[gpui::test]
+    async fn the_modal_is_480_wide_with_the_confirmation_in_boxes(cx: &mut TestAppContext) {
+        let rig = rig(cx, true).await;
+        let (_workspace, cx) = window(cx, &rig).await;
+        super::super::with_a_window::use_design_font_size(cx);
+        open_modal(cx);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let modal = cx
+            .debug_bounds("remote-qr-pairing-modal")
+            .expect("the modal is drawn");
+        assert_eq!(modal.size.width, gpui::px(480.));
+        let boxes = cx
+            .debug_bounds("code-boxes")
+            .expect("the confirmation is drawn");
+        assert_eq!(boxes.size.height, gpui::px(40.));
+        assert_eq!(
+            (f32::from(boxes.size.width) + 6.) % 40.,
+            0.,
+            "each character takes a 34 wide box and a 6 gap: {boxes:?}"
+        );
+    }
+
     #[gpui::test]
     async fn closing_the_modal_takes_the_code_down(cx: &mut TestAppContext) {
         let rig = rig(cx, true).await;

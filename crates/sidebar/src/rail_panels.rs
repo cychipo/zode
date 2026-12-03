@@ -1,5 +1,5 @@
 use crate::Sidebar;
-use crate::rail::{RAIL_BLOCK_PADDING, RAIL_ICON_GAP, rail_button};
+use crate::rail::{rail_block, rail_button};
 use gpui::{AnyElement, App, Context, Entity, Window};
 use std::sync::Arc;
 use ui::{Tooltip, prelude::*};
@@ -144,17 +144,7 @@ impl Sidebar {
             return None;
         }
 
-        Some(
-            v_flex()
-                .flex_shrink_0()
-                .py(RAIL_BLOCK_PADDING)
-                .gap(RAIL_ICON_GAP)
-                .items_center()
-                .border_t_1()
-                .border_color(cx.theme().colors().border)
-                .children(buttons)
-                .into_any_element(),
-        )
+        Some(rail_block(buttons, cx))
     }
 }
 
@@ -210,6 +200,65 @@ mod tests {
         assert_eq!(
             lit, 2,
             "both stacked panels should read as showing, so both rail buttons light"
+        );
+    }
+
+    /// A lit button wears a 3 x 16 marker whose leading edge is the rail's own, and
+    /// a button at rest wears none -- so with one of two panels showing there is a
+    /// marker, and hiding it takes the marker with it.
+    #[gpui::test]
+    async fn a_lit_panel_button_wears_the_edge_marker_and_a_resting_one_does_not(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| {
+                let mut panel = TestPanel::new(DockPosition::Left, 100, cx);
+                panel.icon = Some(ui::IconName::FileTree);
+                panel
+            });
+            workspace.add_panel(panel, window, cx);
+        });
+        multi_workspace.update_in(cx, |mw, window, cx| {
+            let mw_entity = cx.entity();
+            let sidebar = cx.new(|cx| Sidebar::new(mw_entity, window, cx));
+            mw.register_sidebar(sidebar, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds(crate::rail::BUTTON_MARKER_SELECTOR)
+                .is_none(),
+            "no panel is showing, so no button is lit and none wears a marker"
+        );
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.left_dock().update(cx, |dock, cx| {
+                dock.show_panel(0, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let marker = cx
+            .debug_bounds(crate::rail::BUTTON_MARKER_SELECTOR)
+            .expect("the lit button must wear the marker");
+        let rail = cx
+            .debug_bounds("project-rail")
+            .expect("the rail must be drawn");
+        assert_eq!(marker.size.width, gpui::px(3.));
+        assert_eq!(marker.size.height, gpui::px(16.));
+        assert_eq!(
+            marker.origin.x, rail.origin.x,
+            "the marker sits flush with the rail's leading edge"
         );
     }
 

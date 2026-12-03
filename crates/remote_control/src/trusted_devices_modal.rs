@@ -1,7 +1,10 @@
 //! The devices allowed to control this Zode, and how to take that away.
 
 use gpui::{App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Window};
-use ui::{ListItem, ListItemSpacing, Modal, ModalFooter, ModalHeader, Section, prelude::*};
+use ui::design_metrics::dialog;
+use ui::{
+    ListItem, ListItemSpacing, Modal, ModalFooter, ModalHeader, Section, icon_tile, prelude::*,
+};
 use workspace::ModalView;
 
 use crate::remote_host::{RemoteHost, TrustedDevices};
@@ -40,6 +43,44 @@ impl TrustedDevicesModal {
     }
 }
 
+/// What stands in for the list when there is no list to show.
+enum Notice {
+    Line(&'static str),
+    Empty,
+}
+
+/// Nothing is trusted yet: a dashed card with the way to pair one.
+fn empty_card(cx: &App) -> impl IntoElement {
+    h_flex().w_full().px(rems_from_px(dialog::MODAL_BODY_X)).pb_4().child(
+        v_flex()
+            .w_full()
+            .items_center()
+            .gap(px(dialog::EMPTY_GAP))
+            .p(rems_from_px(dialog::EMPTY_PADDING))
+            .rounded(px(dialog::CARD_RADIUS))
+            .border_1()
+            .border_dashed()
+            .border_color(cx.theme().colors().border_selected)
+            .child(icon_tile(
+                IconName::Smartphone,
+                px(dialog::EMPTY_TILE),
+                px(dialog::EMPTY_TILE_RADIUS),
+                dialog::EMPTY_TILE_ICON,
+                cx,
+            ))
+            .child(Label::new("No device is trusted").weight(gpui::FontWeight::MEDIUM))
+            .child(
+                div().text_center().child(
+                    Label::new(
+                        "Pair a phone with its QR code, or pair a browser from the Zode web app.",
+                    )
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+                ),
+            ),
+    )
+}
+
 impl Render for TrustedDevicesModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let host = self.host.read(cx);
@@ -50,32 +91,34 @@ impl Render for TrustedDevicesModal {
             TrustedDevices::SignedOut => (
                 Vec::new(),
                 false,
-                Some("Sign in to a Zode account to see the devices it trusts."),
+                Some(Notice::Line(
+                    "Sign in to a Zode account to see the devices it trusts.",
+                )),
             ),
             TrustedDevices::Loading => (
                 Vec::new(),
                 false,
-                Some("Loading the trusted devices\u{2026}"),
+                Some(Notice::Line("Loading the trusted devices\u{2026}")),
             ),
             TrustedDevices::Listed {
                 devices,
                 unreadable,
             } => {
-                let notice = devices
-                    .is_empty()
-                    .then_some("No device is trusted. Pair a phone with its QR code, or pair a browser from the Zode web app.");
+                let notice = devices.is_empty().then_some(Notice::Empty);
                 (devices, unreadable, notice)
             }
         };
 
         let listed = if let Some(notice) = notice {
-            v_flex().child(
-                h_flex().px_2().py_1p5().child(
-                    Label::new(notice)
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
+            match notice {
+                Notice::Line(line) => v_flex().child(
+                    h_flex()
+                        .px_2()
+                        .py_1p5()
+                        .child(Label::new(line).size(LabelSize::Small).color(Color::Muted)),
                 ),
-            )
+                Notice::Empty => v_flex().child(empty_card(cx)),
+            }
         } else {
             v_flex().children(devices.iter().map(|device| {
                 let host = self.host.clone();
@@ -139,8 +182,9 @@ impl Render for TrustedDevicesModal {
             .track_focus(&self.focus_handle)
             .elevation_3(cx)
             .occlude()
-            .w(rems(40.))
+            .w(rems_from_px(dialog::DEVICES_WIDTH))
             .max_h(rems(40.))
+            .debug_selector(|| "remote-trusted-devices-modal".into())
             .on_action(cx.listener(|_, _: &menu::Cancel, _window, cx| cx.emit(DismissEvent)))
             .child(
                 Modal::new("remote-devices", None)
@@ -203,6 +247,7 @@ impl Render for TrustedDevicesModal {
                                             "remote-devices-pair-phone",
                                             "Pair a Phone\u{2026}",
                                         )
+                                        .style(ButtonStyle::Brand)
                                         .on_click(
                                             |_, window, cx| {
                                                 window.dispatch_action(
@@ -212,9 +257,13 @@ impl Render for TrustedDevicesModal {
                                             },
                                         ),
                                     )
-                                    .child(Button::new("remote-devices-close", "Close").on_click(
-                                        cx.listener(|_, _, _window, cx| cx.emit(DismissEvent)),
-                                    )),
+                                    .child(
+                                        Button::new("remote-devices-close", "Close")
+                                            .style(ButtonStyle::Filled)
+                                            .on_click(cx.listener(|_, _, _window, cx| {
+                                                cx.emit(DismissEvent)
+                                            })),
+                                    ),
                             ),
                     ),
             )

@@ -20,6 +20,7 @@ use gpui::{
     Window, div,
 };
 use settings::SettingsStore;
+use ui::design_metrics::overlay;
 use ui::prelude::*;
 use ui::{ButtonLike, PopoverMenu, Tooltip};
 use workspace::{MultiWorkspace, StatusItemView, Workspace};
@@ -298,9 +299,10 @@ impl Render for ProjectFootprintIndicator {
                 .trigger_with_tooltip(
                     ButtonLike::new("project-footprint-trigger")
                         .style(ButtonStyle::Subtle)
+                        .size(ButtonSize::None)
                         .child(
                             h_flex()
-                                .gap_2()
+                                .gap(rems_from_px(overlay::STATUS_BAR_GAP))
                                 .child(
                                     h_flex()
                                         .gap_1()
@@ -311,7 +313,7 @@ impl Render for ProjectFootprintIndicator {
                                         )
                                         .child(
                                             Label::new(memory)
-                                                .size(LabelSize::Small)
+                                                .size(LabelSize::Caption)
                                                 .color(Color::Muted),
                                         ),
                                 )
@@ -325,7 +327,7 @@ impl Render for ProjectFootprintIndicator {
                                         )
                                         .child(
                                             Label::new(cpu)
-                                                .size(LabelSize::Small)
+                                                .size(LabelSize::Caption)
                                                 .color(Color::Muted),
                                         ),
                                 ),

@@ -98,6 +98,12 @@ mod tests {
             assert_eq!(views.len(), 1);
             views[0].clone()
         });
+        // A blank tab draws the new-tab page instead of the web view, so the tab
+        // needs a page of its own before the sidebar can be shown not to cover it.
+        view.update_in(cx, |view, window, cx| {
+            view.navigate("https://example.com/".to_string(), window, cx)
+        });
+        cx.run_until_parked();
         multi_workspace.update(cx, |multi_workspace, cx| multi_workspace.open_sidebar(cx));
         cx.run_until_parked();
         assert!(view.read_with(cx, |view, _| view.shows_page()));
