@@ -215,22 +215,32 @@ mod tests {
                 .expect("default settings must parse as jsonc");
 
         assert_eq!(defaults["buffer_font_family"], "JetBrains Mono");
-        assert_eq!(defaults["terminal"]["font_family"], "JetBrains Mono NL");
-
-        // macOS takes Apple's own fonts instead. They are not files this app
-        // ships -- Apple's license forbids that -- but part of every Mac, which
-        // `gpui_macos` reaches by these names; its tests load them.
-        let macos = &defaults["macos"];
-        assert_eq!(macos["ui_font_family"], "SF Pro");
-        assert_eq!(macos["buffer_font_family"], "SF Mono");
-        assert_eq!(macos["terminal"]["font_family"], "SF Mono");
+        assert_eq!(defaults["terminal"]["font_family"], "JetBrains Mono");
 
         // Every weight, not just Regular: a missing Bold is synthesised by the
         // platform into a smeared fake that nobody notices until it is shipped.
         let fonts = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../assets/fonts/jetbrains-mono");
-        for family in ["JetBrainsMono", "JetBrainsMonoNL"] {
-            for style in ["Regular", "Italic", "Bold", "BoldItalic"] {
+        for (family, styles) in [
+            (
+                "JetBrainsMono",
+                &[
+                    "Regular",
+                    "Italic",
+                    "Medium",
+                    "MediumItalic",
+                    "SemiBold",
+                    "SemiBoldItalic",
+                    "Bold",
+                    "BoldItalic",
+                ][..],
+            ),
+            (
+                "JetBrainsMonoNL",
+                &["Regular", "Italic", "Bold", "BoldItalic"][..],
+            ),
+        ] {
+            for style in styles {
                 let file = fonts.join(format!("{family}-{style}.ttf"));
                 assert!(
                     file.is_file(),
@@ -260,10 +270,18 @@ mod tests {
         );
         let ui_fonts =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts/inter");
-        // Regular and SemiBold, upright and italic -- the four the UI actually
-        // asks for. A missing weight is synthesised into a fake by the platform
-        // rather than reported.
-        for style in ["Regular", "Italic", "SemiBold", "SemiBoldItalic"] {
+        // Every weight the UI draws, upright and italic. A missing weight is
+        // synthesised into a fake by the platform rather than reported.
+        for style in [
+            "Regular",
+            "Italic",
+            "Medium",
+            "MediumItalic",
+            "SemiBold",
+            "SemiBoldItalic",
+            "Bold",
+            "BoldItalic",
+        ] {
             let file = ui_fonts.join(format!("Inter-{style}.ttf"));
             assert!(
                 file.is_file(),
@@ -284,6 +302,69 @@ mod tests {
         ] {
             assert_eq!(fallbacks, &serde_json::json!([".ZodeMono"]));
         }
+    }
+
+    // The type scale is the design's, and it is the same on every platform: the
+    // `macos` block must not swap Inter and JetBrains Mono for Apple's fonts.
+    #[test]
+    fn the_default_type_scale_is_the_designs_on_every_platform() {
+        let defaults: serde_json::Value =
+            crate::parse_json_with_comments(crate::default_settings().as_ref())
+                .expect("default settings must parse as jsonc");
+
+        assert_eq!(defaults["ui_font_family"], "Inter");
+        assert_eq!(defaults["ui_font_weight"], 400);
+        assert_eq!(defaults["ui_font_size"], 16);
+        assert_eq!(defaults["buffer_font_family"], "JetBrains Mono");
+        assert_eq!(defaults["buffer_font_size"], 13);
+        assert_eq!(defaults["buffer_font_weight"], 400);
+        assert_eq!(
+            defaults["buffer_line_height"],
+            serde_json::json!({ "custom": 1.75 })
+        );
+
+        let terminal = &defaults["terminal"];
+        assert_eq!(terminal["font_family"], "JetBrains Mono");
+        assert_eq!(terminal["font_size"], 12);
+        assert_eq!(terminal["font_weight"], 400);
+        assert_eq!(
+            terminal["line_height"],
+            serde_json::json!({ "custom": 1.6 })
+        );
+
+        // The typed parse is stricter than the untyped one above: a trailing comma
+        // inside `{ "custom": .. }` reads fine as a value and fails here, which
+        // takes every default down with it.
+        let typed: crate::SettingsContent =
+            crate::parse_json_with_comments(crate::default_settings().as_ref())
+                .expect("default settings must parse into the settings content");
+        assert_eq!(
+            typed.theme.buffer_line_height,
+            Some(crate::BufferLineHeight::Custom(1.75))
+        );
+        let typed_terminal = typed.terminal.expect("default settings set the terminal");
+        assert_eq!(
+            typed_terminal.line_height,
+            Some(crate::TerminalLineHeight::Custom(1.6))
+        );
+        assert_eq!(typed_terminal.font_size.map(|size| size.0), Some(12.));
+
+        let macos = &defaults["macos"];
+        for key in [
+            "ui_font_family",
+            "buffer_font_family",
+            "ui_font_size",
+            "buffer_font_size",
+        ] {
+            assert!(macos.get(key).is_none(), "macos overrides {key}");
+        }
+        assert!(
+            macos
+                .get("terminal")
+                .and_then(|terminal| terminal.get("font_family"))
+                .is_none(),
+            "macos overrides the terminal font"
+        );
     }
 
     /// The rail stands on the LEFT and that edge is no longer a setting --

@@ -80,3 +80,42 @@ pub enum CustomAgentServerSettings {
         favorite_config_option_values: HashMap<String, Vec<String>>,
     },
 }
+
+/// How agent tabs are shown.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct AgentViewSettingsContent {
+    /// Which view a new agent tab opens in. A tab remembers the view it was
+    /// last switched to, and that wins over this.
+    ///
+    /// The chat view is available for Claude Code sessions on this machine.
+    /// Remote projects ignore this setting and always open the terminal.
+    ///
+    /// Default: "terminal"
+    pub default_view_mode: Option<AgentViewModeContent>,
+}
+
+/// Which view an agent tab shows.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentViewModeContent {
+    /// The agent's own command-line interface, in its terminal.
+    #[default]
+    Terminal,
+    /// A chat view drawn from the agent's transcript. The agent keeps running
+    /// in its terminal, which comes back whenever it is waiting on something
+    /// only the terminal shows.
+    Ui,
+}

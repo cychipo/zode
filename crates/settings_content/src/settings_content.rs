@@ -118,6 +118,10 @@ pub struct SettingsContent {
 
     pub agent_servers: Option<AllAgentServersSettings>,
 
+    /// How agent tabs are shown. Not `agent`: that key belonged to settings
+    /// this fork removed, and the settings migration deletes it on load.
+    pub agent_view: Option<AgentViewSettingsContent>,
+
     /// Configuration of audio in Zode.
     pub audio: Option<AudioSettingsContent>,
 

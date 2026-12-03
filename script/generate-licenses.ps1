@@ -8,9 +8,7 @@ $templateFile="script/licenses/template.md.hbs"
 New-Item -Path "$outputFile" -ItemType File -Value "" -Force
 
 @(
-    "# ###### THEME LICENSES ######\n"
-    Get-Content assets/themes/LICENSES
-    "\n# ###### ICON LICENSES ######\n"
+    "# ###### ICON LICENSES ######\n"
     Get-Content assets/icons/LICENSES
     "\n# ###### CODE LICENSES ######\n"
 ) | Add-Content -Path $outputFile

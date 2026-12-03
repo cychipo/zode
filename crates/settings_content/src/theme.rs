@@ -195,15 +195,16 @@ pub struct ThemeSettingsContent {
     /// Default: "" (no image)
     pub window_background_image: Option<WindowBackgroundImagePath>,
 
-    /// EXPERIMENTAL: Overrides for the current theme.
-    ///
-    /// These values will override the ones on the current theme specified in `theme`.
+    /// Overrides for the current theme. Only `background.appearance` is applied.
+    /// Zode ships two fixed themes, Zode Dark and Zode Light, so the colours,
+    /// players, accents and syntax in it do not change them; they are still read
+    /// so an existing settings file keeps loading.
     #[serde(rename = "experimental.theme_overrides")]
     pub experimental_theme_overrides: Option<ThemeStyleContent>,
 
-    /// Overrides per theme
-    ///
-    /// These values will override the ones on the specified theme
+    /// Overrides per theme name. Read the same way as `experimental.theme_overrides`:
+    /// only `background.appearance` is applied, and the entry for the active theme
+    /// wins over it.
     #[serde(default)]
     pub theme_overrides: HashMap<String, ThemeStyleContent>,
 }
@@ -358,8 +359,8 @@ pub enum ThemeSelection {
     },
 }
 
-pub const DEFAULT_LIGHT_THEME: &'static str = "Light 2026";
-pub const DEFAULT_DARK_THEME: &'static str = "Dark 2026";
+pub const DEFAULT_LIGHT_THEME: &'static str = "Zode Light";
+pub const DEFAULT_DARK_THEME: &'static str = "Zode Dark";
 
 impl Default for ThemeSelection {
     fn default() -> Self {
