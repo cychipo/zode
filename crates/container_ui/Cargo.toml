@@ -58,5 +58,6 @@ settings = { workspace = true, features = ["test-support"] }
 smol.workspace = true
 tempfile.workspace = true
 theme.workspace = true
+ui = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }
 zlog.workspace = true

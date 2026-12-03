@@ -399,6 +399,30 @@ mod inspect {
     }
 
     #[gpui::test]
+    async fn the_raw_json_segment_is_disabled_until_the_inspection_is_ready(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, cx) = container_on_inspect(cx);
+        let raw_disabled = |ready: bool, cx: &mut VisualTestContext| {
+            panel.update(cx, |_, cx| {
+                let segments = ContainerPanel::inspect_segments(ready, false, cx);
+                let raw = segments
+                    .iter()
+                    .find(|segment| segment.id == "container-inspect-raw".into())
+                    .expect("the switch has a Raw JSON segment");
+                let sections = segments
+                    .iter()
+                    .find(|segment| segment.id == "container-inspect-sections".into())
+                    .expect("and a Sections one");
+                assert!(!sections.disabled, "Sections is always there to go back to");
+                raw.disabled
+            })
+        };
+        assert!(raw_disabled(false, cx), "nothing to show before the answer");
+        assert!(!raw_disabled(true, cx), "the answer has arrived");
+    }
+
+    #[gpui::test]
     async fn the_raw_json_is_masked_until_show_secrets_and_is_masked_again_after(
         cx: &mut TestAppContext,
     ) {

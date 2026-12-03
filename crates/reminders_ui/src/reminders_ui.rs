@@ -70,42 +70,38 @@ pub(crate) fn apply_window_effects(
 /// background image instead of letting them through.
 pub fn surface_fill(cx: &App) -> gpui::Hsla {
     use ui::ActiveTheme as _;
-    cx.theme().colors().elevated_surface_background
+    cx.theme().colors().panel_background
 }
 
-/// The fill of a card on that surface: a faint lift of the material.
+/// The fill of a card on that surface: the editor's, one step apart from the
+/// panel it sits on.
 pub(crate) fn card_fill(cx: &App) -> gpui::Hsla {
     use ui::ActiveTheme as _;
-    if cx.theme().appearance().is_light() {
-        gpui::black().opacity(0.03)
-    } else {
-        gpui::white().opacity(0.045)
-    }
+    cx.theme().colors().editor_background
 }
 
-/// A card's hairline edge, the one detail that keeps glass cards apart.
+/// A card's hairline edge.
 pub(crate) fn card_border(cx: &App) -> gpui::Hsla {
     use ui::ActiveTheme as _;
-    if cx.theme().appearance().is_light() {
-        gpui::black().opacity(0.07)
-    } else {
-        gpui::white().opacity(0.08)
-    }
+    cx.theme().colors().border
 }
 
 /// The unfilled part of the focus ring.
 pub(crate) fn ring_track(cx: &App) -> gpui::Hsla {
     use ui::ActiveTheme as _;
-    if cx.theme().appearance().is_light() {
-        gpui::black().opacity(0.08)
-    } else {
-        gpui::white().opacity(0.10)
-    }
+    cx.theme().colors().element_background
 }
 
-/// A hairline border around the surface.
+/// The ring's progress stroke: muted, so the countdown reads before the ring.
+pub(crate) fn ring_progress(cx: &App) -> gpui::Hsla {
+    use ui::ActiveTheme as _;
+    cx.theme().colors().text_muted
+}
+
+/// The outline of the panel's surface, the stronger of the two control edges.
 pub(crate) fn surface_border(cx: &App) -> gpui::Hsla {
-    card_border(cx)
+    use ui::ActiveTheme as _;
+    cx.theme().colors().border_selected
 }
 
 /// Title and body for a reminder that came due.

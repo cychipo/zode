@@ -31,6 +31,7 @@ mod row_menu;
 mod row_selection;
 mod run_container;
 mod search;
+mod segments;
 mod standalone;
 mod terminal;
 

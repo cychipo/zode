@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use gpui::{Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div};
 use reminders::{FocusPhase, FocusState, ReminderEvent, Reminders};
-use ui::{Button, Icon, IconName, IconSize, LabelSize, Tooltip, prelude::*};
-use workspace::{ItemHandle, StatusItemView};
+use ui::{Icon, IconName, IconSize, Tooltip, prelude::*};
+use workspace::{ItemHandle, StatusItemView, status_bar_button};
 
 pub struct RemindersStatusItem {
     reminders: Option<Entity<Reminders>>,
@@ -98,7 +98,8 @@ impl Render for RemindersStatusItem {
         // A reminder waiting to be acknowledged colors the icon, so one whose
         // bubble hid itself is still in sight.
         let waiting = crate::pending(cx).is_some();
-        let button = Button::new("reminders-status", label)
+        let button = status_bar_button("reminders-status", label)
+            .color(Color::Default)
             .start_icon(
                 Icon::new(IconName::CountdownTimer)
                     .size(IconSize::Small)
@@ -110,11 +111,7 @@ impl Render for RemindersStatusItem {
             )
             .on_click(|_, _, cx| crate::toggle_panel(cx.tray_icon_anchor(), cx));
         div()
-            .child(
-                button
-                    .label_size(LabelSize::Small)
-                    .tooltip(Tooltip::text("Reminders")),
-            )
+            .child(button.tooltip(Tooltip::text("Reminders")))
             .into_any_element()
     }
 }

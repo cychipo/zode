@@ -5,6 +5,7 @@ use devices::{
     Device, DeviceKind, DeviceState, NO_PERMISSIONS_REASON, OFFLINE_REASON, UNAUTHORIZED_REASON,
 };
 use gpui::{AnyElement, Context};
+use ui::design_metrics::panel;
 use ui::prelude::*;
 
 use crate::ConnectWirelessly;
@@ -57,11 +58,12 @@ impl DevicesPanel {
     /// opened through the workspace.
     pub(crate) fn render_wireless_button(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
-            .px_3()
-            .pb_1()
+            .px(rems_from_px(panel::SECTION_PADDING_X))
+            .py(rems_from_px(panel::WIRELESS_BUTTON_MARGIN_Y))
             .debug_selector(|| "devices-connect-wireless".to_string())
             .child(
                 Button::new("devices-connect-wireless", "Connect wirelessly\u{2026}")
+                    .style(ButtonStyle::Outlined)
                     .label_size(LabelSize::Small)
                     .on_click(cx.listener(|_, _, window, cx| {
                         window.dispatch_action(Box::new(ConnectWirelessly), cx)

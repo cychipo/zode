@@ -11,9 +11,11 @@ use std::collections::HashSet;
 use container::{ContainerError, InspectRow, InspectSection, Inspection, Resource};
 use editor::Editor;
 use gpui::{AnyElement, ClipboardItem, Entity, Task, Window};
+use ui::design_metrics::container as metrics;
 use ui::{Button, ButtonStyle, prelude::*};
 
 use crate::container_panel::ContainerPanel;
+use crate::segments::{Segment, segmented_control};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum InspectView {
@@ -314,6 +316,31 @@ impl ContainerPanel {
             .into_any_element()
     }
 
+    /// The Sections / Raw JSON switch. Raw JSON is the engine's answer, so it is
+    /// off until the answer has arrived.
+    pub(crate) fn inspect_segments(ready: bool, raw: bool, cx: &mut Context<Self>) -> Vec<Segment> {
+        vec![
+            Segment {
+                id: "container-inspect-sections".into(),
+                label: "Sections".into(),
+                selected: !raw,
+                disabled: false,
+                on_click: Box::new(cx.listener(|this, _, window, cx| {
+                    this.set_inspect_view(InspectView::Sections, window, cx)
+                })),
+            },
+            Segment {
+                id: "container-inspect-raw".into(),
+                label: "Raw JSON".into(),
+                selected: raw,
+                disabled: !ready,
+                on_click: Box::new(cx.listener(|this, _, window, cx| {
+                    this.set_inspect_view(InspectView::RawJson, window, cx)
+                })),
+            },
+        ]
+    }
+
     fn render_inspect_toolbar(
         &self,
         state: &InspectState,
@@ -328,35 +355,15 @@ impl ContainerPanel {
 
         h_flex()
             .flex_none()
-            .px_2()
-            .py_1()
+            .px(rems_from_px(metrics::INSPECT_PADDING_X))
+            .py_2()
             .gap_1()
             .justify_between()
-            .border_b_1()
-            .border_color(cx.theme().colors().border)
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        Button::new("container-inspect-sections", "Sections")
-                            .style(ButtonStyle::Subtle)
-                            .label_size(LabelSize::Small)
-                            .toggle_state(!raw)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.set_inspect_view(InspectView::Sections, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("container-inspect-raw", "Raw JSON")
-                            .style(ButtonStyle::Subtle)
-                            .label_size(LabelSize::Small)
-                            .toggle_state(raw)
-                            .disabled(!ready)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.set_inspect_view(InspectView::RawJson, window, cx)
-                            })),
-                    ),
-            )
+            .child(segmented_control(
+                Self::inspect_segments(ready, raw, cx),
+                metrics::INSPECT_SEGMENT_HEIGHT,
+                cx,
+            ))
             .child(
                 h_flex()
                     .gap_0p5()
@@ -417,6 +424,9 @@ impl ContainerPanel {
             .id("container-inspect-sections")
             .size_full()
             .overflow_y_scroll()
+            .px(rems_from_px(metrics::INSPECT_PADDING_X))
+            .pb(rems_from_px(metrics::INSPECT_PADDING_X))
+            .gap(px(metrics::INSPECT_GAP))
             .children(
                 inspection
                     .sections
@@ -437,19 +447,15 @@ impl ContainerPanel {
     ) -> AnyElement {
         let collapsed = state.collapsed.contains(&index);
         let copied = section_text(section, index, &state.revealed);
-        v_flex()
+        section_card(cx)
             .debug_selector(move || format!("container-inspect-section-{index}"))
             .child(
-                h_flex()
-                    .px_2()
-                    .py_1()
-                    .gap_1()
+                section_header(!collapsed, cx)
                     .justify_between()
-                    .bg(cx.theme().colors().title_bar_background)
                     .child(
                         h_flex()
                             .id(("container-inspect-section-header", index))
-                            .gap_1()
+                            .gap_2()
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 this.toggle_section(index, cx)
@@ -463,12 +469,12 @@ impl ContainerPanel {
                                 .size(IconSize::XSmall)
                                 .color(Color::Muted),
                             )
-                            .child(Label::new(section.title.clone()).size(LabelSize::Small))
                             .child(
-                                Label::new(section.rows.len().to_string())
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted),
-                            ),
+                                Label::new(section.title.clone())
+                                    .size(LabelSize::Small)
+                                    .weight(gpui::FontWeight::SEMIBOLD),
+                            )
+                            .child(count_pill(section.rows.len(), cx)),
                     )
                     .child(
                         IconButton::new(("container-inspect-copy-section", index), IconName::Copy)
@@ -499,12 +505,15 @@ impl ContainerPanel {
         let slot = section * 10_000 + row_index;
         h_flex()
             .debug_selector(move || format!("container-inspect-row-{section}-{row_index}"))
-            .px_2()
-            .py_0p5()
+            .min_h(rems_from_px(metrics::SECTION_ROW_HEIGHT))
+            .px(rems_from_px(metrics::SECTION_PADDING_X))
             .gap_2()
-            .items_start()
+            .items_center()
+            .border_t_1()
+            .border_color(cx.theme().colors().border_variant)
+            .hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
             .child(
-                div().w(px(180.)).flex_none().child(
+                div().w(px(metrics::INSPECT_LABEL_WIDTH)).flex_none().child(
                     Label::new(row.label.clone())
                         .size(LabelSize::Small)
                         .color(Color::Muted)
@@ -515,7 +524,7 @@ impl ContainerPanel {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(Label::new(value).size(LabelSize::Small)),
+                    .child(Label::new(value).size(LabelSize::Small).buffer_font(cx)),
             )
             .when(row.is_secret(), |element| {
                 element.child(
@@ -549,38 +558,40 @@ impl ContainerPanel {
     fn render_used_by(&self, state: &InspectState, cx: &mut Context<Self>) -> Option<AnyElement> {
         let used_by = state.used_by.as_ref()?;
         let header = |count: Option<usize>| {
-            h_flex()
-                .px_2()
-                .py_1()
-                .gap_1()
-                .bg(cx.theme().colors().title_bar_background)
-                .child(Label::new("Used by").size(LabelSize::Small))
-                .children(count.map(|count| {
-                    Label::new(count.to_string())
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted)
-                }))
+            section_header(true, cx)
+                .child(
+                    Label::new("Used by")
+                        .size(LabelSize::Small)
+                        .weight(gpui::FontWeight::SEMIBOLD),
+                )
+                .children(count.map(|count| count_pill(count, cx)))
         };
-        let section = v_flex().debug_selector(|| "container-inspect-used-by".into());
+        let section = section_card(cx).debug_selector(|| "container-inspect-used-by".into());
         Some(match used_by {
             Err(message) => section
                 .child(header(None))
                 .child(
-                    div().px_2().py_1().child(
-                        Label::new(format!("Could not read who uses it: {message}"))
-                            .size(LabelSize::Small)
-                            .color(Color::Warning),
-                    ),
+                    div()
+                        .px(rems_from_px(metrics::SECTION_PADDING_X))
+                        .py_1()
+                        .child(
+                            Label::new(format!("Could not read who uses it: {message}"))
+                                .size(LabelSize::Small)
+                                .color(Color::Warning),
+                        ),
                 )
                 .into_any_element(),
             Ok(rows) if rows.is_empty() => section
                 .child(header(Some(0)))
                 .child(
-                    div().px_2().py_1().child(
-                        Label::new("Nothing uses it.")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    ),
+                    div()
+                        .px(rems_from_px(metrics::SECTION_PADDING_X))
+                        .py_1()
+                        .child(
+                            Label::new("Nothing uses it.")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
                 )
                 .into_any_element(),
             Ok(rows) => section
@@ -589,9 +600,11 @@ impl ContainerPanel {
                     let target = row.clone();
                     h_flex()
                         .id(("container-inspect-user", index))
-                        .px_2()
-                        .py_0p5()
+                        .min_h(rems_from_px(metrics::SECTION_ROW_HEIGHT))
+                        .px(rems_from_px(metrics::SECTION_PADDING_X))
                         .gap_1p5()
+                        .border_t_1()
+                        .border_color(cx.theme().colors().border_variant)
                         .cursor_pointer()
                         .hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -610,6 +623,40 @@ impl ContainerPanel {
                 .into_any_element(),
         })
     }
+}
+
+/// The rounded card one section of the inspection sits in.
+fn section_card(cx: &App) -> Div {
+    let colors = cx.theme().colors();
+    v_flex()
+        .rounded(px(metrics::SECTION_RADIUS))
+        .bg(colors.panel_background)
+        .border_1()
+        .border_color(colors.border)
+        .overflow_hidden()
+}
+
+fn section_header(has_rows_below: bool, cx: &App) -> Div {
+    h_flex()
+        .h(rems_from_px(metrics::SECTION_HEADER_HEIGHT))
+        .px(rems_from_px(metrics::SECTION_PADDING_X))
+        .gap_2()
+        .when(has_rows_below, |header| {
+            header.border_b_1().border_color(cx.theme().colors().border)
+        })
+}
+
+/// How many rows a section holds, as the raised pill of the design.
+fn count_pill(count: usize, cx: &App) -> impl IntoElement {
+    div()
+        .px(px(7.))
+        .rounded(px(ui::design_metrics::badge::COUNT_RADIUS))
+        .bg(cx.theme().colors().element_background)
+        .child(
+            Label::new(count.to_string())
+                .size(LabelSize::XSmall)
+                .color(Color::Muted),
+        )
 }
 
 fn failure(message: &str, cx: &mut Context<ContainerPanel>) -> AnyElement {

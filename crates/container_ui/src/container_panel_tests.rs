@@ -1848,11 +1848,19 @@ mod chrome {
     use super::*;
     use container::{Resource, RunState};
 
-    /// A header is one tab bar tall in every panel, so opening a row must not
-    /// make the bar above it change height.
+    /// The open row's header is the design's 48px bar, at the design's 16px UI
+    /// size, in every state of the row.
     #[gpui::test]
-    async fn the_open_rows_header_is_as_tall_as_the_tab_bar(cx: &mut TestAppContext) {
+    async fn the_open_rows_header_is_48_tall(cx: &mut TestAppContext) {
         init_test(cx);
+        cx.update(|cx| {
+            use gpui::UpdateGlobal as _;
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(settings::FontSize(16.));
+                });
+            });
+        });
         let (panel, cx) = panel_over(Arc::new(FakeBackend::docker()), cx);
         panel.update_in(cx, |panel, window, cx| {
             panel.open_detail(
@@ -1875,8 +1883,7 @@ mod chrome {
         let header = cx
             .debug_bounds("container-detail-header")
             .expect("the open row's header was not drawn");
-        let expected = cx.update(|_, cx| ui::Tab::container_height(cx));
-        assert_eq!(header.size.height, expected);
+        assert_eq!(header.size.height, gpui::px(48.));
     }
 }
 

@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use container::{ContainerError, Resource, ResourceKind, Stats};
 use gpui::{AnyElement, Task};
+use ui::design_metrics::container as metrics;
 use ui::prelude::*;
 
 use crate::container_panel::ContainerPanel;
@@ -323,8 +324,8 @@ fn render_single(state: &StatsState, cx: &mut Context<ContainerPanel>) -> AnyEle
     let cpu_scale = series_peak(&cpu_series).max(10.0);
 
     h_flex()
-        .p_3()
-        .gap_3()
+        .p(px(20.))
+        .gap(px(14.))
         .flex_wrap()
         .items_start()
         .child(stat_card(
@@ -381,16 +382,28 @@ fn stat_card(
     chart: Option<AnyElement>,
     cx: &mut Context<ContainerPanel>,
 ) -> AnyElement {
+    let colors = cx.theme().colors();
     v_flex()
         .debug_selector(move || format!("container-stats-card-{title}"))
         .w(px(240.))
-        .p_2()
-        .gap_1()
-        .rounded_md()
+        .p(px(metrics::STAT_CARD_PADDING))
+        .gap(px(metrics::STAT_CARD_GAP))
+        .rounded(px(metrics::STAT_CARD_RADIUS))
+        .bg(colors.panel_background)
         .border_1()
-        .border_color(cx.theme().colors().border)
-        .child(Label::new(title).size(LabelSize::Small).color(Color::Muted))
-        .child(Label::new(value))
+        .border_color(colors.border)
+        .child(
+            Label::new(title.to_uppercase())
+                .size(LabelSize::XSmall)
+                .weight(gpui::FontWeight::SEMIBOLD)
+                .color(Color::Muted),
+        )
+        .child(
+            Label::new(value)
+                .size(LabelSize::Custom(rems_from_px(metrics::STAT_VALUE_SIZE)))
+                .buffer_font(cx)
+                .weight(gpui::FontWeight::SEMIBOLD),
+        )
         .children(chart)
         .into_any_element()
 }
@@ -403,7 +416,7 @@ fn sparkline(
     cx: &mut Context<ContainerPanel>,
 ) -> AnyElement {
     const HEIGHT: f32 = 32.0;
-    let colour = cx.theme().colors().text_accent;
+    let colour = cx.theme().colors().text_muted;
     h_flex()
         .debug_selector(move || id.to_string())
         .h(px(HEIGHT))

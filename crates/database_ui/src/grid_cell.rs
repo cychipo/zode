@@ -90,7 +90,7 @@ pub(crate) fn grid_cell(
         return editor_cell(panel, input, colors, name, window, cx);
     }
     let Some((value, problem)) = view.staged.get(&address) else {
-        return cell_target(panel, address, name, render_cell(cell)).into_any_element();
+        return cell_target(panel, address, name, render_cell(cell, cx)).into_any_element();
     };
     let shown = match value {
         Some(text) => Cell::Text {
@@ -98,7 +98,7 @@ pub(crate) fn grid_cell(
         },
         None => Cell::Null,
     };
-    cell_target(panel, address, name, render_cell(&shown))
+    cell_target(panel, address, name, render_cell(&shown, cx))
         .bg(if problem.is_some() {
             colors.invalid
         } else {

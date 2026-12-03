@@ -14,6 +14,7 @@ use gpui::{
 };
 use picker::{Picker, PickerDelegate};
 use std::sync::Arc;
+use ui::design_metrics::database as metrics;
 use ui::{ListItem, ListItemSpacing, prelude::*};
 use util::ResultExt as _;
 
@@ -182,7 +183,7 @@ impl DatabasePanel {
         let delegate = HistoryDelegate::new(cx.weak_entity(), key, entries, loading);
         let picker = cx.new(|cx| {
             Picker::uniform_list(delegate, window, cx)
-                .width(rems(36.))
+                .width(rems_from_px(metrics::HISTORY_WIDTH))
                 .max_height(Some(rems(22.).into()))
         });
         let subscription =
@@ -238,8 +239,8 @@ impl DatabasePanel {
             gpui::deferred(
                 div()
                     .absolute()
-                    .top(ui::Tab::container_height(cx))
-                    .right_2()
+                    .top(rems_from_px(metrics::TOOLBAR_HEIGHT + 6.))
+                    .right(rems_from_px(metrics::STATUS_BAR_PADDING_X))
                     .occlude()
                     .elevation_3(cx)
                     .child(picker.clone()),
@@ -373,7 +374,7 @@ impl PickerDelegate for HistoryDelegate {
         ix: usize,
         selected: bool,
         _window: &mut Window,
-        _cx: &mut Context<Picker<Self>>,
+        cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         let entry = self.entries.get(*self.matches.get(ix)?)?;
         let (summary, colour) = match &entry.outcome {
@@ -398,6 +399,7 @@ impl PickerDelegate for HistoryDelegate {
                         .child(
                             Label::new(first_line(&entry.sql))
                                 .size(LabelSize::Small)
+                                .buffer_font(cx)
                                 .truncate(),
                         )
                         .child(Label::new(summary).size(LabelSize::XSmall).color(colour)),
@@ -422,11 +424,12 @@ impl PickerDelegate for HistoryDelegate {
         let connection = self.connection.0.clone();
         Some(
             h_flex()
-                .p_1p5()
+                .px(rems_from_px(metrics::HISTORY_FOOTER_PADDING_X))
+                .py(rems_from_px(metrics::HISTORY_FOOTER_PADDING_Y))
                 .gap_2()
                 .justify_between()
                 .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
+                .border_color(cx.theme().colors().border)
                 .child(
                     Label::new(
                         "Kept on this machine only. Enter inserts; with the secondary key it runs.",
@@ -436,7 +439,10 @@ impl PickerDelegate for HistoryDelegate {
                 )
                 .child(
                     Button::new("database-history-clear", "Clear History")
-                        .label_size(LabelSize::Small)
+                        .style(ButtonStyle::Outlined)
+                        .size(ButtonSize::Compact)
+                        .color(Color::Error)
+                        .label_size(LabelSize::XSmall)
                         .on_click(cx.listener(move |picker, _event, _window, cx| {
                             panel
                                 .update(cx, |panel, cx| panel.clear_history(connection.clone(), cx))

@@ -751,3 +751,28 @@ mod steppers {
         );
     }
 }
+
+mod panel_colours {
+    use gpui::TestAppContext;
+    use ui::ActiveTheme as _;
+
+    use crate::{card_border, card_fill, ring_progress, ring_track, surface_border, surface_fill};
+
+    /// The panel is the theme's panel surface with the editor's fill for its
+    /// cards, so both appearances follow the theme and none is a tint of white or
+    /// black.
+    #[gpui::test]
+    async fn the_panel_and_its_cards_take_their_fills_from_the_theme(cx: &mut TestAppContext) {
+        super::tray_init(cx);
+        cx.update(|cx| {
+            let colors = cx.theme().colors().clone();
+            assert_eq!(surface_fill(cx), colors.panel_background);
+            assert_eq!(surface_border(cx), colors.border_selected);
+            assert_eq!(card_fill(cx), colors.editor_background);
+            assert_eq!(card_border(cx), colors.border);
+            assert_eq!(ring_track(cx), colors.element_background);
+            assert_eq!(ring_progress(cx), colors.text_muted);
+            assert_eq!(card_fill(cx).a, 1., "a card is an opaque surface");
+        });
+    }
+}

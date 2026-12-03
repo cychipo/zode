@@ -16,7 +16,8 @@ use container::resource::row_key;
 use container::{Resource, ResourceKind};
 use gpui::{Entity, WeakEntity, Window};
 use terminal_view::TerminalView;
-use ui::{Tab, prelude::*};
+use ui::design_metrics::container as metrics;
+use ui::prelude::*;
 use workspace::Workspace;
 
 use crate::container_panel::ContainerPanel;
@@ -336,15 +337,16 @@ impl ContainerPanel {
         h_flex()
             .debug_selector(|| "container-detail-header".into())
             .flex_none()
-            .h(Tab::container_height(cx))
-            .px_2()
-            .gap_1p5()
+            .h(rems_from_px(metrics::DETAIL_HEADER_HEIGHT))
+            .px(rems_from_px(metrics::HEADER_PADDING_X))
+            .gap(px(metrics::HEADER_GAP))
             .justify_between()
+            .bg(cx.theme().colors().panel_background)
             .border_b_1()
             .border_color(cx.theme().colors().border)
             .child(
                 h_flex()
-                    .gap_1p5()
+                    .gap(px(metrics::HEADER_GAP))
                     .min_w_0()
                     .child(
                         IconButton::new("container-detail-back", IconName::ArrowLeft)
@@ -356,12 +358,14 @@ impl ContainerPanel {
                     .child(crate::render::truncated_text(
                         "container-detail-name",
                         resource.name.clone(),
-                        Color::Default,
+                        crate::render::CellStyle::Name,
+                        cx,
                     ))
                     .when_some(subtitle, |element, subtitle| {
                         element.child(
                             Label::new(subtitle)
                                 .size(LabelSize::Small)
+                                .buffer_font(cx)
                                 .color(Color::Muted),
                         )
                     }),

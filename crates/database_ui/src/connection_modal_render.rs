@@ -6,18 +6,22 @@
 
 use crate::connection_modal::{ConnectionModal, Step, TestState};
 use crate::driver_registry::{self, CatalogueEntry};
-use gpui::{ClickEvent, Entity, Focusable as _, Render, Window};
-use ui::window_control;
+use gpui::{ClickEvent, Entity, Focusable as _, FontWeight, Render, Window};
 use ui::{
-    CommonAnimationExt as _, KeyBinding, ListItem, ListItemSpacing, Modal, ModalFooter,
-    ModalHeader, ProgressBar, Section, Tooltip, prelude::*,
+    Chip, CommonAnimationExt as _, KeyBinding, ListItem, ListSubHeader, Modal, ModalFooter,
+    ModalHeader, ProgressBar, Section, Tooltip, brand_text_secondary, prelude::*,
 };
 use ui_input::InputField;
 
 /// Wide enough for a description to sit on one line beside its name, which is
 /// the whole reason the descriptions are there.
-const DIALOG_WIDTH: Rems = rems(40.);
-const TITLE_BAR_HEIGHT: Rems = rems(2.25);
+const DIALOG_WIDTH: f32 = 600.;
+const TITLE_BAR_HEIGHT: f32 = 38.;
+const TITLE_BAR_PADDING_X: f32 = 14.;
+const ENGINE_ROW_HEIGHT: f32 = 44.;
+const ENGINE_ROW_RADIUS: f32 = 9.;
+const ENGINE_TILE_SIZE: f32 = 30.;
+const ENGINE_TILE_RADIUS: f32 = 8.;
 const OTHER_WAYS_HEIGHT: Rems = rems(2.5);
 const DIALOG_MAX_HEIGHT: Rems = rems(40.);
 /// About seven rows. Past that the list scrolls rather than the dialog growing
@@ -33,9 +37,10 @@ impl Render for ConnectionModal {
         div()
             .key_context("DatabaseConnectionModal")
             .track_focus(&self.focus_handle)
+            .debug_selector(|| "database-dialog".into())
             .elevation_3(cx)
             .occlude()
-            .w(DIALOG_WIDTH)
+            .w(rems_from_px(DIALOG_WIDTH))
             .max_h(DIALOG_MAX_HEIGHT)
             .on_action(cx.listener(|this, _: &menu::Cancel, _window, cx| this.cancel(cx)))
             .on_action(
@@ -65,75 +70,39 @@ impl Render for ConnectionModal {
     }
 }
 
-/// The group the title bar's dots share, so hovering one shows all three.
-const TITLE_BAR_CONTROLS: &str = "database-dialog-controls";
-
 impl ConnectionModal {
-    /// A macOS-style title bar, matching the floating window: the dots on the
-    /// left and the step's name centred over the dialog.
-    ///
-    /// Only red does anything. A dialog has nothing to minimise and nothing to
-    /// fill the screen with, so the other two are drawn as macOS draws a
-    /// control a window does not offer -- greyed, and inert.
+    /// The bar over the dialog: the step's name in muted type on the editor fill,
+    /// and the close button at the right.
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let title: SharedString = match self.engine() {
             Some(engine) => format!("New {} Connection", engine.name).into(),
             None => "New Connection".into(),
         };
-        let status = cx.theme().status();
-        let side = px(56.);
+        let colors = cx.theme().colors();
         h_flex()
-            .h(TITLE_BAR_HEIGHT)
+            .debug_selector(|| "database-title-bar".into())
+            .h(rems_from_px(TITLE_BAR_HEIGHT))
             .flex_none()
-            .px_3()
-            .bg(cx.theme().colors().title_bar_background)
+            .px(rems_from_px(TITLE_BAR_PADDING_X))
+            .bg(colors.editor_background)
             .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
+            .border_color(colors.border)
             .child(
-                h_flex()
-                    .group(TITLE_BAR_CONTROLS)
-                    .w(side)
-                    .flex_none()
-                    .gap_2()
-                    .child(window_control(
-                        "database-dialog-close",
-                        TITLE_BAR_CONTROLS,
-                        status.error,
-                        IconName::Close,
-                        Tooltip::text("Cancel"),
-                        Some(Box::new(cx.listener(
-                            |this, _: &ClickEvent, _window, cx| this.cancel(cx),
-                        ))),
-                        cx,
-                    ))
-                    .child(window_control(
-                        "database-dialog-minimise",
-                        TITLE_BAR_CONTROLS,
-                        status.warning,
-                        IconName::Dash,
-                        Tooltip::text("Not available in a dialog"),
-                        None,
-                        cx,
-                    ))
-                    .child(window_control(
-                        "database-dialog-maximise",
-                        TITLE_BAR_CONTROLS,
-                        status.success,
-                        IconName::Maximize,
-                        Tooltip::text("Not available in a dialog"),
-                        None,
-                        cx,
-                    )),
+                Label::new(title)
+                    .size(LabelSize::Small)
+                    .weight(FontWeight::MEDIUM)
+                    .color(Color::Muted)
+                    .truncate(),
             )
             .child(
-                h_flex().flex_1().min_w_0().justify_center().child(
-                    Label::new(title)
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .truncate(),
+                div().ml_auto().child(
+                    IconButton::new("database-dialog-close", IconName::Close)
+                        .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
+                        .tooltip(Tooltip::text("Cancel"))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| this.cancel(cx))),
                 ),
             )
-            .child(div().w(side).flex_none())
     }
 }
 
@@ -187,14 +156,8 @@ impl ConnectionModal {
         let mut list: Vec<AnyElement> = Vec::new();
         for (group, members) in groups.iter() {
             list.push(
-                h_flex()
-                    .h(rems(1.75))
-                    .px(DynamicSpacing::Base06.rems(cx))
-                    .child(
-                        Label::new(group.clone())
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
+                ListSubHeader::new(group.clone())
+                    .inset(true)
                     .into_any_element(),
             );
             for (index, engine) in members {
@@ -242,7 +205,7 @@ impl ConnectionModal {
         Modal::new("database-picker", None)
             .header(
                 ModalHeader::new()
-                    .child(Headline::new(headline).size(HeadlineSize::Small))
+                    .child(Headline::new(headline).size(HeadlineSize::Medium))
                     .description(description),
             )
             .section(Section::new().child(self.search_editor.clone()))
@@ -274,10 +237,15 @@ impl ConnectionModal {
             Color::Muted
         };
 
-        ListItem::new(("database-engine", index))
-            .spacing(ListItemSpacing::Dense)
-            .toggle_state(selected)
-            .start_slot(
+        let tile = h_flex()
+            .size(rems_from_px(ENGINE_TILE_SIZE))
+            .flex_none()
+            .justify_center()
+            .rounded(px(ENGINE_TILE_RADIUS))
+            .bg(cx.theme().colors().element_background)
+            .border_1()
+            .border_color(cx.theme().colors().border_selected)
+            .child(
                 Icon::new(IconName::Database)
                     .size(IconSize::Small)
                     .color(if installed {
@@ -285,7 +253,13 @@ impl ConnectionModal {
                     } else {
                         Color::Muted
                     }),
-            )
+            );
+
+        ListItem::new(("database-engine", index))
+            .inset(true)
+            .menu_entry(ENGINE_ROW_HEIGHT, ENGINE_ROW_RADIUS)
+            .toggle_state(selected)
+            .start_slot(tile)
             .child(
                 v_flex()
                     .when(index == 0, |column| {
@@ -296,11 +270,15 @@ impl ConnectionModal {
                     // its ellipsis.
                     .flex_1()
                     .min_w_0()
-                    .py_1()
-                    .child(Label::new(engine.name.clone()).color(text).truncate())
+                    .child(
+                        Label::new(engine.name.clone())
+                            .weight(FontWeight::MEDIUM)
+                            .color(text)
+                            .truncate(),
+                    )
                     .child(
                         Label::new(engine.description.clone())
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Custom(rems_from_px(11.5)))
                             .color(Color::Muted)
                             .truncate(),
                     ),
@@ -341,7 +319,7 @@ impl ConnectionModal {
                         } else {
                             "No Driver"
                         };
-                        element.child(Label::new(text).size(LabelSize::XSmall).color(Color::Muted))
+                        element.child(Chip::new(text))
                     }),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -365,7 +343,7 @@ impl ConnectionModal {
             .px(DynamicSpacing::Base12.rems(cx))
             .gap_2()
             .border_t_1()
-            .border_color(cx.theme().colors().border_variant)
+            .border_color(cx.theme().colors().border)
             .child(
                 Label::new("Or connect from")
                     .size(LabelSize::Small)
@@ -376,6 +354,10 @@ impl ConnectionModal {
                     .gap_1()
                     .child(
                         Button::new("database-import-url", "Import from URL…")
+                            .style(ButtonStyle::Subtle)
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::Small)
+                            .color(Color::Custom(brand_text_secondary(cx)))
                             .start_icon(Icon::new(IconName::Link).size(IconSize::Small))
                             .on_click(cx.listener(|this, _event, window, cx| {
                                 this.import_from_url(window, cx);
@@ -386,6 +368,10 @@ impl ConnectionModal {
                     // be one more thing to dismiss.
                     .child(
                         Button::new("database-open-file", "Open File…")
+                            .style(ButtonStyle::Subtle)
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::Small)
+                            .color(Color::Custom(brand_text_secondary(cx)))
                             .start_icon(Icon::new(IconName::File).size(IconSize::Small))
                             .on_click(cx.listener(|this, _event, window, cx| {
                                 this.cancel(cx);
@@ -397,6 +383,10 @@ impl ConnectionModal {
                     )
                     .child(
                         Button::new("database-open-folder", "Open Folder…")
+                            .style(ButtonStyle::Subtle)
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::Small)
+                            .color(Color::Custom(brand_text_secondary(cx)))
                             .start_icon(Icon::new(IconName::Folder).size(IconSize::Small))
                             .on_click(cx.listener(|this, _event, window, cx| {
                                 this.cancel(cx);
@@ -434,7 +424,7 @@ impl ConnectionModal {
                 )
                 .child(
                     Button::new("database-picker-continue", label)
-                        .style(ButtonStyle::Filled)
+                        .style(ButtonStyle::Brand)
                         .when_some(icon, |button, icon| {
                             button.start_icon(Icon::new(icon).size(IconSize::Small))
                         })
@@ -502,7 +492,7 @@ impl ConnectionModal {
                         )
                         .child(
                             Button::new("database-form-save-connect", "Save & Connect")
-                                .style(ButtonStyle::Filled)
+                                .style(ButtonStyle::Brand)
                                 .disabled(!filling)
                                 .key_binding(self.confirm_hint(cx))
                                 .on_click(cx.listener(|this, _event, window, cx| {
@@ -679,6 +669,7 @@ impl ConnectionModal {
                             .child(
                                 Label::new(label.to_string())
                                     .size(LabelSize::Small)
+                                    .weight(FontWeight::MEDIUM)
                                     .color(Color::Muted),
                             )
                             .child(input)

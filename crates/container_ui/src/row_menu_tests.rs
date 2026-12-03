@@ -541,6 +541,30 @@ mod menus {
     }
 
     #[gpui::test]
+    async fn the_entries_that_stop_or_remove_are_drawn_as_destructive(cx: &mut TestAppContext) {
+        let (panel, _backend, cx) = panel_holding(fleet(), cx);
+        let weak = panel.downgrade();
+        let targets = vec![container("web", RunState::Running)];
+        let items = vec![
+            MenuItem::Act(ResourceAction::Stop),
+            MenuItem::Act(ResourceAction::Pause),
+            MenuItem::CopyName,
+            MenuItem::Remove,
+        ];
+        let menu = cx.update(|window, cx| {
+            ui::ContextMenu::build(window, cx, move |menu, _, _| {
+                render_items(menu, &items, &targets, &weak)
+            })
+        });
+        menu.update_in(cx, |menu, _, _| {
+            assert_eq!(menu.entry_destructive("Stop"), Some(true));
+            assert_eq!(menu.entry_destructive("Remove\u{2026}"), Some(true));
+            assert_eq!(menu.entry_destructive("Pause"), Some(false));
+            assert_eq!(menu.entry_destructive("Copy Name"), Some(false));
+        });
+    }
+
+    #[gpui::test]
     async fn the_copy_entries_put_the_right_text_on_the_clipboard(cx: &mut TestAppContext) {
         let (panel, _backend, cx) = panel_holding(fleet(), cx);
         let rows = vec![

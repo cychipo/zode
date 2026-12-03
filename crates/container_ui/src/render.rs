@@ -3,14 +3,16 @@ use container::{BackendKind, ContainerError, Resource, ResourceAction, ResourceK
 use gpui::{
     Anchor, AnyElement, App, Context, MouseButton, MouseDownEvent, PathPromptOptions, Window,
 };
+use ui::design_metrics::container as metrics;
 use ui::{
-    Banner, CommonAnimationExt as _, ContextMenu, Indicator, PopoverMenu, Severity, Tab, TabBar,
-    Table, prelude::*,
+    Banner, CommonAnimationExt as _, ContextMenu, Indicator, PopoverMenu, Severity, Table,
+    prelude::*,
 };
 
 use crate::compose_actions::{ComposeContext, is_service_row, with_services};
 use crate::compose_render::render_compose_trailing;
 use crate::container_panel::{Busy, ContainerPanel, ListState};
+use crate::segments::{Segment, segmented_control};
 use crate::terminal::TerminalIntent;
 
 impl ContainerPanel {
@@ -95,28 +97,37 @@ impl ContainerPanel {
     /// One bar: which engine on the left, which kind in the middle, what can be
     /// done to the list on the right.
     ///
-    /// A `TabBar` rather than three rows of look-alike buttons. The engine and
-    /// the kind are different questions -- *which daemon* and *what am I looking
-    /// at* -- and the previous header asked both with identical buttons sitting
-    /// side by side, so neither read as a group. `TabBar` already draws the two
-    /// dividers that separate its start and end slots from the tabs, which is
-    /// exactly the separation those two questions wanted.
+    /// A segmented control rather than three rows of look-alike buttons. The
+    /// engine and the kind are different questions -- *which daemon* and *what
+    /// am I looking at* -- and the previous header asked both with identical
+    /// buttons sitting side by side, so neither read as a group. The engine is a
+    /// menu button; the kind is the segmented control beside it.
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut bar = TabBar::new("container-header").start_child(self.render_engine_picker(cx));
+        let mut bar = h_flex()
+            .flex_none()
+            .w_full()
+            .h(rems_from_px(metrics::LIST_HEADER_HEIGHT))
+            .px(rems_from_px(metrics::HEADER_PADDING_X))
+            .gap(px(metrics::HEADER_GAP))
+            .bg(cx.theme().colors().panel_background)
+            .border_b_1()
+            .border_color(cx.theme().colors().border)
+            .child(self.render_engine_picker(cx));
         // Said outright in a remote window: the same engine names mean a
         // different machine there, and nothing else on the bar says which.
         if let Some(host) = self.host_name() {
-            bar = bar.start_child(
+            bar = bar.child(
                 Label::new(format!("on {host}"))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             );
         }
         if let Some(picker) = self.render_config_picker(cx) {
-            bar = bar.start_child(picker);
+            bar = bar.child(picker);
         }
-        bar.children(self.render_kind_tabs(cx))
-            .end_child(self.render_tools(cx))
+        bar.child(self.render_kind_tabs(cx))
+            .child(div().flex_1())
+            .child(self.render_tools(cx))
             .into_any_element()
     }
 
@@ -143,6 +154,7 @@ impl ContainerPanel {
         PopoverMenu::new("container-engine-picker")
             .trigger_with_tooltip(
                 Button::new("container-engine-trigger", active.label())
+                    .style(ButtonStyle::Outlined)
                     .label_size(LabelSize::Small)
                     .start_icon(
                         Icon::new(engine_icon(active))
@@ -208,6 +220,7 @@ impl ContainerPanel {
             PopoverMenu::new("container-config-picker")
                 .trigger_with_tooltip(
                     Button::new("container-config-trigger", source.label)
+                        .style(ButtonStyle::Outlined)
                         .label_size(LabelSize::Small)
                         .start_icon(
                             Icon::new(IconName::Settings)
@@ -289,47 +302,30 @@ impl ContainerPanel {
         )
     }
 
-    /// One tab per kind the engine actually lists.
-    ///
-    /// `TabPosition` is set so the bar draws its own separators; without it every
-    /// tab claims to be first and the selected one loses its shoulders.
-    fn render_kind_tabs(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let kinds = self.available_kinds();
-        let last = kinds.len().saturating_sub(1);
-        let selected = kinds.iter().position(|kind| *kind == self.active_kind);
-        kinds
+    /// One segment per kind the engine actually lists.
+    fn render_kind_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let segments = self
+            .available_kinds()
             .iter()
             .copied()
-            .enumerate()
-            .map(|(index, kind)| {
-                let active = kind == self.active_kind;
-                let position = if index == 0 {
-                    ui::TabPosition::First
-                } else if index == last {
-                    ui::TabPosition::Last
-                } else {
-                    ui::TabPosition::Middle(
-                        selected
-                            .map_or(std::cmp::Ordering::Greater, |selected| index.cmp(&selected)),
-                    )
-                };
-                Tab::new(("container-kind", kind as usize))
-                    .position(position)
-                    .toggle_state(active)
-                    .start_slot(
-                        Icon::new(kind_icon(kind))
-                            .size(IconSize::XSmall)
-                            .color(if active { Color::OnBrand } else { Color::Muted }),
-                    )
-                    .child(
-                        Label::new(kind.label())
-                            .size(LabelSize::Small)
-                            .color(if active { Color::OnBrand } else { Color::Muted }),
-                    )
-                    .on_click(cx.listener(move |this, _, _window, cx| this.choose_kind(kind, cx)))
-                    .into_any_element()
+            .map(|kind| Segment {
+                id: ("container-kind", kind as usize).into(),
+                label: kind.label().into(),
+                selected: kind == self.active_kind,
+                disabled: false,
+                on_click: Box::new(
+                    cx.listener(move |this, _, _window, cx| this.choose_kind(kind, cx)),
+                ),
             })
-            .collect()
+            .collect();
+        div()
+            .ml_2()
+            .child(segmented_control(
+                segments,
+                metrics::LIST_SEGMENT_HEIGHT,
+                cx,
+            ))
+            .into_any_element()
     }
 
     /// How many rows there are, and what can be done to all of them.
@@ -358,11 +354,23 @@ impl ContainerPanel {
         };
         h_flex()
             .gap_0p5()
+            .items_center()
             .when_some(count, |element, count| {
+                let colors = cx.theme().colors();
                 element.child(
                     div()
                         .mr_1()
-                        .child(Label::new(count).size(LabelSize::Small).color(Color::Muted)),
+                        .px(rems_from_px(metrics::COUNT_PADDING_X))
+                        .py_px()
+                        .rounded(px(ui::design_metrics::badge::COUNT_RADIUS))
+                        .bg(colors.element_background)
+                        .border_1()
+                        .border_color(colors.border_selected)
+                        .child(
+                            Label::new(count)
+                                .size(LabelSize::Small)
+                                .color(Color::Custom(ui::brand_text_secondary(cx))),
+                        ),
                 )
             })
             .child(
@@ -659,7 +667,10 @@ impl ContainerPanel {
         // `Table` is built with a column count, so an unused trailing column
         // would be a blank stripe down every row.
         let column_count = columns.len() + usize::from(has_trailing);
-        let mut header: Vec<SharedString> = columns.iter().map(|name| (*name).into()).collect();
+        let mut header: Vec<SharedString> = columns
+            .iter()
+            .map(|name| name.to_uppercase().into())
+            .collect();
         if has_trailing {
             header.push("".into());
         }
@@ -703,7 +714,7 @@ impl ContainerPanel {
             ))
             .child(
                 Table::new(column_count)
-                    .striped()
+                    .row_height(metrics::ROW_HEIGHT)
                     .interactable(&self.list_scroll)
                     .map_row(move |(index, row), _window, cx| {
                         let Some(resource) = clickable.get(index).cloned() else {
@@ -756,11 +767,11 @@ impl ContainerPanel {
                             .into_any_element()
                     })
                     .header(header)
-                    .uniform_list("container-list", count, move |range, _window, _cx| {
+                    .uniform_list("container-list", count, move |range, _window, cx| {
                         range
                             .filter_map(|index| Some((index, resources.get(index)?)))
                             .map(|(index, resource)| {
-                                let mut cells = render_row(resource, columns);
+                                let mut cells = render_row(resource, columns, cx);
                                 let busy = busy_rows.get(&row_key(resource)).copied();
                                 let compose = compose_contexts
                                     .as_ref()
@@ -848,7 +859,7 @@ fn error_banner(
         .into_any_element()
 }
 
-pub(crate) fn render_row(resource: &Resource, columns: &[&str]) -> Vec<AnyElement> {
+pub(crate) fn render_row(resource: &Resource, columns: &[&str], cx: &App) -> Vec<AnyElement> {
     let detail = |label: &str| {
         resource
             .detail
@@ -868,15 +879,29 @@ pub(crate) fn render_row(resource: &Resource, columns: &[&str]) -> Vec<AnyElemen
                 .child(truncated_text(
                     cell_id(resource, column),
                     resource.name.clone(),
-                    Color::Default,
+                    CellStyle::Name,
+                    cx,
                 ))
                 .into_any_element(),
             "Name" => truncated_text(
                 cell_id(resource, column),
                 resource.name.clone(),
-                Color::Default,
+                CellStyle::Name,
+                cx,
             ),
-            other => truncated_text(cell_id(resource, column), detail(other), Color::Muted),
+            // The columns that hold a reference or an address read as code.
+            "Image" | "Ports" | "Mountpoint" => truncated_text(
+                cell_id(resource, column),
+                detail(column),
+                CellStyle::Code,
+                cx,
+            ),
+            other => truncated_text(
+                cell_id(resource, column),
+                detail(other),
+                CellStyle::Plain,
+                cx,
+            ),
         })
         .collect()
 }
@@ -885,29 +910,40 @@ fn cell_id(resource: &Resource, column: &str) -> SharedString {
     format!("container-cell-{}-{column}", row_key(resource)).into()
 }
 
+/// How a cell's text is set: the name stands out, a reference reads as code,
+/// the rest is quiet.
+#[derive(Clone, Copy)]
+pub(crate) enum CellStyle {
+    Name,
+    Code,
+    Plain,
+}
+
 /// Text that is cut with an ellipsis when its column is too narrow, and shows
 /// all of itself on hover: container and image names are routinely longer than
 /// the column, and the end is often the part that tells two of them apart.
 pub(crate) fn truncated_text(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
-    color: Color,
+    style: CellStyle,
+    cx: &App,
 ) -> AnyElement {
     let text = text.into();
     if text.is_empty() {
         return div().into_any_element();
     }
     let tooltip = text.clone();
+    let label = Label::new(text).size(LabelSize::Small).truncate();
+    let label = match style {
+        CellStyle::Name => label.weight(gpui::FontWeight::MEDIUM),
+        CellStyle::Code => label.buffer_font(cx).color(Color::Muted),
+        CellStyle::Plain => label.color(Color::Custom(ui::brand_text_secondary(cx))),
+    };
     div()
         .id(id)
         .min_w_0()
         .overflow_hidden()
-        .child(
-            Label::new(text)
-                .size(LabelSize::Small)
-                .color(color)
-                .truncate(),
-        )
+        .child(label)
         .tooltip(move |_window, cx| ui::Tooltip::simple(tooltip.clone(), cx))
         .into_any_element()
 }
@@ -918,20 +954,27 @@ pub(crate) fn truncated_text(
 /// A container whose state word this crate does not recognise gets no dot rather
 /// than a grey one: a wrong dot beside a running container is worse than none.
 pub(crate) fn state_dot(state: RunState) -> impl IntoElement {
-    let colour = match state {
+    h_flex()
+        .w_3()
+        .justify_center()
+        .when_some(state_dot_colour(state), |element, colour| {
+            element.child(if state == RunState::Running {
+                Indicator::dot().color(colour).glow()
+            } else {
+                Indicator::dot().color(colour)
+            })
+        })
+}
+
+fn state_dot_colour(state: RunState) -> Option<Color> {
+    match state {
         RunState::Running => Some(Color::Success),
         // Not green: a paused container answers nothing, and a green dot beside
         // one would send somebody looking for the fault elsewhere.
         RunState::Paused => Some(Color::Warning),
         RunState::Stopped => Some(Color::Muted),
         RunState::Unknown => None,
-    };
-    h_flex()
-        .w_3()
-        .justify_center()
-        .when_some(colour, |element, colour| {
-            element.child(Indicator::dot().color(colour))
-        })
+    }
 }
 
 /// Everything the row can be asked to do: lifecycle buttons, then the two
@@ -1159,5 +1202,18 @@ impl Render for ContainerPanel {
             .font(ui_font)
             .size_full()
             .child(self.render_contents(window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dot_is_green_for_running_amber_for_paused_muted_for_stopped_and_absent_otherwise() {
+        assert_eq!(state_dot_colour(RunState::Running), Some(Color::Success));
+        assert_eq!(state_dot_colour(RunState::Paused), Some(Color::Warning));
+        assert_eq!(state_dot_colour(RunState::Stopped), Some(Color::Muted));
+        assert_eq!(state_dot_colour(RunState::Unknown), None);
     }
 }

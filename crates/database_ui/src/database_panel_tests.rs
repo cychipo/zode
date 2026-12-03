@@ -1089,6 +1089,32 @@ fn bounds_of(
         .unwrap_or_else(|| panic!("{selector} must be drawn"))
 }
 
+/// The dialog is the design's 600px card under a 38px title bar, at the
+/// design's 16px UI size.
+#[gpui::test]
+async fn the_dialog_is_600_wide_under_a_38px_title_bar(cx: &mut TestAppContext) {
+    let (_modal, cx) = drawn_dialog(cx).await;
+    cx.update(|_, cx| {
+        use gpui::UpdateGlobal as _;
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(settings::FontSize(16.));
+            });
+        });
+    });
+    draw_again(cx);
+
+    let dialog = bounds_of(cx, "database-dialog");
+    assert_eq!(dialog.size.width, gpui::px(600.));
+    let title_bar = bounds_of(cx, "database-title-bar");
+    assert_eq!(title_bar.size.height, gpui::px(38.));
+    assert_eq!(
+        title_bar.size.width,
+        dialog.size.width - gpui::px(2.),
+        "the bar spans the card inside its 1px border"
+    );
+}
+
 /// An engine row's name and description sat in a column that was given no
 /// width of its own, so the row squeezed it to nothing and both labels drew
 /// as a lone ellipsis.
@@ -8302,4 +8328,16 @@ mod grid_editing_ui {
         assert!(page_is_shown(&panel, cx));
         assert_eq!(staged(&panel, cx).len(), 1);
     }
+}
+
+/// The empty page puts its icon in a 52 pixel tile, as the design draws it.
+#[gpui::test]
+async fn with_no_connections_the_panel_draws_a_52_pixel_icon_tile(cx: &mut TestAppContext) {
+    let (_workspace, _panel, cx) = workspace_with_panel(cx).await;
+    cx.run_until_parked();
+
+    let tile = cx
+        .debug_bounds("database-empty-tile")
+        .expect("a panel with no connections draws the empty page");
+    assert_eq!(tile.size, gpui::size(gpui::px(52.), gpui::px(52.)));
 }
