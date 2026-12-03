@@ -65,7 +65,7 @@ impl<'a> CommitAvatar<'a> {
     }
 
     pub fn render(&'a self, window: &mut Window, cx: &mut App) -> AnyElement {
-        let border_color = cx.theme().colors().border_variant;
+        let border_color = cx.theme().colors().border_selected;
         let border_width = px(1.);
 
         match self.avatar(window, cx) {
@@ -80,7 +80,7 @@ impl<'a> CommitAvatar<'a> {
                     .rounded_full()
                     .border(border_width)
                     .border_color(border_color)
-                    .bg(cx.theme().colors().element_disabled)
+                    .bg(cx.theme().colors().element_background)
                     .child(
                         Icon::new(IconName::Person)
                             .color(Color::Muted)

@@ -1,7 +1,7 @@
 use github::{PullRequest, PullRequestStateFilter};
-use gpui::{Context, IntoElement, Render, Window};
+use gpui::{Context, IntoElement, Render, Window, px};
 use time::OffsetDateTime;
-use ui::{Chip, prelude::*};
+use ui::{Chip, brand_text_secondary, design_metrics::github as metrics, prelude::*};
 
 use crate::issues::{ListLoad, updated_label};
 use crate::pull_requests::pr_labels::{
@@ -19,6 +19,21 @@ const STATES: [(PullRequestStateFilter, &str); 4] = [
 
 fn small(text: impl Into<SharedString>, color: Color) -> Label {
     Label::new(text).size(LabelSize::Small).color(color)
+}
+
+/// A state, a check result or a review decision as the design's pill: a raised fill and a
+/// control-coloured hairline around text in the state's own colour.
+fn pill(text: impl Into<SharedString>, color: Color, cx: &App) -> impl IntoElement {
+    let colors = cx.theme().colors();
+    div()
+        .flex_none()
+        .px(px(8.))
+        .py(px(1.))
+        .rounded(px(metrics::PILL_RADIUS))
+        .border_1()
+        .border_color(colors.border_selected)
+        .bg(colors.element_background)
+        .child(Label::new(text).size(LabelSize::XSmall).color(color))
 }
 
 impl PullRequestList {
@@ -69,36 +84,44 @@ impl PullRequestList {
         h_flex()
             .id(("github-pr-row", number as usize))
             .w_full()
-            .gap_2()
-            .px_1()
-            .py_0p5()
-            .rounded_sm()
+            .h(px(metrics::PULL_REQUEST_ROW_HEIGHT))
+            .flex_none()
+            .gap(px(metrics::ISSUE_ROW_GAP))
+            .px(px(metrics::ISSUE_ROW_PADDING_X))
+            .border_b_1()
+            .border_color(cx.theme().colors().border_variant)
             .cursor_pointer()
-            .hover(|row| row.bg(cx.theme().colors().element_hover))
+            .hover(|row| row.bg(cx.theme().colors().ghost_element_hover))
             .on_click(
                 cx.listener(move |this, _, window, cx| this.open_pull_request(number, window, cx)),
             )
-            .child(small(format!("#{number}"), Color::Muted))
+            .child(small(format!("#{number}"), Color::Muted).buffer_font(cx))
             .child(
-                Label::new(reveal_hidden_characters(&pull_request.title).into_owned()).truncate(),
+                Label::new(reveal_hidden_characters(&pull_request.title).into_owned())
+                    .weight(gpui::FontWeight::MEDIUM)
+                    .truncate(),
             )
             .when(pull_request.is_draft, |row| row.child(Chip::new("Draft")))
-            .child(small(branches_label(pull_request), Color::Muted))
+            .child(
+                small(branches_label(pull_request), Color::Muted)
+                    .size(LabelSize::Caption)
+                    .buffer_font(cx),
+            )
             .child(div().flex_1())
             .when_some(pull_request.checks, |row, checks| {
                 let (text, color) = checks_label(checks);
-                row.child(small(text, color))
+                row.child(pill(text, color, cx))
             })
             .when_some(pull_request.review_decision, |row, decision| {
                 let (text, color) = review_decision_label(decision);
-                row.child(small(text, color))
+                row.child(pill(text, color, cx))
             })
             .when(!pull_request.is_draft, |row| {
-                row.child(small(state, state_color))
+                row.child(pill(state, state_color, cx))
             })
             .child(small(
                 login_label(pull_request.author.as_deref()),
-                Color::Muted,
+                Color::Custom(brand_text_secondary(cx)),
             ))
             .child(small(
                 updated_label(&pull_request.updated_at, now),
@@ -127,7 +150,7 @@ impl Render for PullRequestList {
         let loading_more = *self.load_state() == ListLoad::LoadingMore;
         v_flex()
             .size_full()
-            .gap_1()
+            .gap_2()
             .child(self.render_filters(cx))
             .when(self.mine().is_some(), |column| {
                 column.child(small(
@@ -137,11 +160,10 @@ impl Render for PullRequestList {
             })
             .when_some(status, |column, status| column.child(status))
             .child(
-                v_flex()
+                crate::github_view_render::well(cx)
                     .id("github-pr-rows")
-                    .flex_1()
                     .overflow_y_scroll()
-                    .children(rows)
+                    .child(v_flex().children(rows))
                     .when(self.has_more(), |column| {
                         column.child(
                             Button::new(

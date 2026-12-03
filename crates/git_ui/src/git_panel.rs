@@ -6,9 +6,7 @@ use crate::git_panel_settings::GitPanelScrollbarAccessor;
 use crate::project_diff::{self, BranchDiff, Diff, ProjectDiff};
 use crate::remote_output::{self, RemoteAction};
 use crate::{branch_picker, picker_prompt, render_remote_button};
-use crate::{
-    file_history_view::FileHistoryView, git_panel_settings::GitPanelSettings, git_status_icon,
-};
+use crate::{file_history_view::FileHistoryView, git_panel_settings::GitPanelSettings};
 use alacritty_terminal::vte::ansi;
 use anyhow::Context as _;
 use askpass::AskPassDelegate;
@@ -35,9 +33,9 @@ use git::{
 };
 use gpui::{
     Action, Anchor, AsyncWindowContext, Bounds, ClickEvent, DismissEvent, Entity, EventEmitter,
-    FocusHandle, Focusable, KeyContext, MouseButton, MouseDownEvent, Point, PromptLevel,
-    ScrollStrategy, Subscription, Task, TextStyle, UniformListScrollHandle, WeakEntity, actions,
-    anchored, deferred, point, size, uniform_list,
+    FocusHandle, Focusable, FontWeight, KeyContext, MouseButton, MouseDownEvent, Point,
+    PromptLevel, ScrollStrategy, Subscription, Task, TextStyle, UniformListScrollHandle,
+    WeakEntity, actions, anchored, deferred, point, size, uniform_list,
 };
 use itertools::Itertools;
 use language::{Buffer, File};
@@ -62,8 +60,9 @@ use strum::{IntoEnumIterator, VariantNames};
 use theme_settings::ThemeSettings;
 use time::OffsetDateTime;
 use ui::{
-    ButtonLike, Checkbox, ContextMenu, ElevationIndex, IndentGuideColors, PopoverMenu,
-    RenderedIndentGuide, ScrollAxes, Scrollbars, SplitButton, Tooltip, WithScrollbar, prelude::*,
+    ButtonLike, Checkbox, ContextMenu, ElevationIndex, FieldColors, IndentGuideColors, PopoverMenu,
+    RenderedIndentGuide, ScrollAxes, Scrollbars, Tooltip, WithScrollbar, button_lift_shadows,
+    design_metrics::commit_box, prelude::*,
 };
 use util::paths::PathStyle;
 use util::{ResultExt, TryFutureExt, maybe};
@@ -80,6 +79,7 @@ mod panel_section;
 mod render_commit_box;
 mod render_entries;
 mod render_header;
+mod status_letter;
 
 use graph_section::GraphSectionState;
 use panel_section::PanelSection;
@@ -208,16 +208,19 @@ fn git_panel_context_menu(
                 "Discard Tracked Changes",
                 RestoreTrackedFiles.boxed_clone(),
             )
+            .destructive_entry()
             .action_disabled_when(
                 !state.has_new_changes,
                 "Trash Untracked Files",
                 TrashUntrackedFiles.boxed_clone(),
             )
+            .destructive_entry()
             .action_disabled_when(
                 !state.has_discardable_changes,
                 "Discard All Changes…",
                 DiscardAllChanges.boxed_clone(),
             )
+            .destructive_entry()
             .separator()
             .entry(
                 if state.tree_view {
@@ -767,6 +770,12 @@ struct BulkStaging {
 const MAX_PANEL_EDITOR_LINES: usize = 6;
 
 const REPOSITORY_ROW_HEIGHT: Pixels = px(36.);
+/// The repository card is the design's r10 on the editor fill, inset 10 from the panel's edges.
+const REPOSITORY_CARD_RADIUS: f32 = 10.;
+const REPOSITORY_CARD_PADDING_LEFT: f32 = 12.;
+const REPOSITORY_LIST_INSET: f32 = 10.;
+const REPOSITORY_LIST_GAP: f32 = 4.;
+const PANEL_TITLE_PADDING_LEFT: f32 = 16.;
 /// Five rows of `RepositoryRow`.
 const MAX_REPOSITORY_ROWS_HEIGHT: Pixels = px(180.);
 /// A rescan of a small folder finishes in a frame, and an icon that spins for one frame reads as
@@ -776,12 +785,12 @@ const MIN_RELOAD_SPINNER: Duration = Duration::from_millis(500);
 const COMMITS_SECTION_DEFAULT_HEIGHT: Pixels = px(200.);
 const COMMITS_SECTION_MIN_HEIGHT: Pixels = px(80.);
 const COMMITS_SECTION_MAX_HEIGHT: Pixels = px(600.);
-/// The height of a row in any of the panel's lists.
+/// The height of a `Graph` row: `rems(1.75)`, the same unit a section header takes.
 ///
-/// In rems, so it tracks `ui_font_size` the way the `Changes` list and every section header already
-/// do — `rems(1.75)` is the unit all three already agree on. The `Commits` and `Graph` rows used to
-/// carry their own pixel constants, which pinned them to one density while the list directly above
-/// them grew with the font.
+/// In rems, so it tracks `ui_font_size`. The rows used to carry their own pixel constant, which
+/// pinned them to one density while the list directly above them grew with the font. The `Commits`
+/// rows are the design's own 30px (`commit_row::HEIGHT`), likewise in rems, so they follow the font
+/// too.
 fn panel_row_height(window: &Window) -> Pixels {
     rems(1.75).to_pixels(window.rem_size())
 }
@@ -4203,7 +4212,9 @@ impl GitPanel {
                 .context(self.focus_handle.clone())
                 .action(stage_title, ToggleStaged.boxed_clone())
                 .action(restore_title, git::RestoreFile::default().boxed_clone())
+                .destructive_entry()
                 .action("Discard All Changes…", DiscardAllChanges.boxed_clone())
+                .destructive_entry()
                 .action_disabled_when(
                     !is_created,
                     "Add to .gitignore",
@@ -4671,16 +4682,6 @@ impl Panel for GitPanel {
 
 impl PanelHeader for GitPanel {}
 
-pub fn panel_editor_container(_window: &mut Window, cx: &mut App) -> Div {
-    // Width-only: the commit editor sits above the file list and grows with its content, so
-    // forcing a full height here would make it swallow the list.
-    v_flex()
-        .w_full()
-        .gap(px(8.))
-        .p_2()
-        .bg(cx.theme().colors().editor_background)
-}
-
 pub(crate) fn panel_editor_style(monospace: bool, window: &Window, cx: &App) -> EditorStyle {
     let settings = ThemeSettings::get_global(cx);
 
@@ -4951,15 +4952,17 @@ impl RenderOnce for RepositoryRow {
             .id(("repository-row", repo_id.map_or(0, |id| id.0)))
             .h(REPOSITORY_ROW_HEIGHT)
             .w_full()
-            .px_2()
+            .pl(px(REPOSITORY_CARD_PADDING_LEFT))
+            .pr_2()
             .justify_between()
             .gap_1()
-            .when(is_active, |this| {
-                this.bg(cx.theme().colors().element_selected)
-            })
+            .rounded(px(REPOSITORY_CARD_RADIUS))
+            .border_1()
+            .border_color(cx.theme().colors().border)
+            .bg(cx.theme().colors().editor_background)
             .when_some(activate, |this, repo| {
                 this.cursor_pointer()
-                    .hover(|this| this.bg(cx.theme().colors().element_hover))
+                    .hover(|this| this.bg(cx.theme().colors().ghost_element_hover))
                     .tooltip(Tooltip::text("Switch Active Repository"))
                     .on_click(move |_, _, cx| {
                         // The same path the repository picker takes.

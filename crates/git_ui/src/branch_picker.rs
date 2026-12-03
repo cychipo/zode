@@ -85,7 +85,10 @@ pub fn popover(
     let (style, width) = if modal_style {
         (BranchListStyle::Modal, rems(34.))
     } else {
-        (BranchListStyle::Popover, rems(20.))
+        (
+            BranchListStyle::Popover,
+            rems_from_px(ui::design_metrics::branch_picker::POPOVER_WIDTH),
+        )
     };
 
     cx.new(|cx| {
@@ -1014,19 +1017,23 @@ impl PickerDelegate for BranchListDelegate {
 
         let entry_title = match entry {
             Entry::NewUrl { .. } => Label::new("Create Remote Repository")
+                .weight(gpui::FontWeight::MEDIUM)
                 .single_line()
                 .truncate()
                 .into_any_element(),
             Entry::NewBranch { name } => Label::new(format!("Create Branch: \"{name}\"…"))
+                .weight(gpui::FontWeight::MEDIUM)
                 .single_line()
                 .truncate()
                 .into_any_element(),
             Entry::NewRemoteName { name, .. } => Label::new(format!("Create Remote: \"{name}\""))
+                .weight(gpui::FontWeight::MEDIUM)
                 .single_line()
                 .truncate()
                 .into_any_element(),
             Entry::Branch { branch, positions } => {
                 HighlightedLabel::new(branch.name().to_string(), positions.clone())
+                    .weight(gpui::FontWeight::MEDIUM)
                     .single_line()
                     .truncate()
                     .into_any_element()
@@ -1090,7 +1097,7 @@ impl PickerDelegate for BranchListDelegate {
                         .child(
                             Icon::new(entry_icon)
                                 .color(if is_head_branch {
-                                    Color::Accent
+                                    Color::Success
                                 } else {
                                     Color::Muted
                                 })
@@ -1135,7 +1142,7 @@ impl PickerDelegate for BranchListDelegate {
                                             Label::new("•")
                                                 .alpha(0.5)
                                                 .color(Color::Muted)
-                                                .size(LabelSize::Small)
+                                                .size(LabelSize::XSmall)
                                         };
 
                                         h_flex()
@@ -1146,7 +1153,7 @@ impl PickerDelegate for BranchListDelegate {
                                                 this.child(
                                                     Label::new(author)
                                                         .color(Color::Muted)
-                                                        .size(LabelSize::Small),
+                                                        .size(LabelSize::XSmall),
                                                 )
                                             })
                                             .when_some(commit_time, |this, time| {
@@ -1154,7 +1161,7 @@ impl PickerDelegate for BranchListDelegate {
                                                     .child(
                                                         Label::new(time)
                                                             .color(Color::Muted)
-                                                            .size(LabelSize::Small),
+                                                            .size(LabelSize::XSmall),
                                                     )
                                             })
                                             .when_some(subject, |this, subj| {
@@ -1162,7 +1169,7 @@ impl PickerDelegate for BranchListDelegate {
                                                     .child(
                                                         Label::new(subj.to_string())
                                                             .color(Color::Muted)
-                                                            .size(LabelSize::Small)
+                                                            .size(LabelSize::XSmall)
                                                             .truncate()
                                                             .flex_1(),
                                                     )
@@ -1171,13 +1178,13 @@ impl PickerDelegate for BranchListDelegate {
                                                 this.child(
                                                     Label::new("No commits found")
                                                         .color(Color::Muted)
-                                                        .size(LabelSize::Small),
+                                                        .size(LabelSize::XSmall),
                                                 )
                                             })
                                             .into_any_element()
                                     } else {
                                         Label::new(message)
-                                            .size(LabelSize::Small)
+                                            .size(LabelSize::XSmall)
                                             .color(Color::Muted)
                                             .truncate()
                                             .into_any_element()

@@ -1368,6 +1368,7 @@ impl Render for ProjectDiffToolbar {
                     .when(button_states.selection, |el| {
                         el.child(
                             Button::new("stage", "Toggle Staged")
+                                .style(ButtonStyle::Filled)
                                 .tooltip(Tooltip::for_action_title_in(
                                     "Toggle Staged",
                                     &ToggleStaged,
@@ -1382,6 +1383,7 @@ impl Render for ProjectDiffToolbar {
                     .when(!button_states.selection, |el| {
                         el.child(
                             Button::new("stage", "Stage")
+                                .style(ButtonStyle::Filled)
                                 .tooltip(Tooltip::for_action_title_in(
                                     "Stage and go to next hunk",
                                     &StageAndNext,
@@ -1398,6 +1400,7 @@ impl Render for ProjectDiffToolbar {
                         )
                         .child(
                             Button::new("unstage", "Unstage")
+                                .style(ButtonStyle::Filled)
                                 .tooltip(Tooltip::for_action_title_in(
                                     "Unstage and go to next hunk",
                                     &UnstageAndNext,
@@ -1453,6 +1456,7 @@ impl Render for ProjectDiffToolbar {
                         |el| {
                             el.child(
                                 Button::new("unstage-all", "Unstage All")
+                                    .style(ButtonStyle::Filled)
                                     .tooltip(Tooltip::for_action_title_in(
                                         "Unstage all changes",
                                         &UnstageAll,
@@ -1472,6 +1476,7 @@ impl Render for ProjectDiffToolbar {
                                 // doesn't change the position.
                                 div().child(
                                     Button::new("stage-all", "Stage All")
+                                        .style(ButtonStyle::Filled)
                                         .disabled(!button_states.stage_all)
                                         .tooltip(Tooltip::for_action_title_in(
                                             "Stage all changes",
@@ -1487,6 +1492,7 @@ impl Render for ProjectDiffToolbar {
                     )
                     .child(
                         Button::new("commit", "Commit")
+                            .style(ButtonStyle::Brand)
                             .tooltip(Tooltip::for_action_title_in(
                                 "Commit",
                                 &Commit,

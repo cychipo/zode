@@ -493,12 +493,14 @@ impl GitPanel {
             repository.fetch_commit_data(sha, cx).clone()
         });
         let (subject, subject_color) = match &data {
-            project::git_store::CommitDataState::Loaded(data) => {
-                (data.subject.clone(), Color::Default)
-            }
-            project::git_store::CommitDataState::Loading => {
-                (SharedString::from("…"), Color::Default)
-            }
+            project::git_store::CommitDataState::Loaded(data) => (
+                data.subject.clone(),
+                Color::Custom(ui::brand_text_secondary(cx)),
+            ),
+            project::git_store::CommitDataState::Loading => (
+                SharedString::from("…"),
+                Color::Custom(ui::brand_text_secondary(cx)),
+            ),
             project::git_store::CommitDataState::Failed(_) => {
                 (SharedString::from("Unavailable"), Color::Muted)
             }
@@ -514,7 +516,7 @@ impl GitPanel {
             .items_center()
             .pr_2()
             .cursor_pointer()
-            .hover(|this| this.bg(cx.theme().colors().element_hover))
+            .hover(|this| this.bg(cx.theme().colors().ghost_element_hover))
             .on_click({
                 move |_, window, cx| {
                     CommitView::open(
@@ -555,7 +557,7 @@ impl GitPanel {
             .w_full()
             .flex_none()
             .h(px(1.))
-            .bg(cx.theme().colors().border_variant)
+            .bg(cx.theme().colors().border)
             .child(
                 div()
                     .id("graph-section-resize-handle")

@@ -280,6 +280,29 @@ mod tests {
     }
 
     #[test]
+    fn a_toast_with_nothing_to_report_shows_a_check_and_one_with_news_a_branch() {
+        let output = || RemoteCommandOutput {
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        assert_eq!(
+            toast_icon(&SuccessStyle::Toast),
+            (IconName::Check, Color::Success)
+        );
+        assert_eq!(
+            toast_icon(&SuccessStyle::ToastWithLog { output: output() }),
+            (IconName::GitBranch, Color::Accent)
+        );
+        assert_eq!(
+            toast_icon(&SuccessStyle::PushPrLink {
+                text: String::new(),
+                link: String::new()
+            }),
+            (IconName::GitBranch, Color::Accent)
+        );
+    }
+
+    #[test]
     fn test_push_new_branch_no_link() {
         let action = RemoteAction::Push(
             SharedString::new_static("test_branch"),
@@ -311,6 +334,17 @@ mod tests {
     }
 }
 
+/// The glyph and colour a result's toast carries: a check in the success colour when there was
+/// nothing to do, the branch glyph in the accent when something moved.
+fn toast_icon(style: &SuccessStyle) -> (IconName, Color) {
+    match style {
+        SuccessStyle::Toast => (IconName::Check, Color::Success),
+        SuccessStyle::ToastWithLog { .. } | SuccessStyle::PushPrLink { .. } => {
+            (IconName::GitBranch, Color::Accent)
+        }
+    }
+}
+
 /// Raises the status toast that reports what a fetch, pull or push actually
 /// did. Shared by the git panel and the branch panel so the two never disagree
 /// about how a push result reads.
@@ -330,37 +364,25 @@ pub(crate) fn show_remote_output<T: 'static>(
             cx,
             move |this: StatusToast, _cx: &mut Context<StatusToast>| -> StatusToast {
                 use SuccessStyle::*;
+                let (icon_name, icon_color) = toast_icon(&style);
+                let this = this.icon(Icon::new(icon_name).size(IconSize::Small).color(icon_color));
                 match style {
-                    Toast => this.icon(
-                        Icon::new(IconName::GitBranch)
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
-                    ),
-                    ToastWithLog { output } => this
-                        .icon(
-                            Icon::new(IconName::GitBranch)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .action("View Log", move |window, cx| {
-                            let output = output.clone();
-                            let output =
-                                format!("stdout:\n{}\nstderr:\n{}", output.stdout, output.stderr);
-                            workspace_weak
-                                .update(cx, move |workspace, cx| {
-                                    crate::git_panel::open_output(
-                                        operation, workspace, &output, window, cx,
-                                    )
-                                })
-                                .ok();
-                        }),
-                    PushPrLink { text, link } => this
-                        .icon(
-                            Icon::new(IconName::GitBranch)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .action(text, move |_, cx: &mut gpui::App| cx.open_url(&link)),
+                    Toast => this,
+                    ToastWithLog { output } => this.action("View Log", move |window, cx| {
+                        let output = output.clone();
+                        let output =
+                            format!("stdout:\n{}\nstderr:\n{}", output.stdout, output.stderr);
+                        workspace_weak
+                            .update(cx, move |workspace, cx| {
+                                crate::git_panel::open_output(
+                                    operation, workspace, &output, window, cx,
+                                )
+                            })
+                            .ok();
+                    }),
+                    PushPrLink { text, link } => {
+                        this.action(text, move |_, cx: &mut gpui::App| cx.open_url(&link))
+                    }
                 }
                 .dismiss_button(true)
             },

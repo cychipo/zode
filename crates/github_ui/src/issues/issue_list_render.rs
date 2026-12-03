@@ -490,7 +490,7 @@ impl Render for IssueList {
             .children(search_caption)
             .children(placeholder.map(|placeholder| div().flex_none().child(placeholder)))
             .child(
-                div().flex_1().min_h_0().child(
+                crate::github_view_render::well(cx).child(
                     uniform_list(
                         "github-issue-rows",
                         line_count,

@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
-use gpui::{AnyElement, AnyView, ClickEvent, ElementId, SharedString};
+use gpui::{AnyElement, AnyView, ClickEvent, ElementId, FontWeight, SharedString};
 use ui::{Disclosure, prelude::*};
+
+const SECTION_HEADER_PADDING_LEFT: f32 = 10.;
+const SECTION_HEADER_PADDING_RIGHT: f32 = 10.;
 
 /// A collapsible section inside the git panel: disclosure triangle, label, an
 /// optional count badge, a row of actions revealed on hover, and content that
@@ -140,8 +143,8 @@ impl RenderOnce for PanelSection {
                     .w_full()
                     .flex_none()
                     .items_center()
-                    .pl_1()
-                    .pr_1()
+                    .pl(px(SECTION_HEADER_PADDING_LEFT))
+                    .pr(px(SECTION_HEADER_PADDING_RIGHT))
                     .gap_1()
                     .when_some(on_toggle.clone(), |this, on_toggle| {
                         this.cursor_pointer()
@@ -156,6 +159,8 @@ impl RenderOnce for PanelSection {
                             .child(
                                 Label::new(self.label)
                                     .size(LabelSize::Small)
+                                    .weight(FontWeight::MEDIUM)
+                                    .color(Color::Muted)
                                     .line_height_style(LineHeightStyle::UiLabel)
                                     .single_line(),
                             )

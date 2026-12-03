@@ -1,8 +1,11 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use github::{GithubError, RateLimit, RateLimits, TokenSource, revoke_page, token_source_label};
-use gpui::{Context, IntoElement, Render, Window};
-use ui::{Callout, CopyButton, Tab, TabBar, TabPosition, prelude::*};
+use gpui::{Context, IntoElement, Render, Window, px};
+use ui::{
+    Callout, CopyButton, ToggleButtonGroup, ToggleButtonGroupStyle, ToggleButtonSimple,
+    brand_sunken, design_metrics::github as metrics, prelude::*, rems_from_px,
+};
 
 use crate::device_flow::is_github_page;
 use crate::github_view::{AuthState, DeviceFlowStep, GithubSection, GithubView, Session};
@@ -54,38 +57,75 @@ impl GithubView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let signed_in = matches!(self.auth, AuthState::SignedIn(_));
         v_flex()
             .key_context("GithubView")
             .track_focus(&self.focus_handle)
             .size_full()
-            .gap_2()
-            .p_3()
             .bg(cx.theme().colors().editor_background)
-            .child(self.render_header(cx))
-            .when(!self.access.allows_local_writes(), |column| {
+            .child(
+                v_flex()
+                    .flex_none()
+                    .gap_2()
+                    .px(px(metrics::PAGE_PADDING_X))
+                    .pt(px(metrics::HEADER_PADDING_TOP))
+                    .pb(px(metrics::HEADER_PADDING_BOTTOM))
+                    .bg(cx.theme().colors().panel_background)
+                    .border_b_1()
+                    .border_color(cx.theme().colors().border)
+                    .child(self.render_header(cx))
+                    .when(!self.access.allows_local_writes(), |column| {
+                        column.child(
+                            Callout::new()
+                                .severity(Severity::Info)
+                                .title("Shared project")
+                                .description(
+                                    "This project belongs to a collaborator, so nothing here changes its files.",
+                                ),
+                        )
+                    })
+                    .when_some(self.notice.clone(), |column, notice| {
+                        column.child(
+                            Label::new(notice)
+                                .size(LabelSize::Small)
+                                .color(Color::Warning),
+                        )
+                    })
+                    .child(self.render_account(cx))
+                    .when(signed_in, |column| {
+                        column
+                            .child(self.render_repository_picker(cx))
+                            .when_some(self.repository_error.clone(), |column, error| {
+                                column.child(self.render_error(&error, cx))
+                            })
+                    }),
+            )
+            .when(signed_in, |column| {
                 column.child(
-                    Callout::new()
-                        .severity(Severity::Info)
-                        .title("Shared project")
-                        .description(
-                            "This project belongs to a collaborator, so nothing here changes its files.",
-                        ),
+                    v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .gap_2()
+                        .px(px(metrics::PAGE_PADDING_X))
+                        .pt(px(metrics::TABS_PADDING_Y))
+                        .pb(px(metrics::WELL_MARGIN_BOTTOM))
+                        .child(self.render_sections(cx))
+                        .child(self.render_section_body()),
                 )
             })
-            .when_some(self.notice.clone(), |column, notice| {
-                column.child(Label::new(notice).size(LabelSize::Small).color(Color::Warning))
-            })
-            .child(self.render_account(cx))
-            .when(matches!(self.auth, AuthState::SignedIn(_)), |column| {
-                column
-                    .child(self.render_repository_picker(cx))
-                    .when_some(self.repository_error.clone(), |column, error| {
-                        column.child(self.render_error(&error, cx))
-                    })
-                    .child(self.render_sections(cx))
-                    .child(self.render_section_body())
-            })
     }
+}
+
+/// The list's well: one step below the page, under a hairline, so rows read as a table set into it.
+pub(crate) fn well(cx: &App) -> Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .rounded(px(metrics::WELL_RADIUS))
+        .border_1()
+        .border_color(cx.theme().colors().border)
+        .bg(brand_sunken(cx))
 }
 
 impl GithubView {
@@ -94,12 +134,17 @@ impl GithubView {
         h_flex()
             .gap_2()
             .child(Icon::new(IconName::Github))
-            .child(Headline::new("GitHub").size(HeadlineSize::Small))
+            .child(
+                Label::new("GitHub")
+                    .size(LabelSize::Custom(rems_from_px(metrics::TITLE_SIZE)))
+                    .weight(gpui::FontWeight::SEMIBOLD),
+            )
             .child(div().flex_1())
             .when_some(summary, |row, summary| {
                 row.child(
                     Label::new(summary)
-                        .size(LabelSize::Small)
+                        .size(LabelSize::Caption)
+                        .buffer_font(cx)
                         .color(Color::Muted),
                 )
             })
@@ -327,36 +372,23 @@ impl GithubView {
     }
 
     fn render_sections(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let last = GithubSection::ALL.len() - 1;
         let selected = GithubSection::ALL
             .iter()
-            .position(|section| *section == self.section);
-        TabBar::new("github-sections").children(GithubSection::ALL.into_iter().enumerate().map(
-            |(index, section)| {
-                let position = if index == 0 {
-                    TabPosition::First
-                } else if index == last {
-                    TabPosition::Last
-                } else {
-                    TabPosition::Middle(
-                        selected
-                            .map_or(std::cmp::Ordering::Greater, |selected| index.cmp(&selected)),
-                    )
-                };
-                let active = section == self.section;
-                Tab::new(("github-section", index))
-                    .position(position)
-                    .toggle_state(active)
-                    .child(
-                        Label::new(section.label())
-                            .size(LabelSize::Small)
-                            .color(if active { Color::OnBrand } else { Color::Muted }),
-                    )
-                    .on_click(
-                        cx.listener(move |this, _, _window, cx| this.select_section(section, cx)),
-                    )
-            },
-        ))
+            .position(|section| *section == self.section)
+            .unwrap_or(0);
+        let buttons = GithubSection::ALL.map(|section| {
+            ToggleButtonSimple::new(
+                section.label(),
+                cx.listener(move |this, _, _window, cx| this.select_section(section, cx)),
+            )
+        });
+        h_flex().flex_none().child(
+            ToggleButtonGroup::single_row("github-sections", buttons)
+                .style(ToggleButtonGroupStyle::Outlined)
+                .label_size(LabelSize::Small)
+                .selected_index(selected)
+                .auto_width(),
+        )
     }
 
     fn render_section_body(&self) -> AnyElement {

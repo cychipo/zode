@@ -6,7 +6,9 @@ use std::sync::Arc;
 use github::{Issue, IssueState, Label as IssueLabel, MAX_SUB_ISSUE_DEPTH, StateReason};
 use gpui::{AnyElement, MouseButton, MouseDownEvent, Window, px};
 use time::OffsetDateTime;
-use ui::{Disclosure, Tooltip, prelude::*};
+use ui::{
+    Disclosure, Tooltip, brand_text_secondary, design_metrics::github as metrics, prelude::*,
+};
 
 use crate::avatar::render_people;
 use crate::issues::epic_tree::{TreeRow, progress_label};
@@ -53,16 +55,17 @@ pub(crate) fn render_label_chip(label: &IssueLabel, cx: &App) -> AnyElement {
     h_flex()
         .flex_none()
         .h(px(20.))
-        .gap_1()
-        .px_1p5()
-        .rounded_full()
+        .gap(px(5.))
+        .px(px(8.))
+        .rounded(px(metrics::PILL_RADIUS))
         .bg(colors.element_background)
         .border_1()
-        .border_color(colors.border_variant)
-        .child(div().flex_none().size(px(8.)).rounded_full().bg(dot))
+        .border_color(colors.border_selected)
+        .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
         .child(
             Label::new(reveal_hidden_characters(&label.name).into_owned())
                 .size(LabelSize::XSmall)
+                .color(Color::Custom(brand_text_secondary(cx)))
                 .single_line(),
         )
         .into_any_element()
@@ -198,13 +201,13 @@ impl IssueList {
             .w_full()
             .h(px(ROW_HEIGHT))
             .flex_none()
-            .gap_2()
-            .px_2()
+            .gap(px(metrics::ISSUE_ROW_GAP))
+            .px(px(metrics::ISSUE_ROW_PADDING_X))
             .border_b_1()
             .border_color(colors.border_variant)
             .cursor_pointer()
             .when(ticked, |row| row.bg(colors.element_selected))
-            .hover(|row| row.bg(colors.element_hover))
+            .hover(|row| row.bg(colors.ghost_element_hover))
             .on_click(
                 cx.listener(move |this, _, window, cx| {
                     this.open_issue_key(key.clone(), window, cx)
@@ -233,6 +236,7 @@ impl IssueList {
                     .child(
                         div().min_w_0().flex_shrink().child(
                             Label::new(reveal_hidden_characters(&issue.title).into_owned())
+                                .weight(gpui::FontWeight::MEDIUM)
                                 .single_line()
                                 .truncate(),
                         ),
@@ -241,6 +245,7 @@ impl IssueList {
                         div().flex_none().child(
                             Label::new(format!("#{number}"))
                                 .size(LabelSize::Small)
+                                .buffer_font(cx)
                                 .color(Color::Muted),
                         ),
                     )

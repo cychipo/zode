@@ -107,7 +107,13 @@ impl BranchPanel {
                     .size(IconSize::Small)
                     .color(Color::Muted),
             )
-            .child(div().flex_1().min_w_0().child(Label::new(name).truncate()))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Label::new(name)
+                        .weight(gpui::FontWeight::SEMIBOLD)
+                        .truncate(),
+                ),
+            )
             // Shown on hover, except while a menu is up: the menu opens under the
             // pointer, and a button that vanished with the hover would take the
             // thing that opened the menu away from under it.

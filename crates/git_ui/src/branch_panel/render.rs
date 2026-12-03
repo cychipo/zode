@@ -85,12 +85,8 @@ impl BranchPanel {
             .px_2()
             .justify_between()
             .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
-            .child(
-                Label::new("Worktrees")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
+            .border_color(cx.theme().colors().border)
+            .child(Label::panel_title("Worktrees"))
             .children(repo_id.map(|id| {
                 h_flex()
                     .gap_0p5()
@@ -116,6 +112,7 @@ impl BranchPanel {
                     // would relocate a control people already reach for.
                     .child(
                         IconButton::new("create-worktree", IconName::Plus)
+                            .style(ButtonStyle::Filled)
                             .icon_size(IconSize::Small)
                             .tooltip(|_, cx| Tooltip::simple("Create Worktree", cx))
                             .on_click(cx.listener(move |panel, _, window, cx| {
