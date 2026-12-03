@@ -16,10 +16,10 @@ use anyhow::{Context as _, Result};
 use gpui::{App, Font, HighlightStyle, Pixels, Refineable, px};
 use gpui_util::ResultExt;
 use theme::{
-    AccentColors, Appearance, AppearanceContent, DEFAULT_DARK_THEME, DEFAULT_ICON_THEME_NAME,
-    GlobalTheme, LoadThemes, PlayerColor, PlayerColors, StatusColors, SyntaxTheme,
-    SystemAppearance, SystemColors, Theme, ThemeColors, ThemeFamily, ThemeRegistry,
-    ThemeSettingsProvider, ThemeStyles, default_color_scales, try_parse_color,
+    AccentColors, Appearance, AppearanceContent, GlobalTheme, LoadThemes, PlayerColor,
+    PlayerColors, StatusColors, SyntaxTheme, SystemAppearance, SystemColors, Theme, ThemeColors,
+    ThemeFamily, ThemeRegistry, ThemeSettingsProvider, ThemeStyles, default_color_scales,
+    try_parse_color,
 };
 
 pub use crate::schema::{
@@ -33,8 +33,8 @@ pub use crate::settings::{
     BufferLineHeight, FontFamilyName, IconThemeName, IconThemeSelection, ThemeAppearanceMode,
     ThemeName, ThemeSelection, ThemeSettings, adjust_ui_font_size, adjusted_font_size,
     appearance_to_mode, clamp_font_size, default_theme, observe_buffer_font_size_adjustment,
-    reset_buffer_font_size, reset_ui_font_size, set_icon_theme, set_mode, set_theme, setup_ui_font,
-    ui_font_and_size,
+    reset_buffer_font_size, reset_ui_font_size, set_icon_theme, set_mode, set_theme_mode,
+    setup_ui_font, ui_font_and_size,
 };
 pub use theme::UiDensity;
 pub use window_effects::{WindowEffects, apply_window_effects};
@@ -68,19 +68,19 @@ impl ThemeSettingsProvider for ThemeSettingsProviderImpl {
 /// This is the full initialization for the application. It calls [`theme::init`]
 /// and then wires up settings observation for theme/font changes.
 pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
-    let load_user_themes = matches!(&themes_to_load, LoadThemes::All(_));
+    let load_bundled = matches!(&themes_to_load, LoadThemes::All(_));
 
     theme::init(themes_to_load, cx);
     theme::set_theme_settings_provider(Box::new(ThemeSettingsProviderImpl), cx);
 
-    if load_user_themes {
+    if load_bundled {
         let registry = ThemeRegistry::global(cx);
         load_bundled_themes(&registry);
     }
 
     let theme = configured_theme(cx);
-    let icon_theme = configured_icon_theme(cx);
     GlobalTheme::update_theme(cx, theme);
+    let icon_theme = configured_icon_theme(cx);
     GlobalTheme::update_icon_theme(cx, icon_theme);
 
     let settings = ThemeSettings::get_global(cx);
@@ -89,13 +89,12 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
     let mut prev_ui_font_size_settings = settings.ui_font_size_settings();
     let mut prev_theme_name = settings.theme.name(SystemAppearance::global(cx).0);
     let mut prev_icon_theme_name = settings.icon_theme.name(SystemAppearance::global(cx).0);
-    let mut prev_theme_overrides = (
-        settings.experimental_theme_overrides.clone(),
-        settings.theme_overrides.clone(),
-    );
     // The window's opacity, blur and image are applied to the theme too, so
-    // changing one has to rebuild it like changing the theme does.
+    // changing one has to rebuild it like changing the theme does. So is the
+    // window background from the overrides. The colour overrides are not
+    // compared: they change nothing.
     let mut prev_window_effects = settings.window_effects();
+    let mut prev_window_background_overrides = settings.window_background_overrides();
 
     cx.observe_global::<SettingsStore>(move |cx| {
         let settings = ThemeSettings::get_global(cx);
@@ -104,11 +103,8 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
         let ui_font_size_settings = settings.ui_font_size_settings();
         let theme_name = settings.theme.name(SystemAppearance::global(cx).0);
         let icon_theme_name = settings.icon_theme.name(SystemAppearance::global(cx).0);
-        let theme_overrides = (
-            settings.experimental_theme_overrides.clone(),
-            settings.theme_overrides.clone(),
-        );
         let window_effects = settings.window_effects();
+        let window_background_overrides = settings.window_background_overrides();
 
         if buffer_font_size_settings != prev_buffer_font_size_settings {
             prev_buffer_font_size_settings = buffer_font_size_settings;
@@ -121,12 +117,12 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
         }
 
         if theme_name != prev_theme_name
-            || theme_overrides != prev_theme_overrides
             || window_effects != prev_window_effects
+            || window_background_overrides != prev_window_background_overrides
         {
             prev_theme_name = theme_name;
-            prev_theme_overrides = theme_overrides;
             prev_window_effects = window_effects;
+            prev_window_background_overrides = window_background_overrides;
             reload_theme(cx);
         }
 
@@ -145,46 +141,39 @@ fn configured_theme(cx: &mut App) -> Arc<Theme> {
 
     let theme_name = theme_settings.theme.name(*system_appearance);
 
-    let theme = match themes.get(&theme_name.0) {
-        Ok(theme) => theme,
-        Err(err) => {
-            if themes.extensions_loaded() {
-                log::error!("{err}");
-            }
-            themes
-                .get(default_theme(*system_appearance))
-                .unwrap_or_else(|_| themes.get(DEFAULT_DARK_THEME).unwrap())
-        }
-    };
+    // A name that is not one of the two bundled themes is a stale setting, not
+    // an error: it resolves to the theme of the chosen mode.
+    let theme = themes.find(&theme_name.0).or_else(|| {
+        themes
+            .get_for_appearance(theme_settings.theme.appearance(*system_appearance))
+            .log_err()
+    });
+    let theme = theme.unwrap_or_else(|| GlobalTheme::theme(cx).clone());
     theme_settings.apply_theme_overrides(theme)
 }
 
+/// The icon set made for the surface the active theme draws.
+///
+/// The `icon_theme` setting is not read: the registry serves one icon theme
+/// whatever it names (see [`ThemeRegistry::get_icon_theme`]). What varies is the
+/// appearance, and that is the theme's, not the system's — a Zode Light window
+/// on a dark desktop needs the light set.
 fn configured_icon_theme(cx: &mut App) -> Arc<theme::IconTheme> {
-    let themes = ThemeRegistry::default_global(cx);
-    let theme_settings = ThemeSettings::get_global(cx);
-    let system_appearance = SystemAppearance::global(cx);
-
-    let icon_theme_name = theme_settings.icon_theme.name(*system_appearance);
-
-    match themes.get_icon_theme(&icon_theme_name.0) {
-        Ok(theme) => theme,
-        Err(err) => {
-            if themes.extensions_loaded() {
-                log::error!("{err}");
-            }
-            themes.get_icon_theme(DEFAULT_ICON_THEME_NAME).unwrap()
-        }
-    }
+    let appearance = GlobalTheme::theme(cx).appearance;
+    ThemeRegistry::default_global(cx).icon_theme_for_appearance(appearance)
 }
 
-/// Reloads the current theme from settings.
+/// Reloads the current theme from settings, and the icons with it: the icon set
+/// follows the theme's appearance, so a theme change can change it.
 pub fn reload_theme(cx: &mut App) {
     let theme = configured_theme(cx);
     GlobalTheme::update_theme(cx, theme);
+    let icon_theme = configured_icon_theme(cx);
+    GlobalTheme::update_icon_theme(cx, icon_theme);
     cx.refresh_windows();
 }
 
-/// Reloads the current icon theme from settings.
+/// Reloads the current icon theme for the active theme's appearance.
 pub fn reload_icon_theme(cx: &mut App) {
     let icon_theme = configured_icon_theme(cx);
     GlobalTheme::update_icon_theme(cx, icon_theme);
@@ -217,11 +206,21 @@ pub fn load_bundled_themes(registry: &ThemeRegistry) {
     }
 }
 
-/// Loads a user theme from the given bytes into the registry.
-pub fn load_user_theme(registry: &ThemeRegistry, bytes: &[u8]) -> Result<()> {
+/// Accepts a user theme and adds nothing to the registry.
+///
+/// Zode has two themes. A theme from an extension or the themes folder is still
+/// parsed, so a malformed file reports an error as it always did, but it is not
+/// registered.
+pub fn load_user_theme(_registry: &ThemeRegistry, bytes: &[u8]) -> Result<()> {
+    static NOTICE: std::sync::Once = std::sync::Once::new();
+
     let theme = deserialize_user_theme(bytes)?;
-    let refined = refine_theme_family(theme);
-    registry.insert_theme_families([refined]);
+    NOTICE.call_once(|| {
+        log::debug!(
+            "ignoring user theme {:?}: Zode ships two fixed themes",
+            theme.name
+        );
+    });
     Ok(())
 }
 
@@ -460,6 +459,26 @@ mod tests {
         init(LoadThemes::JustBase, cx);
     }
 
+    /// The shipped defaults, merged with this platform's block, are the design's
+    /// type: the macOS block used to swap in Apple's fonts.
+    #[gpui::test]
+    fn the_shipped_defaults_load_the_designs_type(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::new(cx, &::settings::default_settings());
+            cx.set_global(settings_store);
+            init(LoadThemes::JustBase, cx);
+
+            let theme_settings = ThemeSettings::get_global(cx);
+            assert_eq!(theme_settings.ui_font.family.as_ref(), "Inter");
+            assert_eq!(theme_settings.ui_font.weight, gpui::FontWeight::NORMAL);
+            assert_eq!(theme_settings.ui_font_size_settings(), px(16.));
+            assert_eq!(theme_settings.buffer_font.family.as_ref(), "JetBrains Mono");
+            assert_eq!(theme_settings.buffer_font.weight, gpui::FontWeight::NORMAL);
+            assert_eq!(theme_settings.buffer_font_size_settings(), px(13.));
+            assert_eq!(theme_settings.line_height(), 1.75);
+        });
+    }
+
     /// The reported defect: changing the window's opacity or vibrancy in settings
     /// did nothing until the theme itself was changed, because the theme was
     /// only rebuilt when its name or overrides moved.
@@ -621,121 +640,583 @@ mod tests {
         });
     }
 
-    /// Every bundled family ships its own blue accent, so this walks the real files
-    /// rather than the one fallback theme the app starts with.
+    fn zode_family_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/themes/zode/zode.json")
+    }
+
+    fn zode_theme(name: &str) -> ThemeContent {
+        parse_family(&zode_family_path())
+            .themes
+            .into_iter()
+            .find(|theme| theme.name == name)
+            .unwrap_or_else(|| panic!("{name} is bundled in the Zode family"))
+    }
+
+    /// Nothing is laid over a theme after it loads: the colours in the file are the
+    /// colours on screen, and the palette `ui` reads is the same one the file holds.
     #[gpui::test]
-    fn every_bundled_theme_carries_the_brand(cx: &mut gpui::TestAppContext) {
+    fn the_zode_themes_reach_the_window_exactly_as_defined(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            init_settings(cx);
+            let settings = ThemeSettings::get_global(cx);
+            for content in parse_family(&zode_family_path()).themes {
+                let refined = refine_theme(&content);
+                let applied = settings.apply_theme_overrides(Arc::new(refined.clone()));
+                let brand = theme::BrandColors::for_appearance(applied.appearance());
+                let name = &applied.name;
+
+                assert_eq!(applied.colors(), refined.colors(), "{name}: colours");
+                assert_eq!(applied.players(), refined.players(), "{name}: players");
+                assert_eq!(
+                    applied.colors().text_accent,
+                    brand.accent,
+                    "{name}: text.accent is the palette's link colour"
+                );
+                assert_eq!(
+                    applied.players().local(),
+                    brand.local_player(),
+                    "{name}: the local cursor and selection match the palette"
+                );
+                assert_eq!(
+                    applied.colors().element_selection_background,
+                    refined.colors().element_selection_background,
+                    "{name}: element selection"
+                );
+            }
+        });
+    }
+
+    /// A theme other than Zode's is not repainted either: the overlay that used to
+    /// turn every theme's accent orange is gone.
+    #[gpui::test]
+    fn no_bundled_theme_is_repainted_after_it_loads(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             init_settings(cx);
             let settings = ThemeSettings::get_global(cx);
             for path in bundled_theme_files() {
                 for content in parse_family(&path).themes {
                     let refined = refine_theme(&content);
-                    let branded = settings.apply_theme_overrides(Arc::new(refined.clone()));
-                    let brand = theme::BrandColors::for_appearance(branded.appearance());
-                    let name = &branded.name;
-                    let colors = branded.colors();
-
-                    assert_eq!(colors.text_accent, brand.accent, "{name}: text.accent");
-                    assert_eq!(colors.icon_accent, brand.accent, "{name}: icon.accent");
+                    let applied = settings.apply_theme_overrides(Arc::new(refined.clone()));
                     assert_eq!(
-                        colors.border_focused, brand.accent,
-                        "{name}: border.focused"
+                        applied.colors(),
+                        refined.colors(),
+                        "{} in {}",
+                        applied.name,
+                        path.display()
                     );
-                    assert_eq!(
-                        branded.players().local(),
-                        brand.local_player(),
-                        "{name}: the local cursor and selection"
-                    );
-                    assert_eq!(
-                        colors.element_selection_background,
-                        branded.players().local().selection,
-                        "{name}: text selected in markdown, hovers and notifications"
-                    );
-                    let expected_selection_alpha = match branded.appearance() {
-                        Appearance::Dark => 0x66 as f32 / 255.0,
-                        Appearance::Light => 0x3d as f32 / 255.0,
-                    };
-                    let selection_alpha = branded.players().local().selection.a;
-                    assert!(
-                        (selection_alpha - expected_selection_alpha).abs() < 1e-4,
-                        "{name}: selection alpha is {selection_alpha}, expected \
-                         {expected_selection_alpha}"
-                    );
-                    assert_eq!(
-                        branded.players().0.get(1..),
-                        refined.players().0.get(1..),
-                        "{name}: a collaborator's colours moved with the brand"
-                    );
-                    assert_eq!(
-                        branded.status().info,
-                        refined.status().info,
-                        "{name}: status.info also colours LSP information diagnostics"
-                    );
+                    assert_eq!(applied.players(), refined.players(), "{}", applied.name);
                 }
             }
         });
     }
 
-    /// The brand is a default, not a lock: the user's overrides land after it.
-    /// `border.focused` is left alone by the user here, so it must still be the brand.
+    /// The design's key values, spelled out so a regenerated file cannot drift from
+    /// the token sheet unnoticed.
+    #[test]
+    fn the_zode_themes_carry_the_design_values() {
+        let expectations = [
+            (
+                "Zode Dark",
+                AppearanceContent::Dark,
+                [
+                    ("background", "#0d0d0fff"),
+                    ("editor.background", "#111113ff"),
+                    ("panel.background", "#171719ff"),
+                    ("element.background", "#202023ff"),
+                    ("border", "#2b2b2fff"),
+                    ("text", "#e8e8eaff"),
+                    ("text.muted", "#85858cff"),
+                    ("text.accent", "#8ab4f8ff"),
+                    ("terminal.background", "#111113ff"),
+                ],
+                ("#85858cff", "#8ab4f840"),
+            ),
+            (
+                "Zode Light",
+                AppearanceContent::Light,
+                [
+                    ("background", "#eeeef1ff"),
+                    ("editor.background", "#fafafbff"),
+                    ("panel.background", "#f4f4f6ff"),
+                    ("element.background", "#ffffffff"),
+                    ("border", "#e3e3e7ff"),
+                    ("text", "#18181bff"),
+                    ("text.muted", "#6b6b73ff"),
+                    ("text.accent", "#2563c9ff"),
+                    ("terminal.background", "#fafafbff"),
+                ],
+                ("#6b6b73ff", "#2563c940"),
+            ),
+        ];
+
+        for (name, appearance, keys, (cursor, selection)) in expectations {
+            let content = zode_theme(name);
+            assert_eq!(content.appearance, appearance, "{name}: appearance");
+            let json = serde_json::to_value(&content.style).expect("the style serialises");
+            for (key, expected) in keys {
+                assert_eq!(
+                    json.get(key).and_then(|value| value.as_str()),
+                    Some(expected),
+                    "{name}: {key}"
+                );
+            }
+            let local = content.style.players.first().expect("player 0 is defined");
+            assert_eq!(local.cursor.as_deref(), Some(cursor), "{name}: cursor");
+            assert_eq!(
+                local.selection.as_deref(),
+                Some(selection),
+                "{name}: selection"
+            );
+            assert_eq!(content.style.players.len(), 8, "{name}: players");
+            assert_eq!(content.style.accents.len(), 6, "{name}: accents");
+        }
+    }
+
+    /// Zode ships two fixed themes, so the colour overrides in settings change
+    /// nothing. The window's opacity and vibrancy are separate settings, and keep
+    /// working.
     #[gpui::test]
-    fn user_theme_overrides_beat_the_brand(cx: &mut gpui::TestAppContext) {
+    fn colour_overrides_are_ignored_but_window_effects_still_apply(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             init_settings(cx);
-            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../assets/themes/vscode-2026/vscode-2026.json");
-            let content = parse_family(&path)
-                .themes
-                .into_iter()
-                .find(|theme| theme.name == ::settings::DEFAULT_DARK_THEME)
-                .expect("the default dark theme is bundled in vscode-2026");
-            let user_text_accent = "#00ff00ff";
-            let user_icon_accent = "#ff00ffff";
-            let user_selection = "#0000ff80";
+            let content = zode_theme(::settings::DEFAULT_DARK_THEME);
 
             SettingsStore::update_global(cx, |store, cx| {
                 store.update_user_settings(cx, |settings| {
                     settings.theme.experimental_theme_overrides = Some(ThemeStyleContent {
                         colors: ThemeColorsContent {
-                            icon_accent: Some(user_icon_accent.to_string()),
+                            icon_accent: Some("#ff00ffff".to_string()),
                             ..Default::default()
                         },
+                        window_background_appearance: Some(WindowBackgroundContent::Opaque),
                         ..Default::default()
                     });
                     settings.theme.theme_overrides.insert(
                         content.name.clone(),
                         ThemeStyleContent {
                             colors: ThemeColorsContent {
-                                text_accent: Some(user_text_accent.to_string()),
-                                element_selection_background: Some(user_selection.to_string()),
+                                text_accent: Some("#00ff00ff".to_string()),
+                                element_selection_background: Some("#0000ff80".to_string()),
                                 ..Default::default()
                             },
                             ..Default::default()
                         },
                     );
+                    settings.theme.window_opacity = Some(::settings::WindowOpacity(0.5));
                 });
             });
 
-            let branded = ThemeSettings::get_global(cx)
-                .apply_theme_overrides(Arc::new(refine_theme(&content)));
-            let brand = theme::BrandColors::for_appearance(branded.appearance());
-            let colors = branded.colors();
+            let refined = refine_theme(&content);
+            let applied =
+                ThemeSettings::get_global(cx).apply_theme_overrides(Arc::new(refined.clone()));
 
+            assert_eq!(applied.colors(), refined.colors(), "colours");
+            assert_eq!(applied.players(), refined.players(), "players");
+            assert_eq!(applied.accents(), refined.accents(), "accents");
             assert_eq!(
-                colors.text_accent,
-                try_parse_color(user_text_accent).expect("valid")
+                applied.styles.window_background_appearance,
+                gpui::WindowBackgroundAppearance::Transparent,
+                "the window opacity still reaches the theme, and an override cannot undo it"
             );
-            assert_eq!(
-                colors.icon_accent,
-                try_parse_color(user_icon_accent).expect("valid")
-            );
-            assert_eq!(
-                colors.element_selection_background,
-                try_parse_color(user_selection).expect("valid")
-            );
-            assert_eq!(colors.border_focused, brand.accent);
         });
+    }
+
+    fn set_background_overrides(
+        experimental: Option<WindowBackgroundContent>,
+        per_theme: &[(&str, WindowBackgroundContent)],
+        cx: &mut App,
+    ) {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.experimental_theme_overrides =
+                    experimental.map(|appearance| ThemeStyleContent {
+                        window_background_appearance: Some(appearance),
+                        colors: ThemeColorsContent {
+                            icon_accent: Some("#ff00ffff".to_string()),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    });
+                settings.theme.theme_overrides = per_theme
+                    .iter()
+                    .map(|(name, appearance)| {
+                        (
+                            name.to_string(),
+                            ThemeStyleContent {
+                                window_background_appearance: Some(*appearance),
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .collect();
+            });
+        });
+    }
+
+    /// `background.appearance` is the one part of an override that still counts:
+    /// it is about the window, not the palette. The entry for the active theme is
+    /// applied after the experimental one, so it wins, and an entry for the other
+    /// theme is not this theme's.
+    #[gpui::test]
+    fn a_window_background_override_applies_from_either_source(cx: &mut gpui::TestAppContext) {
+        use gpui::WindowBackgroundAppearance as Background;
+
+        cx.update(|cx| {
+            init_settings(cx);
+            let content = zode_theme(::settings::DEFAULT_DARK_THEME);
+            let refined = refine_theme(&content);
+            let applied = |cx: &mut App| {
+                ThemeSettings::get_global(cx).apply_theme_overrides(Arc::new(refined.clone()))
+            };
+
+            set_background_overrides(None, &[], cx);
+            assert_eq!(
+                applied(cx).styles.window_background_appearance,
+                Background::Opaque,
+                "no override leaves the theme's own appearance"
+            );
+
+            set_background_overrides(Some(WindowBackgroundContent::Blurred), &[], cx);
+            let theme = applied(cx);
+            assert_eq!(
+                theme.styles.window_background_appearance,
+                Background::Blurred,
+                "experimental.theme_overrides"
+            );
+            assert_eq!(
+                theme.colors(),
+                refined.colors(),
+                "the colours beside it are still ignored"
+            );
+
+            set_background_overrides(
+                None,
+                &[(&content.name, WindowBackgroundContent::Transparent)],
+                cx,
+            );
+            assert_eq!(
+                applied(cx).styles.window_background_appearance,
+                Background::Transparent,
+                "theme_overrides for the active theme"
+            );
+
+            set_background_overrides(
+                Some(WindowBackgroundContent::Blurred),
+                &[(&content.name, WindowBackgroundContent::Transparent)],
+                cx,
+            );
+            assert_eq!(
+                applied(cx).styles.window_background_appearance,
+                Background::Transparent,
+                "the per-theme entry wins"
+            );
+
+            set_background_overrides(
+                Some(WindowBackgroundContent::Blurred),
+                &[(
+                    ::settings::DEFAULT_LIGHT_THEME,
+                    WindowBackgroundContent::Transparent,
+                )],
+                cx,
+            );
+            assert_eq!(
+                applied(cx).styles.window_background_appearance,
+                Background::Blurred,
+                "an entry for the other theme leaves this one alone"
+            );
+        });
+    }
+
+    /// The override has to reach the window while the app runs: the theme is only
+    /// rebuilt when something it depends on moves, so the override is one of them.
+    #[gpui::test]
+    fn changing_a_window_background_override_rebuilds_the_active_theme(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::WindowBackgroundAppearance as Background;
+        use theme::ActiveTheme as _;
+
+        cx.update(|cx| init_settings(cx));
+        let active = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                (
+                    cx.theme().name.to_string(),
+                    cx.theme().window_background_appearance(),
+                )
+            })
+        };
+        let (name, solid) = active(cx);
+        assert_eq!(solid, Background::Opaque);
+        let other = if name == ::settings::DEFAULT_LIGHT_THEME {
+            ::settings::DEFAULT_DARK_THEME
+        } else {
+            ::settings::DEFAULT_LIGHT_THEME
+        };
+
+        cx.update(|cx| set_background_overrides(Some(WindowBackgroundContent::Blurred), &[], cx));
+        assert_eq!(active(cx).1, Background::Blurred, "experimental override");
+
+        cx.update(|cx| {
+            set_background_overrides(
+                Some(WindowBackgroundContent::Blurred),
+                &[(&name, WindowBackgroundContent::Transparent)],
+                cx,
+            )
+        });
+        assert_eq!(
+            active(cx).1,
+            Background::Transparent,
+            "an entry for the active theme"
+        );
+
+        cx.update(|cx| {
+            set_background_overrides(
+                Some(WindowBackgroundContent::Blurred),
+                &[(other, WindowBackgroundContent::Transparent)],
+                cx,
+            )
+        });
+        assert_eq!(
+            active(cx).1,
+            Background::Blurred,
+            "an entry for the other theme leaves the active one alone"
+        );
+
+        cx.update(|cx| set_background_overrides(None, &[], cx));
+        assert_eq!(active(cx).1, Background::Opaque, "both overrides cleared");
+    }
+
+    /// A settings file written for another editor, or by an older Zode, names a
+    /// theme that does not exist here. It must land on the theme of the chosen mode
+    /// rather than on whatever the system happens to be showing. (The settings
+    /// migration rewrites such names before they get this far, and the registry
+    /// resolves any that slip through; this checks the end of the chain.)
+    #[gpui::test]
+    fn an_unknown_theme_name_resolves_by_the_mode(cx: &mut gpui::TestAppContext) {
+        use theme::ActiveTheme as _;
+
+        cx.update(|cx| init_settings(cx));
+        let set = |selection: ::settings::ThemeSelection, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                SettingsStore::update_global(cx, |store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings.theme.theme = Some(selection.clone());
+                    });
+                });
+            });
+            cx.update(|cx| cx.theme().name.to_string())
+        };
+        let stale = |mode| ::settings::ThemeSelection::Dynamic {
+            mode,
+            light: ThemeName("One Light".into()),
+            dark: ThemeName("One Dark".into()),
+        };
+
+        assert_eq!(set(stale(ThemeAppearanceMode::Light), cx), "Zode Light");
+        assert_eq!(set(stale(ThemeAppearanceMode::Dark), cx), "Zode Dark");
+
+        for (system, expected) in [
+            (Appearance::Dark, "Zode Dark"),
+            (Appearance::Light, "Zode Light"),
+        ] {
+            cx.update(|cx| SystemAppearance::global_mut(cx).0 = system);
+            assert_eq!(
+                set(
+                    ::settings::ThemeSelection::Static(ThemeName(
+                        format!("Gruvbox {expected}").into()
+                    )),
+                    cx
+                ),
+                expected,
+                "a bare name has no mode, so the system's appearance picks"
+            );
+        }
+    }
+
+    fn file_icon_path(cx: &App) -> String {
+        GlobalTheme::icon_theme(cx).file_icons["rust"]
+            .path
+            .to_string()
+    }
+
+    /// The icons carry their colours, so the set drawn has to be the one made for
+    /// the surface it is drawn on: a light-theme tint on a black window is
+    /// unreadable, and the reverse is worse. Choosing a mode in settings must swap
+    /// the set while the app runs.
+    #[gpui::test]
+    fn the_icon_set_follows_the_theme_mode(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| init_settings(cx));
+        let choose = |mode, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                SettingsStore::update_global(cx, |store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings.theme.theme = Some(::settings::ThemeSelection::Dynamic {
+                            mode,
+                            light: ThemeName("Zode Light".into()),
+                            dark: ThemeName("Zode Dark".into()),
+                        });
+                    });
+                });
+            });
+            cx.update(|cx| file_icon_path(cx))
+        };
+
+        assert_eq!(
+            choose(ThemeAppearanceMode::Dark, cx),
+            "icons/file_icons/zode/dark/rust.svg"
+        );
+        assert_eq!(
+            choose(ThemeAppearanceMode::Light, cx),
+            "icons/file_icons/zode/light/rust.svg"
+        );
+        assert_eq!(
+            choose(ThemeAppearanceMode::Dark, cx),
+            "icons/file_icons/zode/dark/rust.svg"
+        );
+    }
+
+    /// In `system` mode the OS decides. The window reports its appearance and
+    /// reloads the theme and the icons; the icons must follow the theme that
+    /// results.
+    #[gpui::test]
+    fn the_icon_set_follows_the_system_appearance(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| init_settings(cx));
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.theme = Some(::settings::ThemeSelection::Dynamic {
+                        mode: ThemeAppearanceMode::System,
+                        light: ThemeName("Zode Light".into()),
+                        dark: ThemeName("Zode Dark".into()),
+                    });
+                });
+            });
+        });
+
+        for (system, expected) in [
+            (Appearance::Light, "icons/file_icons/zode/light/rust.svg"),
+            (Appearance::Dark, "icons/file_icons/zode/dark/rust.svg"),
+        ] {
+            cx.update(|cx| {
+                SystemAppearance::global_mut(cx).0 = system;
+                reload_theme(cx);
+                reload_icon_theme(cx);
+                assert_eq!(file_icon_path(cx), expected);
+            });
+        }
+    }
+
+    /// The theme can change without the icon setting moving (the system flips from
+    /// dark to light), so reloading the theme has to bring the icons along.
+    #[gpui::test]
+    fn reloading_the_theme_alone_moves_the_icons(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| init_settings(cx));
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.theme = Some(::settings::ThemeSelection::Dynamic {
+                        mode: ThemeAppearanceMode::System,
+                        light: ThemeName("Zode Light".into()),
+                        dark: ThemeName("Zode Dark".into()),
+                    });
+                });
+            });
+            SystemAppearance::global_mut(cx).0 = Appearance::Dark;
+            reload_theme(cx);
+            assert_eq!(file_icon_path(cx), "icons/file_icons/zode/dark/rust.svg");
+
+            SystemAppearance::global_mut(cx).0 = Appearance::Light;
+            reload_theme(cx);
+            assert_eq!(file_icon_path(cx), "icons/file_icons/zode/light/rust.svg");
+        });
+    }
+
+    /// The mode control in the settings window and the onboarding page both write
+    /// through here; whatever theme names the file held, it ends up naming the two
+    /// themes Zode ships.
+    #[test]
+    fn choosing_a_mode_writes_the_two_zode_themes() {
+        for existing in [
+            None,
+            Some(::settings::ThemeSelection::Static(ThemeName(
+                "Gruvbox".into(),
+            ))),
+            Some(::settings::ThemeSelection::Dynamic {
+                mode: ThemeAppearanceMode::Light,
+                light: ThemeName("One Light".into()),
+                dark: ThemeName("One Dark".into()),
+            }),
+        ] {
+            for write in [set_mode, set_theme_mode] {
+                let mut content = ::settings::SettingsContent::default();
+                content.theme.theme = existing.clone();
+                write(&mut content, ThemeAppearanceMode::Dark);
+                assert_eq!(
+                    content.theme.theme,
+                    Some(::settings::ThemeSelection::Dynamic {
+                        mode: ThemeAppearanceMode::Dark,
+                        light: ThemeName("Zode Light".into()),
+                        dark: ThemeName("Zode Dark".into()),
+                    }),
+                    "starting from {existing:?}"
+                );
+            }
+        }
+    }
+
+    fn contributed_theme_bytes(theme_name: &str) -> Vec<u8> {
+        serde_json::json!({
+            "name": "Contributed",
+            "author": "someone",
+            "themes": [{
+                "name": theme_name,
+                "appearance": "dark",
+                "style": { "background": "#ff0000ff" }
+            }]
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    /// The path a theme extension, or a file dropped in the themes folder, used to
+    /// take: it parses, reports success and changes nothing.
+    #[test]
+    fn a_user_theme_adds_nothing_to_the_registry() {
+        let registry = ThemeRegistry::default();
+        let before = registry.list_names();
+
+        load_user_theme(&registry, &contributed_theme_bytes("Moonlight"))
+            .expect("a valid theme is accepted without error");
+
+        assert_eq!(registry.list_names(), before);
+        assert_eq!(before.len(), 2);
+    }
+
+    /// Taking a bundled name would repaint the built-in theme for everyone who
+    /// installs the extension.
+    #[test]
+    fn a_user_theme_cannot_replace_a_bundled_one() {
+        let registry = ThemeRegistry::default();
+        let before = registry
+            .get(theme::DEFAULT_DARK_THEME)
+            .expect("the dark theme is registered")
+            .colors()
+            .background;
+
+        load_user_theme(
+            &registry,
+            &contributed_theme_bytes(theme::DEFAULT_DARK_THEME),
+        )
+        .expect("a valid theme is accepted without error");
+
+        assert_eq!(
+            registry
+                .get(theme::DEFAULT_DARK_THEME)
+                .expect("the dark theme is registered")
+                .colors()
+                .background,
+            before
+        );
     }
 
     #[test]
@@ -798,9 +1279,19 @@ mod tests {
             .map(|theme| theme.name)
             .collect::<Vec<_>>();
 
+        // The app ships exactly these two names; the constants must say the same.
+        assert_eq!(::settings::DEFAULT_DARK_THEME, "Zode Dark");
+        assert_eq!(::settings::DEFAULT_LIGHT_THEME, "Zode Light");
+        assert_eq!(theme::DEFAULT_DARK_THEME, "Zode Dark");
+        for name in ["Zode Dark", "Zode Light"] {
+            assert!(
+                bundled.iter().any(|bundled_name| bundled_name == name),
+                "{name:?} is not among the bundled themes {bundled:?}"
+            );
+        }
+
         // The first two are the configured defaults; the third is the last-resort
-        // fallback that `configured_theme` reaches for, and it names a different
-        // theme on purpose.
+        // fallback that `configured_theme` reaches for.
         for default in [
             ::settings::DEFAULT_LIGHT_THEME,
             ::settings::DEFAULT_DARK_THEME,
@@ -820,10 +1311,11 @@ mod tests {
         let bytes = std::fs::read(&defaults).expect("failed to read default settings");
         let settings: serde_json_lenient::Value =
             serde_json_lenient::from_slice(&bytes).expect("failed to parse default settings");
-        for mode in ["light", "dark"] {
+        for (mode, expected) in [("light", "Zode Light"), ("dark", "Zode Dark")] {
             let name = settings["theme"][mode]
                 .as_str()
                 .unwrap_or_else(|| panic!("default.json has no theme.{mode}"));
+            assert_eq!(name, expected, "default.json theme.{mode}");
             assert!(
                 bundled.iter().any(|bundled_name| bundled_name == name),
                 "default.json theme.{mode} = {name:?} is not among the bundled themes {bundled:?}"
@@ -831,62 +1323,43 @@ mod tests {
         }
     }
 
-    /// Every other bundled family gives `element.background` a near-gray
-    /// surface, so pointing `element.disabled` at the same value costs nothing
-    /// -- disabled-ness reads from `text.disabled` and `icon.disabled` instead.
-    /// The 2026 families are the exception: they carry VS Code's
-    /// `button.background`, a saturated blue, on that token. Copying it onto
-    /// `element.disabled` there leaves a disabled button painted the full
-    /// primary color and looking live, and drags the same blue through
-    /// `Toggle`, `Icon` and the fallback `Avatar` disc. VS Code itself has no
-    /// disabled-button color to copy -- it dims with opacity -- which is
-    /// exactly why the importer reaches for the enabled one.
+    /// The primary button's saturated fill used to bleed into `element.disabled`
+    /// through the importer, leaving a disabled button looking live. The design's
+    /// disabled fill is a neutral raised surface, never a colour.
     #[test]
-    fn the_2026_disabled_state_is_not_the_primary_color() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/themes/vscode-2026/vscode-2026.json");
-        let family = parse_family(&path);
-        assert!(!family.themes.is_empty(), "vscode-2026 defines no themes");
-
-        for theme in &family.themes {
-            let colors = &theme.style.colors;
-            let background = colors
-                .element_background
-                .as_ref()
-                .unwrap_or_else(|| panic!("{} has no element.background", theme.name));
-            let disabled = colors
+    fn the_zode_disabled_state_is_a_neutral_surface() {
+        for name in ["Zode Dark", "Zode Light"] {
+            let content = zode_theme(name);
+            let disabled = content
+                .style
+                .colors
                 .element_disabled
                 .as_ref()
-                .unwrap_or_else(|| panic!("{} has no element.disabled", theme.name));
-
-            assert_ne!(
-                disabled, background,
-                "{} paints element.disabled with element.background ({background}), the primary \
-                 button color, so a disabled button is indistinguishable from a live one",
-                theme.name
+                .unwrap_or_else(|| panic!("{name} has no element.disabled"));
+            let disabled = try_parse_color(disabled).expect("a valid colour");
+            assert!(
+                disabled.s < 0.1,
+                "{name} paints element.disabled with a saturated colour ({disabled:?})"
             );
         }
     }
 
-    /// The title bar and status bar are meant to read as one surface with the
-    /// editor, with no rule between them. Upstream VS Code does not do this --
-    /// its 2026 themes give the chrome its own near-identical shade -- so the
-    /// importer, or anyone re-deriving these files from source, will put that
-    /// shade back. It is a 3% difference that looks like nothing in a diff and
-    /// like a seam on screen.
+    /// The design layers its surfaces: the chrome (title bar, tab bar, status bar,
+    /// window background) is one shade, and the editor sits a step above it.
     #[test]
-    fn the_2026_chrome_shares_the_editor_background() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/themes/vscode-2026/vscode-2026.json");
-        let family = parse_family(&path);
-        assert!(!family.themes.is_empty(), "vscode-2026 defines no themes");
-
-        for theme in &family.themes {
-            let colors = &theme.style.colors;
+    fn the_zode_chrome_is_one_surface_a_step_below_the_editor() {
+        for name in ["Zode Dark", "Zode Light"] {
+            let content = zode_theme(name);
+            let colors = &content.style.colors;
             let editor = colors
                 .editor_background
                 .as_ref()
-                .unwrap_or_else(|| panic!("{} has no editor.background", theme.name));
+                .unwrap_or_else(|| panic!("{name} has no editor.background"));
+            let chrome = colors
+                .background
+                .as_ref()
+                .unwrap_or_else(|| panic!("{name} has no background"));
+            assert_ne!(chrome, editor, "{name}: chrome and editor are one shade");
 
             for (field, value) in [
                 ("title_bar.background", &colors.title_bar_background),
@@ -895,12 +1368,12 @@ mod tests {
                     &colors.title_bar_inactive_background,
                 ),
                 ("status_bar.background", &colors.status_bar_background),
+                ("tab_bar.background", &colors.tab_bar_background),
             ] {
                 assert_eq!(
                     value.as_ref(),
-                    Some(editor),
-                    "{} sets {field} away from editor.background ({editor})",
-                    theme.name
+                    Some(chrome),
+                    "{name} sets {field} away from the chrome shade ({chrome})"
                 );
             }
         }

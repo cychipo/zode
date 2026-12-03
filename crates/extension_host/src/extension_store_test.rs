@@ -321,13 +321,8 @@ async fn test_extension_store(cx: &mut TestAppContext) {
         );
         assert_eq!(
             theme_registry.list_names(),
-            [
-                "Monokai Dark",
-                "Monokai Light",
-                "Monokai Pro Dark",
-                "Monokai Pro Light",
-                "One Dark",
-            ]
+            ["Zode Dark", "Zode Light"],
+            "the extensions ship themes, and none of them is added"
         );
     });
 
@@ -417,14 +412,8 @@ async fn test_extension_store(cx: &mut TestAppContext) {
 
         assert_eq!(
             theme_registry.list_names(),
-            [
-                "Gruvbox",
-                "Monokai Dark",
-                "Monokai Light",
-                "Monokai Pro Dark",
-                "Monokai Pro Light",
-                "One Dark",
-            ]
+            ["Zode Dark", "Zode Light"],
+            "the extensions ship themes, and none of them is added"
         );
     });
 
@@ -482,14 +471,8 @@ async fn test_extension_store(cx: &mut TestAppContext) {
         );
         assert_eq!(
             theme_registry.list_names(),
-            [
-                "Gruvbox",
-                "Monokai Dark",
-                "Monokai Light",
-                "Monokai Pro Dark",
-                "Monokai Pro Light",
-                "One Dark",
-            ]
+            ["Zode Dark", "Zode Light"],
+            "the extensions ship themes, and none of them is added"
         );
 
         // The on-disk manifest limits the number of FS calls that need to be made

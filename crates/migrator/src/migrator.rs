@@ -260,6 +260,8 @@ pub fn migrate_settings(text: &str) -> Result<Option<String>> {
         MigrationType::Json(migrations::m_2026_07_27::remove_dead_subsystem_settings),
         MigrationType::Json(migrations::m_2026_08_24::remove_registry_and_extension_agent_servers),
         MigrationType::Json(migrations::m_2026_11_21::rename_zed_names_to_zode),
+        MigrationType::Json(migrations::m_2026_12_02::move_themes_to_zode_dark_and_light),
+        MigrationType::Json(migrations::m_2026_12_02::move_icon_theme_to_zode_icons),
     ];
     run_migrations(text, migrations)
 }
@@ -4546,7 +4548,7 @@ mod tests {
                         "Presenting": {
                             "settings": {
                                 "buffer_font_size": 20,
-                                "theme": "One Light"
+                                "theme": "Zode Light"
                             }
                         },
                         "Minimal": {
@@ -5261,7 +5263,7 @@ mod tests {
         );
 
         // No title_bar key — should be unchanged
-        assert_migrate_settings(&r#"{ "theme": "One Dark" }"#.unindent(), None);
+        assert_migrate_settings(&r#"{ "theme": "Zode Dark" }"#.unindent(), None);
 
         // title_bar without show_branch_icon — should be unchanged
         assert_migrate_settings(
@@ -5282,7 +5284,7 @@ mod tests {
         assert_migrate_settings(
             &r#"
             {
-                "theme": "One Dark",
+                "theme": "Zode Dark",
                 "agent": {
                     "enabled": true,
                     "button": true
@@ -5311,7 +5313,7 @@ mod tests {
             Some(
                 &r#"
                 {
-                    "theme": "One Dark"
+                    "theme": "Zode Dark"
                 }
                 "#
                 .unindent(),
@@ -5324,7 +5326,7 @@ mod tests {
         assert_migrate_settings(
             &r#"
             {
-                "theme": "One Dark",
+                "theme": "Zode Dark",
                 "vim_mode": true,
                 "agent": {
                     "enabled": true
@@ -5335,7 +5337,7 @@ mod tests {
             Some(
                 &r#"
                 {
-                    "theme": "One Dark",
+                    "theme": "Zode Dark",
                     "vim_mode": true
                 }
                 "#
@@ -5373,6 +5375,108 @@ mod tests {
 
     #[test]
     fn test_remove_dead_subsystem_settings_no_change_when_absent() {
-        assert_migrate_settings(&r#"{ "theme": "One Dark" }"#.unindent(), None);
+        assert_migrate_settings(&r#"{ "theme": "Zode Dark" }"#.unindent(), None);
+    }
+
+    #[test]
+    fn test_move_themes_to_zode_dark_and_light() {
+        assert_migrate_settings(
+            &r#"
+            {
+                "theme": {
+                    "mode": "system",
+                    "light": "Light 2026",
+                    "dark": "One Dark"
+                },
+                "macos": {
+                    "theme": "Dark 2026"
+                },
+                "vim_mode": true
+            }
+            "#
+            .unindent(),
+            Some(
+                &r#"
+                {
+                    "theme": {
+                        "mode": "system",
+                        "light": "Zode Light",
+                        "dark": "Zode Dark"
+                    },
+                    "macos": {
+                        "theme": "Zode Dark"
+                    },
+                    "vim_mode": true
+                }
+                "#
+                .unindent(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_move_themes_to_zode_dark_and_light_no_change_when_already_migrated() {
+        assert_migrate_settings(
+            &r#"
+            {
+                "theme": {
+                    "mode": "system",
+                    "light": "Zode Light",
+                    "dark": "Zode Dark"
+                }
+            }
+            "#
+            .unindent(),
+            None,
+        );
+    }
+
+    #[test]
+    fn test_move_icon_theme_to_zode_icons() {
+        assert_migrate_settings(
+            &r#"
+            {
+                "icon_theme": {
+                    "mode": "system",
+                    "light": "Material Icon Theme",
+                    "dark": "Material Icon Theme"
+                },
+                "macos": {
+                    "icon_theme": "Material Icon Theme"
+                },
+                "vim_mode": true
+            }
+            "#
+            .unindent(),
+            Some(
+                &r#"
+                {
+                    "icon_theme": {
+                        "mode": "system",
+                        "light": "Zode Icons",
+                        "dark": "Zode Icons"
+                    },
+                    "macos": {
+                        "icon_theme": "Zode Icons"
+                    },
+                    "vim_mode": true
+                }
+                "#
+                .unindent(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_move_icon_theme_to_zode_icons_no_change_when_already_migrated() {
+        assert_migrate_settings(
+            &r#"{ "icon_theme": "Zode Icons", "theme": "Zode Dark" }"#.unindent(),
+            None,
+        );
+    }
+
+    #[test]
+    fn test_move_icon_theme_to_zode_icons_no_change_when_absent() {
+        assert_migrate_settings(&r#"{ "theme": "Zode Dark" }"#.unindent(), None);
     }
 }

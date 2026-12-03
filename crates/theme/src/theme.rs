@@ -13,8 +13,8 @@ mod default_colors;
 mod fallback_themes;
 mod font_family_cache;
 mod icon_theme;
-mod icon_theme_material;
 mod icon_theme_schema;
+mod icon_theme_zode;
 mod registry;
 mod scale;
 mod schema;
@@ -36,8 +36,8 @@ pub use crate::default_colors::*;
 pub use crate::fallback_themes::{apply_status_color_defaults, apply_theme_color_defaults};
 pub use crate::font_family_cache::*;
 pub use crate::icon_theme::*;
-pub use crate::icon_theme_material::MATERIAL_ICON_PREFIX;
 pub use crate::icon_theme_schema::*;
+pub use crate::icon_theme_zode::FILE_ICON_PREFIX;
 pub use crate::registry::*;
 pub use crate::scale::*;
 pub use crate::schema::*;
@@ -45,8 +45,11 @@ pub use crate::styles::*;
 pub use crate::theme_settings_provider::*;
 pub use crate::ui_density::*;
 
-/// The name of the default dark theme.
-pub const DEFAULT_DARK_THEME: &str = "One Dark";
+/// The name of the dark theme, and the one every unrecognised name resolves to.
+pub const DEFAULT_DARK_THEME: &str = "Zode Dark";
+
+/// The name of the light theme.
+pub const DEFAULT_LIGHT_THEME: &str = "Zode Light";
 
 /// Defines window border radius for platforms that use client side decorations.
 pub const CLIENT_SIDE_DECORATION_ROUNDING: Pixels = px(10.0);

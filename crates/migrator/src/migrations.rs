@@ -378,3 +378,9 @@ pub(crate) mod m_2026_11_21 {
     pub(crate) use keymap::KEYMAP_PATTERNS;
     pub(crate) use settings::rename_zed_names_to_zode;
 }
+
+pub(crate) mod m_2026_12_02 {
+    mod settings;
+
+    pub(crate) use settings::{move_icon_theme_to_zode_icons, move_themes_to_zode_dark_and_light};
+}

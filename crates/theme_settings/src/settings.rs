@@ -1,18 +1,15 @@
 #![allow(missing_docs)]
 
-use crate::schema::{status_colors_refinement, syntax_overrides, theme_colors_refinement};
-use crate::{merge_accent_colors, merge_player_colors};
 use collections::HashMap;
 use gpui::{
     App, Context, Font, FontFallbacks, FontStyle, Global, Pixels, Subscription, Window, px,
 };
-use refineable::Refineable;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use settings::{FontFamilyName, IconThemeName, ThemeAppearanceMode, ThemeName};
 use settings::{IntoGpui, RegisterSetting, Settings, SettingsContent};
-use std::sync::Arc;
-use theme::{Appearance, DEFAULT_ICON_THEME_NAME, SyntaxTheme, Theme, UiDensity};
+use std::{collections::BTreeMap, sync::Arc};
+use theme::{Appearance, DEFAULT_ICON_THEME_NAME, Theme, UiDensity};
 
 const MIN_FONT_SIZE: Pixels = px(6.0);
 const MAX_FONT_SIZE: Pixels = px(100.0);
@@ -68,11 +65,14 @@ pub struct ThemeSettings {
     pub buffer_line_height: BufferLineHeight,
     /// The current theme selection.
     pub theme: ThemeSelection,
-    /// Manual overrides for the active theme.
-    ///
-    /// Note: This setting is still experimental. See [this tracking issue](https://github.com/zed-industries/zed/issues/18078)
+    /// Overrides for the active theme. Only `background.appearance` is applied:
+    /// it is about the window. Zode ships two fixed themes, so the colours,
+    /// players, accents and syntax in it are parsed, so that an existing
+    /// settings file still loads, and then ignored.
     pub experimental_theme_overrides: Option<settings::ThemeStyleContent>,
-    /// Manual overrides per theme
+    /// Overrides per theme name, read the same way as
+    /// [`Self::experimental_theme_overrides`]. The entry for the active theme is
+    /// applied after it, so it wins.
     pub theme_overrides: HashMap<String, settings::ThemeStyleContent>,
     /// The current icon theme selection.
     pub icon_theme: IconThemeSelection,
@@ -92,6 +92,13 @@ pub struct ThemeSettings {
     /// The image behind the window's surfaces, by path. Read from there and
     /// never copied.
     pub window_background_image: Option<std::path::PathBuf>,
+}
+
+/// See [`ThemeSettings::window_background_overrides`].
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WindowBackgroundOverrides {
+    experimental: Option<settings::WindowBackgroundContent>,
+    per_theme: BTreeMap<String, settings::WindowBackgroundContent>,
 }
 
 /// Returns the name of the default theme for the given [`Appearance`].
@@ -164,6 +171,16 @@ impl ThemeSelection {
             ThemeSelection::Dynamic { mode, .. } => Some(*mode),
         }
     }
+
+    /// The appearance the selection asks for: the mode's when it pins one, the
+    /// system's otherwise.
+    pub fn appearance(&self, system_appearance: Appearance) -> Appearance {
+        match self.mode() {
+            Some(ThemeAppearanceMode::Light) => Appearance::Light,
+            Some(ThemeAppearanceMode::Dark) => Appearance::Dark,
+            Some(ThemeAppearanceMode::System) | None => system_appearance,
+        }
+    }
 }
 
 /// Represents the selection of an icon theme, which can be either static or dynamic.
@@ -218,48 +235,6 @@ impl IconThemeSelection {
     }
 }
 
-/// Sets the theme for the given appearance to the theme with the specified name.
-///
-/// The caller should make sure that the [`Appearance`] matches the theme associated with the name.
-///
-/// If the current [`ThemeAppearanceMode`] is set to [`System`] and the user's system [`Appearance`]
-/// is different than the new theme's [`Appearance`], this function will update the
-/// [`ThemeAppearanceMode`] to the new theme's appearance in order to display the new theme.
-///
-/// [`System`]: ThemeAppearanceMode::System
-pub fn set_theme(
-    current: &mut SettingsContent,
-    theme_name: impl Into<Arc<str>>,
-    theme_appearance: Appearance,
-    system_appearance: Appearance,
-) {
-    let theme_name = ThemeName(theme_name.into());
-
-    let Some(selection) = current.theme.theme.as_mut() else {
-        current.theme.theme = Some(settings::ThemeSelection::Static(theme_name));
-        return;
-    };
-
-    match selection {
-        settings::ThemeSelection::Static(theme) => {
-            *theme = theme_name;
-        }
-        settings::ThemeSelection::Dynamic { mode, light, dark } => {
-            match theme_appearance {
-                Appearance::Light => *light = theme_name,
-                Appearance::Dark => *dark = theme_name,
-            }
-
-            let should_update_mode =
-                !(mode == &ThemeAppearanceMode::System && theme_appearance == system_appearance);
-
-            if should_update_mode {
-                *mode = appearance_to_mode(theme_appearance);
-            }
-        }
-    }
-}
-
 /// Sets the icon theme for the given appearance to the icon theme with the specified name.
 pub fn set_icon_theme(
     current: &mut SettingsContent,
@@ -285,31 +260,19 @@ pub fn set_icon_theme(
     }
 }
 
+/// Sets the theme selection to `mode` with the two Zode themes, whatever it held.
+pub fn set_theme_mode(content: &mut SettingsContent, mode: ThemeAppearanceMode) {
+    content.theme.theme = Some(settings::ThemeSelection::Dynamic {
+        mode,
+        light: ThemeName(settings::DEFAULT_LIGHT_THEME.into()),
+        dark: ThemeName(settings::DEFAULT_DARK_THEME.into()),
+    });
+}
+
 /// Sets the mode for the theme.
 pub fn set_mode(content: &mut SettingsContent, mode: ThemeAppearanceMode) {
+    set_theme_mode(content, mode);
     let theme = content.theme.as_mut();
-
-    if let Some(selection) = theme.theme.as_mut() {
-        match selection {
-            settings::ThemeSelection::Static(_) => {
-                *selection = settings::ThemeSelection::Dynamic {
-                    mode: ThemeAppearanceMode::System,
-                    light: ThemeName(settings::DEFAULT_LIGHT_THEME.into()),
-                    dark: ThemeName(settings::DEFAULT_DARK_THEME.into()),
-                };
-            }
-            settings::ThemeSelection::Dynamic {
-                mode: mode_to_update,
-                ..
-            } => *mode_to_update = mode,
-        }
-    } else {
-        theme.theme = Some(settings::ThemeSelection::Dynamic {
-            mode,
-            light: ThemeName(settings::DEFAULT_LIGHT_THEME.into()),
-            dark: ThemeName(settings::DEFAULT_DARK_THEME.into()),
-        });
-    }
 
     if let Some(selection) = theme.icon_theme.as_mut() {
         match selection {
@@ -415,25 +378,46 @@ impl ThemeSettings {
         f32::max(self.buffer_line_height.value(), MIN_LINE_HEIGHT)
     }
 
-    /// Applies Zode's brand colours, then the user's theme overrides, to `arc_theme`.
+    /// Applies the window background override, then the window effects, to
+    /// `arc_theme`.
     ///
-    /// The brand goes first so that `experimental.theme_overrides` and
-    /// `theme_overrides` can still take any brand token back.
+    /// The colour overrides in the settings are not applied; see
+    /// [`Self::theme_overrides`]. The effects come last because they are about
+    /// the window and hold whichever theme is picked.
     pub fn apply_theme_overrides(&self, arc_theme: Arc<Theme>) -> Arc<Theme> {
         let mut theme = (*arc_theme).clone();
-        theme::apply_brand_colors(&mut theme);
-
-        if let Some(experimental_theme_overrides) = &self.experimental_theme_overrides {
-            ThemeSettings::modify_theme(&mut theme, experimental_theme_overrides);
+        let override_for_theme = self
+            .theme_overrides
+            .get(theme.name.as_ref())
+            .and_then(|overrides| overrides.window_background_appearance);
+        let experimental_override = self
+            .experimental_theme_overrides
+            .as_ref()
+            .and_then(|overrides| overrides.window_background_appearance);
+        if let Some(appearance) = override_for_theme.or(experimental_override) {
+            theme.styles.window_background_appearance = appearance.into_gpui();
         }
-
-        if let Some(theme_overrides) = self.theme_overrides.get(theme.name.as_ref()) {
-            ThemeSettings::modify_theme(&mut theme, theme_overrides);
-        }
-
         crate::apply_window_effects(&mut theme, self.window_effects());
-
         Arc::new(theme)
+    }
+
+    /// The part of the theme overrides that `apply_theme_overrides` reads, kept
+    /// to compare one settings load with the next: the theme has to be rebuilt
+    /// when it changes, and for nothing else in the overrides.
+    pub(crate) fn window_background_overrides(&self) -> WindowBackgroundOverrides {
+        WindowBackgroundOverrides {
+            experimental: self
+                .experimental_theme_overrides
+                .as_ref()
+                .and_then(|overrides| overrides.window_background_appearance),
+            per_theme: self
+                .theme_overrides
+                .iter()
+                .filter_map(|(name, overrides)| {
+                    Some((name.clone(), overrides.window_background_appearance?))
+                })
+                .collect(),
+        }
     }
 
     /// How opaque the window's backgrounds are. With vibrancy or a background
@@ -463,26 +447,6 @@ impl ThemeSettings {
             vibrancy: self.window_vibrancy,
             has_background_image: self.window_background_image.is_some(),
         }
-    }
-
-    fn modify_theme(base_theme: &mut Theme, theme_overrides: &settings::ThemeStyleContent) {
-        if let Some(window_background_appearance) = theme_overrides.window_background_appearance {
-            base_theme.styles.window_background_appearance =
-                window_background_appearance.into_gpui();
-        }
-        let status_color_refinement = status_colors_refinement(&theme_overrides.status);
-
-        base_theme.styles.colors.refine(&theme_colors_refinement(
-            &theme_overrides.colors,
-            &status_color_refinement,
-        ));
-        base_theme.styles.status.refine(&status_color_refinement);
-        merge_player_colors(&mut base_theme.styles.player, &theme_overrides.players);
-        merge_accent_colors(&mut base_theme.styles.accents, &theme_overrides.accents);
-        base_theme.styles.syntax = SyntaxTheme::merge(
-            base_theme.styles.syntax.clone(),
-            syntax_overrides(theme_overrides),
-        );
     }
 }
 
