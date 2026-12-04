@@ -530,7 +530,7 @@ impl Render for ConfirmDestructive {
                                                         .border_1()
                                                         .border_color(cx.theme().colors().border)
                                                         .bg(cx.theme().colors().element_background)
-                                                        .font_buffer(cx)
+                                                        .font_data(cx)
                                                         .child(
                                                             Label::new(confirmation.clone())
                                                                 .size(LabelSize::Small)

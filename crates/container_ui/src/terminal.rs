@@ -4,9 +4,6 @@
 //! scrollback, selection, search and Ctrl-C all work because they are the
 //! terminal's, and a reimplementation would be missing most of them.
 //!
-//! Two places put one, from the one command built here: this module opens a tab
-//! beside the code, and `detail.rs` embeds one inside the container view.
-//!
 //! The command is built by the backend, never here: `docker logs -f x` and
 //! `kubectl logs -f -n ns x` are the same intention in two vocabularies, and a
 //! view that knew either would have to know both.
@@ -161,20 +158,6 @@ impl ContainerPanel {
         })
         .detach();
     }
-}
-
-/// The engine's own `logs -f`, as a task a terminal can run.
-///
-/// Shared with the embedded log view in `detail.rs` so the tab and the panel run
-/// the *same* command. Two builders would be two chances for them to drift, and
-/// the drift would be invisible until somebody compared two screens.
-pub(crate) fn logs_task(
-    program: &str,
-    args: Vec<String>,
-    name: &str,
-    kind: ResourceKind,
-) -> SpawnInTerminal {
-    spawn_in_terminal(TerminalIntent::FollowLogs, program, args, name, kind)
 }
 
 pub(crate) fn spawn_in_terminal(

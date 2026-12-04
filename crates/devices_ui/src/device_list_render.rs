@@ -1,7 +1,7 @@
 use devices::SectionState;
 use gpui::{AnyElement, Context, Window};
 use ui::design_metrics::panel;
-use ui::{Tab, prelude::*};
+use ui::prelude::*;
 
 use crate::device_row_render::missing_tool;
 use crate::device_snapshot::{SectionId, memory_line};
@@ -13,7 +13,6 @@ impl Render for DevicesPanel {
             .key_context("DevicesPanel")
             .track_focus(&self.focus_handle)
             .size_full()
-            .child(self.render_header(cx))
             .children(self.render_summary(cx))
             .child(self.render_body(cx))
     }
@@ -30,19 +29,6 @@ fn note(id: &'static str, text: impl Into<SharedString>) -> AnyElement {
 }
 
 impl DevicesPanel {
-    /// The strip that names the panel: its title, right aligned over a hairline.
-    fn render_header(&self, cx: &App) -> impl IntoElement {
-        h_flex()
-            .flex_none()
-            .w_full()
-            .h(Tab::container_height(cx))
-            .px(rems_from_px(panel::HEADER_CAPTION_PADDING))
-            .justify_end()
-            .border_b_1()
-            .border_color(cx.theme().colors().border)
-            .child(Label::section_caption("Devices"))
-    }
-
     /// What is running and how much memory is left, with the Reload button at
     /// the end of the same line.
     fn render_summary(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

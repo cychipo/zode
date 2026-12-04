@@ -118,6 +118,17 @@ impl DatabasePanel {
                 let selected_background = cx.theme().colors().element_selected;
                 let panel = cx.entity().downgrade();
                 let edit_view = self.edit_view();
+                let key_columns: Rc<Vec<bool>> = Rc::new(
+                    result
+                        .columns
+                        .iter()
+                        .map(|column| {
+                            page.browse
+                                .as_ref()
+                                .is_some_and(|browse| browse.key_columns.contains(&column.name))
+                        })
+                        .collect(),
+                );
                 let colors = Rc::new(CellColors::of(cx));
                 // Offered only for a table opened from the tree: a statement
                 // somebody typed is not rewritten to sort it.
@@ -181,6 +192,10 @@ impl DatabasePanel {
                                                     &colors,
                                                     CellAddress { row: index, column },
                                                     cell,
+                                                    key_columns
+                                                        .get(column)
+                                                        .copied()
+                                                        .unwrap_or(false),
                                                     window,
                                                     cx,
                                                 )
@@ -587,11 +602,11 @@ pub(crate) fn cell_target(
 /// Every cell is one line. The rows of a `uniform_list` all take the height of
 /// the first, so a text value holding a newline would make every row as tall as
 /// the first row's longest cell and clip the rest.
-pub(crate) fn render_cell(cell: &Cell, cx: &App) -> AnyElement {
-    let (colour, italic) = cell_look(cell);
+pub(crate) fn render_cell(cell: &Cell, key: bool, cx: &App) -> AnyElement {
+    let (colour, italic) = cell_look(cell, key);
     let label = Label::new(one_line(&cell_text(cell)))
         .size(LabelSize::Small)
-        .buffer_font(cx)
+        .data_font(cx)
         .color(colour)
         .truncate();
     if italic {
@@ -603,10 +618,13 @@ pub(crate) fn render_cell(cell: &Cell, cx: &App) -> AnyElement {
 
 /// A value's colour is its kind, the way an editor colours a literal: a null
 /// recedes, a number takes the number colour of the syntax theme, the rest
-/// reads as text.
-fn cell_look(cell: &Cell) -> (Color, bool) {
+/// reads as text. A primary key's value is muted whatever it holds: it names
+/// the row rather than being what was asked for.
+fn cell_look(cell: &Cell, key: bool) -> (Color, bool) {
     match cell {
         Cell::Null => (Color::Disabled, true),
+        // A key reads as the row's label, not its data, so it steps back.
+        _ if key => (Color::Muted, false),
         Cell::Number { .. } => (Color::Warning, false),
         _ => (Color::Default, false),
     }
@@ -652,20 +670,36 @@ mod tests {
 
     #[test]
     fn a_null_recedes_in_italics_a_number_takes_the_number_colour_and_text_reads_as_text() {
-        assert_eq!(cell_look(&Cell::Null), (Color::Disabled, true));
+        assert_eq!(cell_look(&Cell::Null, false), (Color::Disabled, true));
         assert_eq!(
-            cell_look(&Cell::Number { value: "42".into() }),
+            cell_look(&Cell::Number { value: "42".into() }, false),
             (Color::Warning, false)
         );
         assert_eq!(
-            cell_look(&Cell::Text {
-                value: "ada".into()
-            }),
+            cell_look(
+                &Cell::Text {
+                    value: "ada".into()
+                },
+                false
+            ),
             (Color::Default, false)
         );
         assert_eq!(
-            cell_look(&Cell::Bool { value: true }),
+            cell_look(&Cell::Bool { value: true }, false),
             (Color::Default, false)
         );
+    }
+
+    #[test]
+    fn a_primary_key_value_is_muted_and_its_null_still_recedes() {
+        let uuid = Cell::Text {
+            value: "8f0c".into(),
+        };
+        assert_eq!(cell_look(&uuid, true), (Color::Muted, false));
+        assert_eq!(
+            cell_look(&Cell::Number { value: "7".into() }, true),
+            (Color::Muted, false)
+        );
+        assert_eq!(cell_look(&Cell::Null, true), (Color::Disabled, true));
     }
 }

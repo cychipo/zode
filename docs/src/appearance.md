@@ -49,13 +49,14 @@ File and folder icons in the Project Panel and tabs are the built-in Zode Icons,
 
 ## Fonts
 
-Zode uses three font settings for different contexts:
+Zode uses four font settings for different contexts:
 
-| Setting                | Used for                  |
-| ---------------------- | ------------------------- |
-| `buffer_font_family`   | Editor text               |
-| `ui_font_family`       | Interface elements        |
-| `terminal.font_family` | [Terminal](./terminal.md) |
+| Setting                  | Used for                                              |
+| ------------------------ | ----------------------------------------------------- |
+| `buffer_font_family`     | Editor text                                           |
+| `ui_font_family`         | Interface elements                                    |
+| `terminal.font_family`   | [Terminal](./terminal.md)                             |
+| `data_tools.font_family` | Docker and Database: table cells, Inspect, Stats, SQL |
 
 Zode's defaults are Inter for the interface at 16 pt, and JetBrains Mono for the editor (13 pt, weight 400) and the terminal (12 pt). Both ship with Zode, so they look the same on every platform. Example configuration:
 
@@ -68,6 +69,19 @@ Zode's defaults are Inter for the interface at 16 pt, and JetBrains Mono for the
   "terminal": {
     "font_family": "JetBrains Mono",
     "font_size": 14
+  }
+}
+```
+
+`data_tools.font_family` is empty by default, which means the Docker and
+Database panels use the terminal's font, and the editor's font if the terminal
+has none set. Set it to give those panels a font of their own; it is also under
+**Appearance → Database & Docker Font** in the Settings window:
+
+```json [settings]
+{
+  "data_tools": {
+    "font_family": "Berkeley Mono"
   }
 }
 ```
@@ -140,6 +154,39 @@ you have not looked at yet. Focusing the tab clears the second kind. The number
 reads **99+** above ninety-nine, and hovering the square names the exact count. Other agents (Codex, OpenCode, Copilot) and tabs Zode
 is not tracking are not counted. The dot that shows a project re-indexing after
 it wakes sits in the bottom-right corner.
+
+### Agents on the rail
+
+All agents share one **Agents** button. Clicking it opens the agent you used
+last. Right-clicking it lists every agent installed on this machine, each with
+**New Session** and, for agents that have one, **Without Permission Prompts**.
+The menu ends with **Settings**, which opens the two settings below.
+
+`rail_agents` decides what a click opens:
+
+```json [settings]
+{
+  "rail_agents": {
+    "default_agent": "codex",
+    "default_mode": "normal"
+  }
+}
+```
+
+- `default_agent` — `"last_used"` (the default), `"claude"`, `"codex"`,
+  `"antigravity"`, `"copilot"` or `"opencode"`. An agent taken off the rail
+  falls back to the one used last, or the first on the rail.
+- `default_mode` — `"normal"` (the default) keeps the agent's permission
+  prompts. `"without_permission_prompts"` starts a new session without them,
+  which lets the agent act without asking; set it only if you mean it. It
+  applies only when the click starts a session: an agent that is already open is
+  shown as it is, and an agent the click falls back to, because the one in
+  `default_agent` is off the rail, keeps its prompts. As from the menu, the
+  launch is refused when the installed agent cannot confirm its flag for this.
+
+The bottom of the rail holds only Settings and Account. **Open Project** is the
+last row of the project list, and the project list can be shown or hidden from
+the rail's right-click menu (or {#kb multi_workspace::ToggleWorkspaceSidebar}).
 
 ### Choosing the rail's buttons
 

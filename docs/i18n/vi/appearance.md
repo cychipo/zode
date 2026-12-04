@@ -49,13 +49,14 @@ Biểu tượng file và thư mục trong Project Panel và các tab là bộ Zo
 
 ## Font
 
-Zode dùng ba setting font cho các ngữ cảnh khác nhau:
+Zode dùng bốn setting font cho các ngữ cảnh khác nhau:
 
-| Setting                | Dùng cho                  |
-| ---------------------- | ------------------------- |
-| `buffer_font_family`   | Chữ trong trình soạn thảo |
-| `ui_font_family`       | Thành phần giao diện      |
-| `terminal.font_family` | [Terminal](./terminal.md) |
+| Setting                  | Dùng cho                                          |
+| ------------------------ | ------------------------------------------------- |
+| `buffer_font_family`     | Chữ trong trình soạn thảo                         |
+| `ui_font_family`         | Thành phần giao diện                              |
+| `terminal.font_family`   | [Terminal](./terminal.md)                         |
+| `data_tools.font_family` | Docker và Database: ô bảng, Inspect, Stats, ô SQL |
 
 Mặc định là Inter cho giao diện, cỡ 16 pt, và JetBrains Mono cho trình soạn thảo (13 pt, độ đậm 400) và terminal (12 pt). Cả hai đi kèm Zode nên trông giống nhau trên mọi nền tảng. Ví dụ cấu hình:
 
@@ -68,6 +69,19 @@ Mặc định là Inter cho giao diện, cỡ 16 pt, và JetBrains Mono cho trì
   "terminal": {
     "font_family": "JetBrains Mono",
     "font_size": 14
+  }
+}
+```
+
+`data_tools.font_family` mặc định để trống, nghĩa là bảng Docker và Database
+dùng font của terminal, và font của trình soạn thảo nếu terminal không đặt font.
+Đặt giá trị này để hai bảng đó có font riêng; setting cũng nằm ở
+**Appearance → Database & Docker Font** trong cửa sổ Settings:
+
+```json [settings]
+{
+  "data_tools": {
+    "font_family": "Berkeley Mono"
   }
 }
 ```
@@ -140,6 +154,39 @@ mà bạn chưa xem. Focus vào tab sẽ xoá loại thứ hai. Con số
 hiện **99+** khi trên chín mươi chín, và rê chuột lên ô sẽ nêu số chính xác. Các agent khác (Codex, OpenCode, Copilot) và các tab Zode
 không theo dõi thì không được đếm. Chấm báo dự án đang đánh chỉ mục lại sau
 khi thức dậy nằm ở góc dưới bên phải.
+
+### Agent trên rail
+
+Mọi agent dùng chung một nút **Agents**. Bấm vào là mở agent bạn dùng gần nhất.
+Chuột phải vào nút để thấy mọi agent đã cài trên máy, mỗi agent có **New Session**
+và, nếu agent có chế độ đó, **Without Permission Prompts**.
+Cuối menu là **Settings**, mở thẳng tới hai cài đặt dưới đây.
+
+`rail_agents` quyết định cú bấm mở gì:
+
+```json [settings]
+{
+  "rail_agents": {
+    "default_agent": "codex",
+    "default_mode": "normal"
+  }
+}
+```
+
+- `default_agent` — `"last_used"` (mặc định), `"claude"`, `"codex"`,
+  `"antigravity"`, `"copilot"` hoặc `"opencode"`. Agent đã bị gỡ khỏi rail thì
+  quay về agent dùng gần nhất, hoặc agent đầu tiên trên rail.
+- `default_mode` — `"normal"` (mặc định) giữ các lời hỏi quyền của agent.
+  `"without_permission_prompts"` mở phiên mới không hỏi quyền, tức agent tự làm
+  mà không hỏi; chỉ bật khi bạn thật sự muốn vậy. Cài đặt này chỉ áp dụng khi cú
+  bấm mở phiên mới: agent đang mở thì vẫn hiện như cũ, còn agent được mở thay vì
+  agent trong `default_agent` đã bị gỡ khỏi rail thì vẫn hỏi quyền. Giống như
+  từ menu, Zode từ chối mở nếu bản agent đã cài không xác nhận được cờ cho chế
+  độ này.
+
+Chân rail chỉ còn Settings và Account. **Open Project** là hàng cuối của danh
+sách project, còn danh sách project thì ẩn/hiện từ menu chuột phải của rail (hoặc
+{#kb multi_workspace::ToggleWorkspaceSidebar}).
 
 ### Chọn nút hiện trên rail
 

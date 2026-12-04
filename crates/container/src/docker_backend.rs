@@ -641,6 +641,25 @@ impl ContainerBackend for DockerBackend {
         self.engine_stats(ids).await.map(Some)
     }
 
+    fn log_lines(&self, kind: ResourceKind, id: &str) -> Option<BoxStream<'static, String>> {
+        let flags = [
+            "-t".to_string(),
+            "--tail".to_string(),
+            crate::backend::LOG_TAIL_LINES.to_string(),
+        ];
+        crate::backend::follow_log_lines(self.host.as_ref(), self.logs_command(kind, id)?, &flags)
+    }
+
+    async fn cpu_count(&self) -> Option<u32> {
+        match self.stdout(&["info", "--format", "{{.NCPU}}"]).await {
+            Ok(output) => crate::backend::parse_cpu_count(&output),
+            Err(error) => {
+                log::debug!("could not read the engine's CPU count: {error}");
+                None
+            }
+        }
+    }
+
     fn supports_usages(&self, kind: ResourceKind) -> bool {
         matches!(
             kind,

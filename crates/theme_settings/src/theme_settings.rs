@@ -33,8 +33,8 @@ pub use crate::settings::{
     BufferLineHeight, FontFamilyName, IconThemeName, IconThemeSelection, ThemeAppearanceMode,
     ThemeName, ThemeSelection, ThemeSettings, adjust_ui_font_size, adjusted_font_size,
     appearance_to_mode, clamp_font_size, default_theme, observe_buffer_font_size_adjustment,
-    reset_buffer_font_size, reset_ui_font_size, set_icon_theme, set_mode, set_theme_mode,
-    setup_ui_font, ui_font_and_size,
+    observe_ui_font_size_adjustment, reset_buffer_font_size, reset_ui_font_size, set_icon_theme,
+    set_mode, set_theme_mode, setup_ui_font, ui_font_and_size,
 };
 pub use theme::UiDensity;
 pub use window_effects::{WindowEffects, apply_window_effects};
@@ -48,6 +48,10 @@ impl ThemeSettingsProvider for ThemeSettingsProviderImpl {
 
     fn buffer_font<'a>(&'a self, cx: &'a App) -> &'a Font {
         &ThemeSettings::get_global(cx).buffer_font
+    }
+
+    fn data_font<'a>(&'a self, cx: &'a App) -> &'a Font {
+        &ThemeSettings::get_global(cx).data_font
     }
 
     fn ui_font_size(&self, cx: &App) -> Pixels {
@@ -95,6 +99,9 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
     // compared: they change nothing.
     let mut prev_window_effects = settings.window_effects();
     let mut prev_window_background_overrides = settings.window_background_overrides();
+    // Nothing that draws with the data font observes settings, so a change to
+    // it only shows when the windows are drawn again.
+    let mut prev_data_font = settings.data_font.clone();
 
     cx.observe_global::<SettingsStore>(move |cx| {
         let settings = ThemeSettings::get_global(cx);
@@ -105,6 +112,10 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
         let icon_theme_name = settings.icon_theme.name(SystemAppearance::global(cx).0);
         let window_effects = settings.window_effects();
         let window_background_overrides = settings.window_background_overrides();
+        let data_font_changed = settings.data_font != prev_data_font;
+        if data_font_changed {
+            prev_data_font = settings.data_font.clone();
+        }
 
         if buffer_font_size_settings != prev_buffer_font_size_settings {
             prev_buffer_font_size_settings = buffer_font_size_settings;
@@ -129,6 +140,10 @@ pub fn init(themes_to_load: LoadThemes, cx: &mut App) {
         if icon_theme_name != prev_icon_theme_name {
             prev_icon_theme_name = icon_theme_name;
             reload_icon_theme(cx);
+        }
+
+        if data_font_changed {
+            cx.refresh_windows();
         }
     })
     .detach();
@@ -477,6 +492,114 @@ mod tests {
             assert_eq!(theme_settings.buffer_font_size_settings(), px(13.));
             assert_eq!(theme_settings.line_height(), 1.75);
         });
+    }
+
+    fn data_font_family(cx: &mut gpui::TestAppContext) -> String {
+        cx.update(|cx| ThemeSettings::get_global(cx).data_font.family.to_string())
+    }
+
+    fn update_settings(
+        cx: &mut gpui::TestAppContext,
+        update: impl FnOnce(&mut ::settings::SettingsContent),
+    ) {
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| store.update_user_settings(cx, update));
+        });
+    }
+
+    /// The Docker and Database views take the terminal's font until their own
+    /// setting names one, and go back to it when that setting is cleared.
+    #[gpui::test]
+    fn the_data_font_follows_the_terminal_until_it_is_set_itself(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::new(cx, &::settings::default_settings());
+            cx.set_global(settings_store);
+            init(LoadThemes::JustBase, cx);
+        });
+        assert_eq!(
+            data_font_family(cx),
+            "JetBrains Mono",
+            "the shipped terminal family"
+        );
+        cx.update(|cx| {
+            let data_font = &ThemeSettings::get_global(cx).data_font;
+            assert_eq!(
+                data_font.features,
+                gpui::FontFeatures(std::sync::Arc::new(vec![("calt".into(), 0)])),
+                "the terminal's features come along: ligatures stay off"
+            );
+        });
+
+        update_settings(cx, |settings| {
+            settings.terminal.get_or_insert_default().font_family =
+                Some(::settings::FontFamilyName("Menlo".into()));
+        });
+        assert_eq!(data_font_family(cx), "Menlo");
+
+        update_settings(cx, |settings| {
+            settings.data_tools.get_or_insert_default().font_family =
+                Some(::settings::FontFamilyName("Fira Code".into()));
+        });
+        assert_eq!(data_font_family(cx), "Fira Code", "its own setting wins");
+
+        update_settings(cx, |settings| {
+            settings.data_tools.get_or_insert_default().font_family = None;
+        });
+        assert_eq!(data_font_family(cx), "Menlo", "cleared, it follows again");
+    }
+
+    /// Without a terminal family either, it is the buffer's, and with no
+    /// terminal features ligatures are off, as in the terminal itself.
+    #[test]
+    fn the_data_font_falls_back_to_the_buffer_font() {
+        let buffer = gpui::Font {
+            family: "Iosevka".into(),
+            features: gpui::FontFeatures::default(),
+            fallbacks: None,
+            weight: gpui::FontWeight::LIGHT,
+            style: gpui::FontStyle::default(),
+        };
+        let content = ::settings::SettingsContent::default();
+        let font = crate::settings::data_font_from_settings(&content, &buffer);
+        assert_eq!(font.family.as_ref(), "Iosevka");
+        assert_eq!(font.weight, gpui::FontWeight::LIGHT);
+        assert_eq!(font.features, gpui::FontFeatures::disable_ligatures());
+    }
+
+    /// A view that draws with the data font has to be drawn again when the
+    /// font changes, though nothing it observes changed.
+    #[gpui::test]
+    fn changing_the_data_font_redraws_the_windows(cx: &mut gpui::TestAppContext) {
+        struct Counter(std::rc::Rc<std::cell::Cell<usize>>);
+        impl gpui::Render for Counter {
+            fn render(
+                &mut self,
+                _window: &mut gpui::Window,
+                _cx: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                self.0.set(self.0.get() + 1);
+                gpui::Empty
+            }
+        }
+
+        cx.update(|cx| init_settings(cx));
+        let renders = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.add_window({
+            let renders = renders.clone();
+            move |_window, _cx| Counter(renders)
+        });
+        cx.run_until_parked();
+        let before = renders.get();
+
+        update_settings(cx, |settings| {
+            settings.data_tools.get_or_insert_default().font_family =
+                Some(::settings::FontFamilyName("Fira Code".into()));
+        });
+        cx.run_until_parked();
+        assert!(
+            renders.get() > before,
+            "a changed data font must reach views that do not observe settings"
+        );
     }
 
     /// The reported defect: changing the window's opacity or vibrancy in settings

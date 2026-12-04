@@ -688,3 +688,111 @@ mod forced_removal {
         }
     }
 }
+
+/// The log as lines with the engine's timestamps, and the CPU count the Stats
+/// tab divides by.
+mod log_lines_and_cpu_count {
+    use super::*;
+    use futures::StreamExt as _;
+
+    const STAMPED: &str =
+        "2024-05-01T08:21:48.210000000Z hello\n2024-05-01T08:21:49.000000000Z world\n";
+
+    fn engine(reply: Reply) -> Arc<RecordingHost> {
+        Arc::new(RecordingHost::scripted(
+            "box",
+            &[(&["logs"], reply.clone()), (&["info"], reply)],
+        ))
+    }
+
+    #[test]
+    fn docker_follows_a_container_with_timestamps_from_the_last_thousand_lines() {
+        let host = engine(Reply::stdout(STAMPED));
+        let backend = DockerBackend::docker(host.clone());
+        let stream = backend
+            .log_lines(ResourceKind::Container, "c0ffee")
+            .expect("a container has a log");
+        let lines: Vec<String> = block_on(stream.collect());
+        assert_eq!(
+            lines,
+            vec![
+                "2024-05-01T08:21:48.210000000Z hello".to_string(),
+                "2024-05-01T08:21:49.000000000Z world".to_string(),
+            ]
+        );
+        assert_eq!(
+            commands(&host),
+            vec![vec!["logs", "-f", "-t", "--tail", "1000", "--", "c0ffee"]]
+        );
+    }
+
+    #[test]
+    fn a_compose_project_is_followed_the_same_way() {
+        let host = engine(Reply::stdout(""));
+        let backend = DockerBackend::docker(host.clone());
+        let stream = backend
+            .log_lines(ResourceKind::ComposeProject, "shop")
+            .expect("a project has a log");
+        let lines: Vec<String> = block_on(stream.collect());
+        assert!(lines.is_empty());
+        assert_eq!(
+            commands(&host),
+            vec![vec![
+                "compose", "-p", "shop", "logs", "-f", "-t", "--tail", "1000"
+            ]]
+        );
+    }
+
+    /// The flags go before the `--`: past it kubectl reads them as pod names.
+    #[test]
+    fn kubernetes_puts_its_flags_ahead_of_the_separator() {
+        let host = engine(Reply::stdout(""));
+        let backend = KubernetesBackend::new(host.clone());
+        let stream = backend
+            .log_lines(ResourceKind::Pod, "production/web-1")
+            .expect("a pod has a log");
+        let lines: Vec<String> = block_on(stream.collect());
+        assert!(lines.is_empty());
+        let args = commands(&host).into_iter().next().expect("one command");
+        let separator = args
+            .iter()
+            .position(|arg| arg == "--")
+            .expect("a separator");
+        for flag in ["--timestamps", "--tail=1000"] {
+            let at = args
+                .iter()
+                .position(|arg| arg == flag)
+                .unwrap_or_else(|| panic!("{flag} missing from {args:?}"));
+            assert!(at < separator, "{flag} after the separator in {args:?}");
+        }
+        assert_eq!(args.last().map(String::as_str), Some("web-1"));
+    }
+
+    #[test]
+    fn a_kind_with_no_log_starts_nothing() {
+        let host = engine(Reply::stdout(""));
+        let backend = DockerBackend::docker(host.clone());
+        assert!(backend.log_lines(ResourceKind::Image, "sha256:1").is_none());
+        assert!(commands(&host).is_empty(), "nothing was spawned");
+    }
+
+    #[test]
+    fn the_cpu_count_is_read_from_info_and_anything_unreadable_is_none() {
+        let count = |reply: Reply| {
+            let host = engine(reply);
+            let backend = DockerBackend::docker(host.clone());
+            let count = block_on(backend.cpu_count());
+            (count, commands(&host))
+        };
+        let (eight, asked) = count(Reply::stdout("8\n"));
+        assert_eq!(eight, Some(8));
+        assert_eq!(asked, vec![vec!["info", "--format", "{{.NCPU}}"]]);
+        assert_eq!(
+            count(Reply::stdout("0\n")).0,
+            None,
+            "no CPUs is not an answer"
+        );
+        assert_eq!(count(Reply::stdout("<no value>\n")).0, None);
+        assert_eq!(count(Reply::failure("daemon down")).0, None);
+    }
+}

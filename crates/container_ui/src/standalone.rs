@@ -4,40 +4,21 @@
 //! of containers with an image name, ports and a status is a wide thing, and a
 //! column is the one place that cannot be wide. Both hosts here are given a
 //! width nobody chose -- a tab is as wide as its pane, a window as wide as it
-//! was dragged -- so both lay themselves out by measuring it.
+//! was dragged -- so the list keeps every column and scrolls sideways.
 //!
 //! Each view is its own: its own backends, its own list, its own focus. Sharing
 //! one between two hosts needs one `FocusHandle` in two dispatch trees at once,
 //! and a focus handle cannot be in two.
 
 use gpui::{
-    App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Render,
-    SharedString, TitlebarOptions, Window, WindowBounds, WindowKind, WindowOptions, px, size,
+    App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Render, SharedString,
+    TitlebarOptions, Window, WindowBounds, WindowKind, WindowOptions, px, size,
 };
 use ui::prelude::*;
 use workspace::Workspace;
 use workspace::item::Item;
 
 use crate::container_panel::{ContainerPanel, Engines, engines_for_project};
-
-/// At or above this the list shows the columns that only pay for themselves when
-/// there is room: the status text and the published ports.
-///
-/// Chosen as the width at which those two fit *without* squeezing the image
-/// name, which is the column that says what a container actually is. Narrower
-/// than this, a five-column table gives every column less than a useful amount,
-/// which is the opposite of the point.
-pub const WIDE_ENOUGH_FOR_EVERY_COLUMN: Pixels = px(720.);
-
-/// Whether a standalone view has room for every column.
-///
-/// Unmeasured reads as wide, and that is a considered guess rather than a
-/// fallback: a fresh tab or window is nearly always wider than the breakpoint,
-/// so guessing the other way would flash the narrow layout on the first frame of
-/// the common case. The wrong guess costs one frame either way.
-pub(crate) fn has_room_for_every_column(width: Option<Pixels>) -> bool {
-    width.is_none_or(|width| width >= WIDE_ENOUGH_FOR_EVERY_COLUMN)
-}
 
 /// This view emits nothing to its pane.
 ///
@@ -90,21 +71,6 @@ impl ContainerPanel {
         panel.reload(cx);
         panel.start_watching(cx);
         panel
-    }
-
-    /// Whether the list shows every column, by the width measured last frame.
-    pub(crate) fn shows_every_column(&self) -> bool {
-        has_room_for_every_column(self.measured_width)
-    }
-
-    pub(crate) fn note_measured_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
-        // Only when the answer changes, not on every frame: this runs from a
-        // prepaint and a `notify` per frame would be a redraw loop.
-        let was = self.shows_every_column();
-        self.measured_width = Some(width);
-        if self.shows_every_column() != was {
-            cx.notify();
-        }
     }
 }
 
@@ -302,28 +268,6 @@ pub(crate) fn open_in_floating_window(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The breakpoint is inclusive and the unmeasured case shows every column.
-    /// Both are decisions rather than details -- an exclusive comparison would
-    /// make the layout at exactly the breakpoint depend on rounding, and an
-    /// unmeasured narrow guess would flash on every wide tab.
-    #[test]
-    fn the_breakpoint_is_inclusive_and_unmeasured_shows_every_column() {
-        assert!(
-            has_room_for_every_column(None),
-            "unmeasured must guess wide"
-        );
-        assert!(has_room_for_every_column(Some(
-            WIDE_ENOUGH_FOR_EVERY_COLUMN
-        )));
-        assert!(has_room_for_every_column(Some(
-            WIDE_ENOUGH_FOR_EVERY_COLUMN + px(1.)
-        )));
-        assert!(!has_room_for_every_column(Some(
-            WIDE_ENOUGH_FOR_EVERY_COLUMN - px(1.)
-        )));
-        assert!(!has_room_for_every_column(Some(px(0.))));
-    }
 
     /// The half of the black-window defect this crate can check by machine:
     /// `window_options` must carry the theme's own `window_background_appearance`

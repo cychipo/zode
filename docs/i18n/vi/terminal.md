@@ -148,6 +148,8 @@ Các tuỳ chọn chiều cao dòng:
 - `"standard"` — tỷ lệ 1.3, phù hợp hơn cho ứng dụng TUI có ký tự vẽ khung
 - `{ "custom": 1.5 }` — Tỷ lệ tuỳ chọn
 
+Bảng Docker và Database theo phông terminal, trừ khi bạn đặt `data_tools.font_family`; xem [Giao diện](./appearance.md).
+
 ### Con trỏ
 
 Cấu hình giao diện con trỏ:

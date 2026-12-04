@@ -1122,6 +1122,148 @@ mod event_streaming {
     }
 }
 
+/// Cutting a child's output into lines as it arrives.
+mod line_splitting {
+    use crate::event_stream::take_complete_lines;
+
+    fn take(pending: &mut Vec<u8>) -> Vec<String> {
+        take_complete_lines(pending, 16)
+    }
+
+    #[test]
+    fn complete_lines_come_out_and_the_unfinished_tail_waits() {
+        let mut pending = b"one\ntwo\r\n12".to_vec();
+        assert_eq!(take(&mut pending), vec!["one", "two"]);
+        assert_eq!(pending, b"12");
+        pending.extend_from_slice(b"34\n");
+        assert_eq!(take(&mut pending), vec!["1234"]);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn an_empty_line_is_a_line() {
+        let mut pending = b"\n\nx\n".to_vec();
+        assert_eq!(take(&mut pending), vec!["", "", "x"]);
+    }
+
+    /// A character the pipe split across two reads arrives whole.
+    #[test]
+    fn a_character_split_between_reads_is_not_mangled() {
+        let word = "r\u{e9}sum\u{e9}\n".as_bytes();
+        let (first, second) = word.split_at(2);
+        let mut pending = first.to_vec();
+        assert!(take(&mut pending).is_empty());
+        pending.extend_from_slice(second);
+        assert_eq!(take(&mut pending), vec!["r\u{e9}sum\u{e9}"]);
+    }
+
+    /// The cap falls in the middle of a two-byte character: the cut steps back,
+    /// and the character starts the next line whole.
+    #[test]
+    fn a_line_cut_at_the_cap_does_not_split_a_character() {
+        let mut pending = format!("{}\u{e9}{}", "a".repeat(15), "b".repeat(10)).into_bytes();
+        let lines = take(&mut pending);
+        assert_eq!(lines, vec!["a".repeat(15)]);
+        assert_eq!(
+            String::from_utf8(pending).expect("what waits is still whole characters"),
+            format!("\u{e9}{}", "b".repeat(10))
+        );
+    }
+
+    /// Bytes that are not UTF-8 at all still move forward at the cap.
+    #[test]
+    fn a_cut_over_continuation_bytes_alone_still_makes_progress() {
+        let mut pending = vec![0x80; 40];
+        assert_eq!(take(&mut pending).len(), 2);
+        assert_eq!(pending.len(), 8);
+    }
+
+    #[test]
+    fn a_line_with_no_end_is_cut_at_the_cap_rather_than_growing_forever() {
+        let mut pending = vec![b'a'; 40];
+        let lines = take(&mut pending);
+        assert_eq!(lines, vec!["a".repeat(16), "a".repeat(16)]);
+        assert_eq!(pending.len(), 8, "the rest waits for its newline");
+    }
+}
+
+/// Following a child's printed lines, as the log view does.
+mod log_streaming {
+    use crate::event_stream::text_lines;
+    use futures::stream::StreamExt as _;
+    use util::command::Command;
+
+    fn printer(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    /// `docker logs` replays a container's stderr on its own stderr; those are
+    /// the error lines, and they must not be lost.
+    #[test]
+    fn lines_on_stderr_arrive_with_those_on_stdout() {
+        let stream = text_lines(printer("printf 'out\n'; printf 'err\n' >&2")).expect("sh");
+        let mut lines: Vec<String> = smol::block_on(stream.collect());
+        lines.sort();
+        assert_eq!(lines, vec!["err".to_string(), "out".to_string()]);
+    }
+
+    /// The log view holds a follow open for as long as it is shown; closing it
+    /// must end the process, or every open of the tab leaks one.
+    ///
+    /// Real time is the point here: the thing under test is an operating-system
+    /// process outside any executor, so the only way to see it has stopped is to
+    /// watch its output stay still for longer than the loop's own period.
+    #[cfg(unix)]
+    #[test]
+    fn dropping_the_stream_kills_the_process() {
+        use std::time::{Duration, Instant};
+
+        let dir = std::env::temp_dir().join(format!("zode-container-log-{}", std::process::id()));
+        let marker = dir.join("ticks");
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        if marker.exists() {
+            std::fs::remove_file(&marker).expect("an old marker can be removed");
+        }
+        let marker_size = || {
+            std::fs::metadata(&marker)
+                .map(|meta| meta.len())
+                .unwrap_or(0)
+        };
+        let script = format!(
+            "while true; do printf 'tick\\n'; printf 'x' >> '{}'; sleep 0.05; done",
+            marker.display()
+        );
+        let mut stream = Box::pin(text_lines(printer(&script)).expect("sh"));
+        assert_eq!(smol::block_on(stream.next()).as_deref(), Some("tick"));
+
+        // The process is writing before the stream goes: without this the
+        // comparison below holds for a process that never wrote anything.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while marker_size() == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the process never wrote its marker"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(stream);
+
+        // A write in flight when the process dies may still land; after that the
+        // size must stop moving for several loop periods.
+        std::thread::sleep(Duration::from_millis(300));
+        let after_drop = marker_size();
+        assert!(after_drop > 0);
+        std::thread::sleep(Duration::from_millis(400));
+        let later = marker_size();
+        if let Err(error) = std::fs::remove_file(&marker) {
+            log::debug!("marker already gone: {error}");
+        }
+        assert_eq!(later, after_drop, "the process outlived its stream");
+    }
+}
+
 /// Podman: Docker's command line plus the one word Docker has no equivalent for.
 mod podman {
     use super::block_on;

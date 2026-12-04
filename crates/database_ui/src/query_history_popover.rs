@@ -399,7 +399,7 @@ impl PickerDelegate for HistoryDelegate {
                         .child(
                             Label::new(first_line(&entry.sql))
                                 .size(LabelSize::Small)
-                                .buffer_font(cx)
+                                .data_font(cx)
                                 .truncate(),
                         )
                         .child(Label::new(summary).size(LabelSize::XSmall).color(colour)),

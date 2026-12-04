@@ -1,32 +1,31 @@
 //! One container, opened: its logs following live, and the buttons that change
 //! what it is doing.
 //!
-//! The logs are a real Zode terminal, not a text buffer this crate fills. That
-//! is the same call `terminal.rs` made and for the same reason -- colour,
-//! scrollback, selection, search and Ctrl-C are the terminal's, and a
-//! reimplementation would be four of those missing. The difference is only where
-//! it is put: `terminal.rs` opens a tab beside the code, this puts one inside
-//! the container view where the row was clicked.
+//! The logs are read straight from the engine and shown in columns (see
+//! `log_view.rs`); the raw log in a real terminal is one click away for search,
+//! colour and a longer scrollback.
 //!
 //! Replaces the list rather than splitting beside it: a log line is long, the
 //! table is wide, and a pane holding both gives each half of a width neither can
 //! spare. A back button returns.
 
+use std::rc::Rc;
+
 use container::resource::row_key;
-use container::{Resource, ResourceKind};
-use gpui::{Entity, WeakEntity, Window};
-use terminal_view::TerminalView;
+use container::{Resource, ResourceKind, RunState};
+use gpui::{Entity, Window};
 use ui::design_metrics::container as metrics;
 use ui::prelude::*;
-use workspace::Workspace;
 
 use crate::container_panel::ContainerPanel;
 use crate::detail_history::HistoryState;
 use crate::detail_inspect::InspectState;
 use crate::detail_stats::StatsState;
 use crate::detail_tabs::DetailTab;
+use crate::log_view::{FollowAgain, LogState, LogView};
+use crate::terminal::TerminalIntent;
 
-/// The container being looked at, and the terminal following its logs.
+/// The container being looked at, and the view following its logs.
 pub(crate) struct Detail {
     /// Which tab is showing.
     pub(crate) tab: DetailTab,
@@ -44,9 +43,10 @@ pub(crate) struct Detail {
     /// looking both up in `state` on every frame would put a linear scan in the
     /// render path for a row that is already in hand.
     pub(crate) resource: Resource,
-    /// `None` until the terminal is built, and after a failure to build one.
-    pub(crate) logs: Option<Entity<TerminalView>>,
-    /// Why there is no terminal, when there is none.
+    /// `None` until the Logs tab is first shown, and after a failure to start.
+    /// Dropping it ends the process following the log.
+    pub(crate) logs: Option<Entity<LogView>>,
+    /// Why there is no log, when there is none.
     ///
     /// Shown rather than logged. A blank panel where logs were asked for is the
     /// failure mode this field exists to prevent.
@@ -77,8 +77,8 @@ impl ContainerPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Re-opening the row already open would tear down a terminal only to
-        // build the same one, losing whatever scrollback it had collected.
+        // Re-opening the row already open would tear down the log view only to
+        // build the same one, losing whatever lines it had collected.
         if self
             .detail
             .as_ref()
@@ -98,8 +98,6 @@ impl ContainerPanel {
             return;
         };
 
-        // A terminal still being built for the row that was open belongs to it.
-        self.logs_build = None;
         self.detail = Some(Detail {
             tab: first,
             inspect: InspectState::default(),
@@ -117,34 +115,68 @@ impl ContainerPanel {
 
     /// Starts following the open row's logs, once.
     ///
-    /// Not again when a terminal is already there, still being built, or has
-    /// failed to build: switching back to the tab must not replace a terminal
-    /// that has scrollback, nor retry a failure every time it is looked at.
-    pub(crate) fn start_logs_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Not again when a view is already there or failed to start: switching
+    /// back to the tab must not drop the lines it has, nor retry a failure
+    /// every time it is looked at.
+    pub(crate) fn start_logs_if_needed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let kind = self.active_kind;
         let Some(detail) = self.detail.as_ref() else {
             return;
         };
-        if detail.logs.is_some() || detail.trouble.is_some() || self.logs_build.is_some() {
+        if detail.logs.is_some() || detail.trouble.is_some() {
             return;
         }
-        let resource = detail.resource.clone();
-        let command = self
-            .backend()
-            .and_then(|backend| backend.logs_command(kind, &resource.id));
+        let Some(backend) = self.backend().cloned() else {
+            return;
+        };
+        self.start_logs(backend, kind, cx);
+    }
 
-        let Some((program, args)) = command else {
+    fn start_logs(
+        &mut self,
+        backend: std::sync::Arc<dyn container::ContainerBackend>,
+        kind: ResourceKind,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(detail) = self.detail.as_ref() else {
+            return;
+        };
+        let id = detail.resource.id.clone();
+        if backend.logs_command(kind, &id).is_none() {
             self.report_no_logs("this engine has no logs command for it", cx);
             return;
-        };
-        // A floating window has no workspace, so it has no project to build a
-        // terminal from. Says so rather than showing an empty box.
-        let Some(workspace) = self.workspace.clone() else {
-            self.report_no_logs("logs need a workspace -- open the containers in a tab", cx);
+        }
+        // The stream is the backend's, never assembled here: `docker logs` and
+        // `kubectl logs` are one intention in two vocabularies.
+        let Some(lines) = backend.log_lines(kind, &id) else {
+            self.report_no_logs("the engine's logs command could not be started", cx);
             return;
         };
+        let panel = cx.weak_entity();
+        let follow_again: FollowAgain = Rc::new(move |_window, cx| {
+            if let Err(error) = panel.update(cx, |panel, cx| panel.follow_logs_again(cx)) {
+                log::debug!("panel gone before the log was followed again: {error}");
+            }
+        });
+        let view = cx.new(|cx| LogView::new(lines, follow_again, cx));
+        if let Some(detail) = self.detail.as_mut() {
+            detail.logs = Some(view);
+        }
+        cx.notify();
+    }
 
-        self.start_logs(workspace, program, args, &resource, kind, window, cx);
+    /// Drops the open row's log view and follows its log from a fresh stream.
+    /// The old view's stream has ended; only the engine's last lines come back.
+    pub(crate) fn follow_logs_again(&mut self, cx: &mut Context<Self>) {
+        let Some(backend) = self.backend().cloned() else {
+            return;
+        };
+        let Some(detail) = self.detail.as_mut() else {
+            return;
+        };
+        detail.logs = None;
+        detail.trouble = None;
+        self.start_logs(backend, self.active_kind, cx);
     }
 
     fn report_no_logs(&mut self, reason: &str, cx: &mut Context<Self>) {
@@ -154,83 +186,12 @@ impl ContainerPanel {
         cx.notify();
     }
 
-    /// Builds the terminal that runs the engine's own `logs -f`.
-    ///
-    /// The command is the backend's, never assembled here: `docker logs -f x`
-    /// and `kubectl logs -f -n ns x` are one intention in two vocabularies, and
-    /// a view that knew either would end up knowing both.
-    fn start_logs(
-        &mut self,
-        workspace: WeakEntity<Workspace>,
-        program: String,
-        args: Vec<String>,
-        resource: &Resource,
-        kind: ResourceKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let spawn = crate::terminal::logs_task(&program, args, &resource.name, kind);
-        let opened_for = row_key(resource);
-
-        let project = match workspace.read_with(cx, |workspace, _| workspace.project().clone()) {
-            Ok(project) => project,
-            Err(error) => {
-                self.report_no_logs(&format!("the workspace has gone: {error}"), cx);
-                return;
-            }
-        };
-
-        let built = project.update(cx, |project, cx| project.create_terminal_task(spawn, cx));
-
-        // Held in a field, not detached: dropping the panel must stop the
-        // terminal being built for it, and `logs -f` is a child process.
-        self.logs_build = Some(cx.spawn_in(window, async move |this, cx| {
-            let built = built.await;
-            let outcome = this.update_in(cx, |this, window, cx| {
-                // The row may have been closed or another opened while the
-                // terminal was being built. Anything that arrives for a row
-                // nobody is looking at is dropped rather than shown under the
-                // wrong name.
-                if this
-                    .detail
-                    .as_ref()
-                    .is_none_or(|detail| row_key(&detail.resource) != opened_for)
-                {
-                    return;
-                }
-                match built {
-                    Ok(terminal) => {
-                        let view = cx.new(|cx| {
-                            TerminalView::new(
-                                terminal,
-                                workspace.clone(),
-                                None,
-                                project.downgrade(),
-                                window,
-                                cx,
-                            )
-                        });
-                        if let Some(detail) = this.detail.as_mut() {
-                            detail.logs = Some(view);
-                        }
-                    }
-                    Err(error) => this.report_no_logs(&format!("{error}"), cx),
-                }
-                cx.notify();
-            });
-            if let Err(error) = outcome {
-                log::error!("could not attach a container log terminal: {error}");
-            }
-        }));
-    }
-
     /// Goes back to the list.
     ///
-    /// Drops the terminal, which stops `logs -f`. Keeping it alive behind the
+    /// Drops the log view, which stops `logs -f`. Keeping it alive behind the
     /// list would leave a child process per row anybody had ever clicked.
     pub(crate) fn close_detail(&mut self, cx: &mut Context<Self>) {
         self.detail = None;
-        self.logs_build = None;
         self.checkout_probe = None;
         cx.notify();
     }
@@ -241,17 +202,34 @@ impl ContainerPanel {
     /// Stop button worked is the specific lie this exists to prevent. A row that
     /// has left the list entirely closes the detail -- there is nothing left to
     /// show and its logs are following something that is gone.
-    pub(crate) fn refresh_detail(&mut self, resources: &[Resource]) {
+    ///
+    /// A container that starts again after its log ended gets a new log view:
+    /// the old one reads a process that is gone and would look live forever.
+    pub(crate) fn refresh_detail(&mut self, resources: &[Resource], cx: &mut Context<Self>) {
         let Some(detail) = self.detail.as_mut() else {
             return;
         };
         let open = row_key(&detail.resource);
-        match resources.iter().find(|resource| row_key(resource) == open) {
-            Some(fresh) => detail.resource = fresh.clone(),
-            None => {
-                self.detail = None;
-                self.logs_build = None;
-            }
+        let Some(fresh) = resources.iter().find(|resource| row_key(resource) == open) else {
+            self.detail = None;
+            return;
+        };
+        let started =
+            detail.resource.state != RunState::Running && fresh.state == RunState::Running;
+        detail.resource = fresh.clone();
+        let log_ended = detail
+            .logs
+            .as_ref()
+            .is_some_and(|logs| logs.read(cx).state() == LogState::Ended);
+        if !(started && log_ended) {
+            return;
+        }
+        if detail.tab == DetailTab::Logs {
+            self.follow_logs_again(cx);
+        } else {
+            // Followed lazily when the tab is next shown, as for a new row.
+            detail.logs = None;
+            detail.trouble = None;
         }
     }
 }
@@ -270,9 +248,9 @@ impl ContainerPanel {
         let tab = detail.tab;
 
         let body = match tab {
-            DetailTab::Logs => self.render_logs_body(),
+            DetailTab::Logs => self.render_logs_body(cx),
             DetailTab::Inspect => self.render_inspect(window, cx),
-            DetailTab::Stats => self.render_stats(cx),
+            DetailTab::Stats => self.render_stats(window, cx),
             DetailTab::History => self.render_history(cx),
         };
 
@@ -280,21 +258,25 @@ impl ContainerPanel {
             .size_full()
             .debug_selector(|| "container-detail".into())
             .child(self.render_detail_header(&resource, cx))
-            .children(self.render_checkout_row(cx))
             .children(self.render_detail_tabs(tab, cx))
             .child(div().flex_1().min_h_0().overflow_hidden().child(body))
             .into_any_element()
     }
 
-    fn render_logs_body(&self) -> gpui::AnyElement {
+    fn render_logs_body(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(detail) = self.detail.as_ref() else {
             return div().into_any_element();
         };
         match (detail.logs.clone(), detail.trouble.clone()) {
-            // The terminal owns everything below the header: its own
-            // scrollback, selection and search, none of which this
-            // crate reimplements.
-            (Some(view), _) => div().size_full().p_1().child(view).into_any_element(),
+            (Some(view), _) => div()
+                .size_full()
+                .relative()
+                .child(view)
+                .when(
+                    self.workspace.is_some() && self.terminal_available(TerminalIntent::FollowLogs),
+                    |body| body.child(self.render_open_in_terminal(&detail.resource, cx)),
+                )
+                .into_any_element(),
             (None, Some(trouble)) => v_flex()
                 .size_full()
                 .items_center()
@@ -317,6 +299,41 @@ impl ContainerPanel {
         }
     }
 
+    /// The raw log in a real terminal tab, for search and colour, as it was
+    /// opened before the log had columns.
+    fn render_open_in_terminal(
+        &self,
+        resource: &Resource,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let id = resource.id.clone();
+        let name = resource.name.clone();
+        div()
+            .absolute()
+            .top(px(metrics::LOG_PADDING_Y))
+            .right(px(metrics::LOG_PADDING_X + 8.))
+            .child(
+                Button::new("container-logs-open-in-terminal", "Open in Terminal")
+                    .style(ButtonStyle::Outlined)
+                    .label_size(LabelSize::Small)
+                    .start_icon(
+                        Icon::new(IconName::Terminal)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_terminal(
+                            TerminalIntent::FollowLogs,
+                            id.clone(),
+                            name.clone(),
+                            window,
+                            cx,
+                        )
+                    })),
+            )
+            .into_any_element()
+    }
+
     /// Back, what this is, and the same buttons the row had.
     ///
     /// The buttons come from `render_trailing`, the list's own: two sets would be
@@ -327,7 +344,6 @@ impl ContainerPanel {
         resource: &Resource,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let handle = cx.entity().downgrade();
         let subtitle = resource
             .detail
             .iter()
@@ -365,30 +381,47 @@ impl ContainerPanel {
                         element.child(
                             Label::new(subtitle)
                                 .size(LabelSize::Small)
-                                .buffer_font(cx)
-                                .color(Color::Muted),
+                                .data_font(cx)
+                                .color(Color::Muted)
+                                .truncate(),
                         )
-                    }),
+                    })
+                    .children(self.render_checkout_chip(cx)),
             )
-            .child(if resource.kind == ResourceKind::ComposeProject {
-                crate::compose_render::render_compose_trailing(
-                    resource,
-                    &self.compose_context(resource, None),
-                    self.busy_for(&row_key(resource)),
-                    false,
-                    handle,
-                )
-            } else {
-                crate::render::render_trailing(
-                    resource,
-                    self.available_actions(),
-                    self.busy_for(&row_key(resource)),
-                    self.terminal_available(crate::terminal::TerminalIntent::FollowLogs),
-                    self.terminal_available(crate::terminal::TerminalIntent::Shell),
-                    self.removable(),
-                    handle,
-                )
-            })
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(px(metrics::HEADER_GAP))
+                    .children(self.render_switch_branch(cx))
+                    .child(self.render_header_actions(resource, cx)),
+            )
             .into_any_element()
+    }
+
+    fn render_header_actions(
+        &self,
+        resource: &Resource,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let handle = cx.entity().downgrade();
+        if resource.kind == ResourceKind::ComposeProject {
+            crate::compose_render::render_compose_trailing(
+                resource,
+                &self.compose_context(resource, None),
+                self.busy_for(&row_key(resource)),
+                false,
+                handle,
+            )
+        } else {
+            crate::render::render_trailing(
+                resource,
+                self.available_actions(),
+                self.busy_for(&row_key(resource)),
+                self.terminal_available(TerminalIntent::FollowLogs),
+                self.terminal_available(TerminalIntent::Shell),
+                self.removable(),
+                handle,
+            )
+        }
     }
 }

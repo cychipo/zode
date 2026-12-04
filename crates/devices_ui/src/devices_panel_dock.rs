@@ -54,6 +54,11 @@ impl Panel for DevicesPanel {
         Some("Devices")
     }
 
+    /// Drawn by the dock in its own header strip, beside the panel buttons.
+    fn header_title(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
+        Some("Devices")
+    }
+
     fn toggle_action(&self) -> Box<dyn gpui::Action> {
         Box::new(ToggleFocus)
     }

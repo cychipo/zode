@@ -55,6 +55,10 @@ pub struct ThemeSettings {
     ///
     /// The terminal font family can be overridden using it's own setting.
     pub buffer_font: Font,
+    /// The font of the monospace text in the Docker and Database views:
+    /// `data_tools.font_family`, else the terminal's family, else the buffer's.
+    /// Fallbacks, features and weight follow the terminal's.
+    pub data_font: Font,
     /// The agent font size. Determines the size of text in the agent panel. Falls back to the UI font size if unset.
     /// The agent buffer font size. Determines the size of user messages in the agent panel.
     /// The line height for buffers, and the terminal.
@@ -458,6 +462,14 @@ pub fn observe_buffer_font_size_adjustment<V: 'static>(
     cx.observe_global::<BufferFontSize>(f)
 }
 
+/// Observe changes to the adjusted UI font size.
+pub fn observe_ui_font_size_adjustment<V: 'static>(
+    cx: &mut Context<V>,
+    f: impl 'static + Fn(&mut V, &mut Context<V>),
+) -> Subscription {
+    cx.observe_global::<UiFontSize>(f)
+}
+
 /// Gets the font size, adjusted by the difference between the current buffer font size and the one set in the settings.
 pub fn adjusted_font_size(size: Pixels, cx: &App) -> Pixels {
     let adjusted_font_size =
@@ -534,6 +546,42 @@ pub fn clamp_font_size(size: Pixels) -> Pixels {
     size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
 }
 
+/// The font of the Docker and Database views, resolved here once so that no
+/// crate drawing them has to depend on the terminal's.
+pub(crate) fn data_font_from_settings(content: &SettingsContent, buffer_font: &Font) -> Font {
+    let terminal = content.terminal.as_ref();
+    let family = content
+        .data_tools
+        .as_ref()
+        .and_then(|data_tools| data_tools.font_family.as_ref())
+        .or_else(|| terminal.and_then(|terminal| terminal.font_family.as_ref()))
+        .map_or_else(
+            || buffer_font.family.clone(),
+            |family| family.0.clone().into(),
+        );
+    let fallbacks = terminal
+        .and_then(|terminal| terminal.font_fallbacks.clone())
+        .map_or_else(
+            || buffer_font.fallbacks.clone(),
+            |fallbacks| font_fallbacks_from_settings(Some(fallbacks)),
+        );
+    // Ligatures off unless the terminal says otherwise, as the terminal does:
+    // `->` and `!=` in a log line or a cell must read as typed.
+    let features = terminal
+        .and_then(|terminal| terminal.font_features.clone())
+        .map_or_else(gpui::FontFeatures::disable_ligatures, IntoGpui::into_gpui);
+    let weight = terminal
+        .and_then(|terminal| terminal.font_weight)
+        .map_or(buffer_font.weight, IntoGpui::into_gpui);
+    Font {
+        family,
+        features,
+        fallbacks,
+        weight,
+        style: FontStyle::default(),
+    }
+}
+
 fn font_fallbacks_from_settings(
     fallbacks: Option<Vec<settings::FontFamilyName>>,
 ) -> Option<FontFallbacks> {
@@ -549,9 +597,23 @@ fn font_fallbacks_from_settings(
 
 impl settings::Settings for ThemeSettings {
     fn from_settings(content: &settings::SettingsContent) -> Self {
+        let full_content = content;
         let content = &content.theme;
         let theme_selection: ThemeSelection = content.theme.clone().unwrap().into();
         let icon_theme_selection: IconThemeSelection = content.icon_theme.clone().unwrap().into();
+        let buffer_font = Font {
+            family: content
+                .buffer_font_family
+                .as_ref()
+                .unwrap()
+                .0
+                .clone()
+                .into(),
+            features: content.buffer_font_features.clone().unwrap().into_gpui(),
+            fallbacks: font_fallbacks_from_settings(content.buffer_font_fallbacks.clone()),
+            weight: content.buffer_font_weight.unwrap().into_gpui(),
+            style: FontStyle::default(),
+        };
         Self {
             ui_font_size: clamp_font_size(content.ui_font_size.unwrap().into_gpui()),
             ui_font: Font {
@@ -561,19 +623,8 @@ impl settings::Settings for ThemeSettings {
                 weight: content.ui_font_weight.unwrap().into_gpui(),
                 style: Default::default(),
             },
-            buffer_font: Font {
-                family: content
-                    .buffer_font_family
-                    .as_ref()
-                    .unwrap()
-                    .0
-                    .clone()
-                    .into(),
-                features: content.buffer_font_features.clone().unwrap().into_gpui(),
-                fallbacks: font_fallbacks_from_settings(content.buffer_font_fallbacks.clone()),
-                weight: content.buffer_font_weight.unwrap().into_gpui(),
-                style: FontStyle::default(),
-            },
+            data_font: data_font_from_settings(full_content, &buffer_font),
+            buffer_font,
             buffer_font_size: clamp_font_size(content.buffer_font_size.unwrap().into_gpui()),
             buffer_line_height: content.buffer_line_height.unwrap().into(),
             theme: theme_selection,
