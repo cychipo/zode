@@ -734,15 +734,18 @@ fn agent_display_name(agent: &AgentId) -> String {
 
 /// The glyph for an agent.
 ///
-/// Two match arms rather than a lookup, and deliberately a second copy of the one
-/// in `agent_ui`: an agent's glyph is its vendor's mark, so a third agent is a
-/// choice someone makes in both places rather than something to be derived. A
-/// dependency on the whole conversation stack to share four lines would cost more
-/// than it saves.
+/// One arm per built-in, and deliberately a second copy of the table in
+/// `agent_ui`: an agent's glyph is its vendor's mark, so a new agent is a choice
+/// someone makes in both places rather than something to be derived. A
+/// dependency on the whole conversation stack to share a handful of lines would
+/// cost more than it saves.
 fn agent_icon(agent: &AgentId) -> IconName {
     match agent.as_ref() {
         project::CLAUDE_CODE_AGENT_ID => IconName::AiClaude,
         project::CODEX_AGENT_ID => IconName::AiOpenAi,
+        project::ANTIGRAVITY_AGENT_ID => IconName::AiAntigravity,
+        project::COPILOT_AGENT_ID => IconName::AiCopilot,
+        project::OPENCODE_AGENT_ID => IconName::AiOpencode,
         _ => IconName::Sparkle,
     }
 }
@@ -1958,6 +1961,22 @@ mod tests {
                 );
             }
         });
+    }
+
+    /// Every built-in agent gets its own vendor mark; only an id nobody registered
+    /// falls back to the generic one.
+    #[test]
+    fn every_built_in_agent_has_its_own_glyph() {
+        let glyph = |id: &str| agent_icon(&AgentId::new(id.to_string()));
+        assert_eq!(glyph(project::CLAUDE_CODE_AGENT_ID), IconName::AiClaude);
+        assert_eq!(glyph(project::CODEX_AGENT_ID), IconName::AiOpenAi);
+        assert_eq!(
+            glyph(project::ANTIGRAVITY_AGENT_ID),
+            IconName::AiAntigravity
+        );
+        assert_eq!(glyph(project::COPILOT_AGENT_ID), IconName::AiCopilot);
+        assert_eq!(glyph(project::OPENCODE_AGENT_ID), IconName::AiOpencode);
+        assert_eq!(glyph("some-unregistered-agent"), IconName::Sparkle);
     }
 
     struct WindowItemView;

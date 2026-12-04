@@ -24,12 +24,12 @@ In a WSL, SSH or dev container window the indicator shows the usage of the accou
 Left-clicking the indicator opens a panel. It closes as soon as you click anywhere outside it.
 
 - A header reading "Usage", a scope label (`all agents`, `Claude only`, `Codex only`, or `none on the bar`, depending on which agents are switched on), and a refresh glyph that re-reads both agents immediately.
-- A **Detailed** / **Compact** toggle. This writes the `agent_usage_display` setting — the same one described in [Status Bar settings](./visual-customization.md#status-bar) — so the choice persists across restarts rather than reverting when the panel closes.
-- One row per agent: its icon, its name, a one-line status (a countdown to the window closest to running out, or the reason there is nothing to show), and a compact percentage bar per quota window.
+- A **Detailed** / **Compact** toggle. This writes the `agent_usage_display` setting — the same one described in [Status Bar settings](./visual-customization.md#status-bar) — so the choice persists across restarts, and it changes both the cards in this panel and the status bar.
+- One card per agent: its icon, its name, and a one-line status (a countdown to the window closest to running out, or the reason there is nothing to show). In **Detailed**, each quota window gets its own row: its name, its exact percentage, a full-width bar, and an **absolute** reset time in your local timezone. In **Compact**, the card shows a single line such as `5h 3%  wk 41%`. An agent with nothing to report says why, followed by "No windows reported."
 
-Click a row's chevron to expand it in place. The expanded row shows, per window, the window's full name, its exact percentage, and an **absolute** reset time in your local timezone — the collapsed row shows a countdown instead, which is easier to read at a glance but can't be checked against a clock.
+Click a card's chevron to fold it down to its header, and again to unfold it.
 
-Opening the panel, expanding a row, and switching Detailed/Compact all read state already in hand or write a setting — none of them makes a network request.
+Opening the panel, folding a card, and switching Detailed/Compact all read state already in hand or write a setting — none of them makes a network request.
 
 ## Right-click menu
 

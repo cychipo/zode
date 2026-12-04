@@ -4,11 +4,17 @@
 //! ┌─ Usage ────────── all agents  ⟳ ─┐
 //! │ ┌─Detailed─┐ ┌ Compact ┐        │
 //! ├──────────────────────────────────┤
-//! │ ✳ Claude   Resets in 2h 58m     │
-//! │   5h ▬▭ 11%  wk ▬▭ 11%  Fable 0%│
-//! │ ◎ Codex    Refresh failed       │
+//! │ ✳ Claude   Resets in 2h 58m   ⌄ │
+//! │   Session (5h)              11% │
+//! │   ▬▬▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭▭ │
+//! │   resets 21/08 12:00            │
+//! │ ◎ Codex                       ⌄ │
+//! │   not installed · No windows…   │
 //! └──────────────────────────────────┘
 //! ```
+//!
+//! Detailed draws a meter per window in each card; Compact draws one line of text.
+//! The same `status_bar.agent_usage_display` setting drives the status bar.
 //!
 //! The panel and the status bar draw the same state, and the panel holds no copy
 //! of it: it reads through a weak handle on the indicator. Two copies would
@@ -25,14 +31,13 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, FixedOffset, Local, Utc};
 use gpui::{
-    DismissEvent, EventEmitter, FocusHandle, Focusable, Subscription, WeakEntity,
+    DismissEvent, EventEmitter, FocusHandle, Focusable, FontWeight, Subscription, WeakEntity,
     prelude::FluentBuilder as _,
 };
 use project::AgentId;
 use settings::AgentUsageDisplay;
 use ui::{
-    Disclosure, ListItem, ListItemSpacing, ToggleButtonGroup, ToggleButtonGroupStyle,
-    ToggleButtonSimple, Tooltip, prelude::*,
+    Disclosure, ToggleButtonGroup, ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip, prelude::*,
 };
 use workspace::{StatusBarSettings, item::Settings as _};
 
@@ -43,18 +48,19 @@ use crate::{
 
 /// The design's panel metrics: card radius, card and panel padding, bar height.
 const CARD_RADIUS: f32 = 10.;
-const CARD_PADDING: f32 = 6.;
+const CARD_PADDING_X: f32 = 12.;
+const CARD_PADDING_Y: f32 = 10.;
+const CARD_GAP: f32 = 8.;
+const SILENT_CARD_GAP: f32 = 4.;
+const METER_GAP: f32 = 4.;
 const PANEL_PADDING: f32 = 10.;
 const PANEL_GAP: f32 = 10.;
 const METER_HEIGHT: f32 = 5.;
 const METER_RADIUS: f32 = 3.;
-
-/// The width of a window's progress bar.
-///
-/// A fixed width rather than a flexible one: `flex_1` and `self_stretch` both
-/// resolve to zero under a parent that is not a flex container on that axis, and
-/// a bar of zero width is invisible without being an error anyone would notice.
-const BAR_WIDTH: Rems = rems(1.75);
+const COMPACT_GAP: f32 = 14.;
+const COMPACT_TAG_GAP: f32 = 6.;
+const REFRESH_BUTTON_EDGE: f32 = 24.;
+const REFRESH_BUTTON_RADIUS: f32 = 6.;
 
 /// The panel's own width, so the rows line up with each other rather than with
 /// whatever the longest agent name happens to be.
@@ -63,12 +69,13 @@ const PANEL_WIDTH_PX: f32 = 330.;
 pub struct UsagePanel {
     indicator: WeakEntity<AgentUsageIndicator>,
     focus_handle: FocusHandle,
-    /// Which agents have their per-window detail open.
+    /// Which agents have their card folded to just the header.
     ///
     /// Panel state and deliberately not a setting: the panel is dismissed on the
-    /// next click anywhere, so a disclosure that persisted would be remembering a
-    /// gesture nobody made twice.
-    expanded: HashSet<AgentId>,
+    /// next click anywhere, so a fold that persisted would be remembering a
+    /// gesture nobody made twice. Folded rather than unfolded is the tracked
+    /// state because a card opens with its body showing.
+    collapsed: HashSet<AgentId>,
     /// Closes the panel when focus leaves it.
     ///
     /// Without this the panel stays open over the editor until it is clicked again,
@@ -94,7 +101,7 @@ impl UsagePanel {
         Self {
             indicator,
             focus_handle,
-            expanded: HashSet::default(),
+            collapsed: HashSet::default(),
             _blur,
         }
     }
@@ -108,25 +115,144 @@ impl UsagePanel {
         at.with_timezone(offset).format("%d/%m %H:%M").to_string()
     }
 
-    /// One window, with room for its full name and an absolute reset time.
-    ///
-    /// The countdown is the more useful of the two at a glance, which is why the
-    /// collapsed row carries it -- but a countdown cannot be checked against
-    /// anything, and this is the view for checking.
-    pub(crate) fn window_detail(window: &UsageWindow, offset: &FixedOffset) -> String {
-        let when = match window.resets_at {
-            Some(at) => format!("resets {}", Self::format_reset_at(at, offset)),
-            // Said out loud rather than left blank: a model-scoped window genuinely
-            // has no reset instant, and an empty column reads as missing data.
-            None => "no reset window".to_string(),
-        };
-
-        let name = match &window.label {
+    /// A window's full name, for the label of its meter.
+    pub(crate) fn window_name(window: &UsageWindow) -> String {
+        match &window.label {
             Some(label) => format!("{} · {label}", window.kind.long_name()),
             None => window.kind.long_name(),
-        };
+        }
+    }
 
-        format!("{name}  {}%  {when}", window.percent)
+    /// The line under a meter: an absolute reset instant the reader can check
+    /// against a clock, since a countdown cannot be checked against anything.
+    pub(crate) fn reset_line(window: &UsageWindow, offset: &FixedOffset) -> String {
+        match window.resets_at {
+            Some(at) => format!("resets {}", Self::format_reset_at(at, offset)),
+            // Said out loud rather than left blank: a model-scoped window genuinely
+            // has no reset instant, and an empty line reads as missing data.
+            None => "no reset window".to_string(),
+        }
+    }
+
+    /// The compact card line as `(tag, value)` pairs, in the order the windows came.
+    pub(crate) fn compact_entries(windows: &[UsageWindow]) -> Vec<(String, String)> {
+        windows
+            .iter()
+            .map(|window| (Self::window_tag(window), format!("{}%", window.percent)))
+            .collect()
+    }
+
+    /// The second line of a card with nothing to show.
+    ///
+    /// The reason leads because "where did Codex go?" is the question this panel
+    /// exists to answer, and the fixed tail keeps the card from reading as a
+    /// control that failed to expand.
+    pub(crate) fn silent_line(source: &SourceState) -> String {
+        let reason = source
+            .reason
+            .as_ref()
+            .map(|reason| reason.to_string())
+            // No reason either means the first read has not landed.
+            .unwrap_or_else(|| "Reading…".into());
+        format!("{reason} · No windows reported.")
+    }
+
+    /// The body of a card with windows, in whichever shape the display setting names.
+    ///
+    /// Detailed is a meter per window; Compact is one line of text. One setting
+    /// drives this and the status bar, so the two cannot disagree about which the
+    /// user asked for.
+    fn render_card_body(
+        windows: &[UsageWindow],
+        display: AgentUsageDisplay,
+        offset: &FixedOffset,
+        cx: &App,
+    ) -> AnyElement {
+        match display {
+            AgentUsageDisplay::Detailed => v_flex()
+                .w_full()
+                .gap(px(CARD_GAP))
+                .children(
+                    windows
+                        .iter()
+                        .map(|window| Self::render_meter(window, offset, cx)),
+                )
+                .into_any_element(),
+            AgentUsageDisplay::Compact => h_flex()
+                .debug_selector(|| "usage-panel-compact-line".into())
+                .w_full()
+                .flex_wrap()
+                .gap_x(px(COMPACT_GAP))
+                .children(
+                    Self::compact_entries(windows)
+                        .into_iter()
+                        .map(|(tag, value)| {
+                            h_flex()
+                                .gap(px(COMPACT_TAG_GAP))
+                                .when(!tag.is_empty(), |entry| {
+                                    entry.child(
+                                        Label::new(tag)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted)
+                                            .buffer_font(cx),
+                                    )
+                                })
+                                .child(Label::new(value).size(LabelSize::Small).buffer_font(cx))
+                        }),
+                )
+                .into_any_element(),
+        }
+    }
+
+    /// One window as a labelled bar with its reset line.
+    fn render_meter(window: &UsageWindow, offset: &FixedOffset, cx: &App) -> AnyElement {
+        v_flex()
+            .w_full()
+            .gap(px(METER_GAP))
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .child(
+                        Label::new(Self::window_name(window))
+                            .size(LabelSize::Small)
+                            .color(Color::Custom(ui::brand_text_secondary(cx))),
+                    )
+                    .child(
+                        Label::new(format!("{}%", window.percent))
+                            .size(LabelSize::Small)
+                            .buffer_font(cx),
+                    ),
+            )
+            .child(
+                // Two nested divs, because the filled part is a fraction of the
+                // track's width and there is nothing here for a flex rule to
+                // divide up. Not `ui::ProgressBar`: it never draws less than a 2%
+                // fill, so 0% would not read as empty.
+                div()
+                    .debug_selector(|| "usage-panel-meter".into())
+                    .w_full()
+                    .h(px(METER_HEIGHT))
+                    .rounded(px(METER_RADIUS))
+                    .overflow_hidden()
+                    .bg(cx.theme().colors().element_background)
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(Self::meter_fraction(window.percent)))
+                            .rounded(px(METER_RADIUS))
+                            .bg(
+                                crate::usage_bar_colors(crate::usage_level(window.percent), cx)
+                                    .fill,
+                            ),
+                    ),
+            )
+            .child(
+                Label::new(Self::reset_line(window, offset))
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .into_any_element()
     }
 
     /// How the header describes what is being shown.
@@ -204,104 +330,54 @@ impl UsagePanel {
         (f32::from(percent) / 100.).min(1.)
     }
 
-    fn render_window(window: &UsageWindow, cx: &App) -> AnyElement {
-        let tag = Self::window_tag(window);
-
-        h_flex()
-            .gap_1()
-            .when(!tag.is_empty(), |row| {
-                row.child(
-                    // Truncated because the tag slot no longer holds only
-                    // `short_tag()`'s two or three characters: a label reaches it
-                    // too, and a label is whatever the vendor called the thing.
-                    Label::new(tag)
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .truncate(),
-                )
-            })
-            .child(
-                // Two nested divs and an explicit width, because the filled part
-                // is a fraction of a known width -- there is nothing here for a
-                // flex rule to divide up. Not `ui::ProgressBar`: it never draws
-                // less than a 2% fill, so 0% would not read as empty.
-                div()
-                    .debug_selector(|| "usage-panel-meter".into())
-                    .w(BAR_WIDTH)
-                    .h(px(METER_HEIGHT))
-                    .rounded(px(METER_RADIUS))
-                    .overflow_hidden()
-                    .bg(cx.theme().colors().element_background)
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(Self::meter_fraction(window.percent)))
-                            .rounded(px(METER_RADIUS))
-                            .bg(
-                                crate::usage_bar_colors(crate::usage_level(window.percent), cx)
-                                    .fill,
-                            ),
-                    ),
-            )
-            .child(
-                Label::new(format!("{}%", window.percent))
-                    .size(LabelSize::Small)
-                    .buffer_font(cx),
-            )
-            .into_any_element()
-    }
-
     fn render_source(
         &self,
         source: &SourceState,
         now: DateTime<Utc>,
+        display: AgentUsageDisplay,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let expanded = self.expanded.contains(&source.agent);
+        let open = !self.collapsed.contains(&source.agent);
         let agent = source.agent.clone();
         let card_selector = format!("usage-card-{}", agent.as_ref());
         let offset = *Local::now().offset();
+        let silent = source.windows.is_empty();
 
-        let summary = source
-            .windows
-            .iter()
-            .map(|window| Self::render_window(window, cx))
-            .collect::<Vec<_>>();
-
-        // The detail is built from the same windows, said at length: full name,
-        // exact percentage, and an absolute instant instead of a countdown.
-        let detail = source
-            .windows
-            .iter()
-            .map(|window| {
-                Label::new(Self::window_detail(window, &offset))
-                    .size(LabelSize::Small)
-                    .color(Color::Muted)
-                    .into_any_element()
-            })
-            .collect::<Vec<_>>();
+        let name_color = if silent {
+            Color::Custom(ui::brand_text_secondary(cx))
+        } else {
+            Color::Default
+        };
 
         v_flex()
             .debug_selector(move || card_selector)
             .w_full()
-            .p(rems_from_px(CARD_PADDING))
+            .px(px(CARD_PADDING_X))
+            .py(px(CARD_PADDING_Y))
+            .gap(px(if silent { SILENT_CARD_GAP } else { CARD_GAP }))
             .rounded(px(CARD_RADIUS))
             .border_1()
             .border_color(cx.theme().colors().border)
             .bg(cx.theme().colors().editor_background)
             .child(
-                // The mark, the name and the disclosure keep their size; the
-                // status is the one thing allowed to give way.
-                ListItem::new(SharedString::from(format!("usage-row-{}", agent.as_ref())))
-                    .spacing(ListItemSpacing::Dense)
-                    .rounded()
-                    .start_slot(Icon::new(agent_icon(&source.agent)).size(IconSize::Small))
+                // Built by hand rather than as a `ListItem`, which brings padding
+                // and a hover of its own that the card has no use for. The mark,
+                // the name and the disclosure keep their size; the status is the
+                // one thing allowed to give way.
+                h_flex()
+                    .id(SharedString::from(format!("usage-row-{}", agent.as_ref())))
+                    .w_full()
+                    .gap_2()
+                    .cursor_pointer()
+                    .child(Icon::new(agent_icon(&source.agent)).size(IconSize::Small))
                     .child(
-                        div()
-                            .flex_none()
-                            .child(Label::new(agent_display_name(&source.agent))),
+                        div().flex_none().child(
+                            Label::new(agent_display_name(&source.agent))
+                                .weight(FontWeight::SEMIBOLD)
+                                .color(name_color),
+                        ),
                     )
-                    .child(
+                    .when(!silent, |row| {
                         // `flex_1` to take what is left and `min_w_0` to be allowed
                         // to fall below its own text width — `truncate` alone is
                         // only `overflow_hidden`/`text_ellipsis`, and a flex item
@@ -309,53 +385,47 @@ impl UsagePanel {
                         // without `min_w_0` a long status pushes the row straight
                         // out past PANEL_WIDTH instead of ellipsising inside it.
                         // Same pairing as `ui::Chip`.
-                        div().flex_1().min_w_0().child(
-                            Label::new(Self::source_status(source, now))
-                                .size(LabelSize::Small)
-                                .color(Color::Muted)
-                                .truncate(),
-                        ),
-                    )
+                        row.child(
+                            div().flex_1().min_w_0().child(
+                                Label::new(Self::source_status(source, now))
+                                    .size(LabelSize::Caption)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            ),
+                        )
+                    })
+                    .when(silent, |row| row.child(div().flex_1()))
                     // Drawn only, with no handler of its own: a click on it
                     // reaches the row's, so the whole row is one target and
                     // there is one place that toggles.
-                    .end_slot(Disclosure::new(
+                    .child(Disclosure::new(
                         SharedString::from(format!("usage-disclosure-{}", agent.as_ref())),
-                        expanded,
+                        open,
                     ))
-                    // Expanding is reading what is already in hand, so it fires no
-                    // request -- opening the detail must never be a reason to
-                    // touch the network or spawn a process.
+                    // Folding a card is hiding what is already in hand, so it
+                    // fires no request -- it must never be a reason to touch the
+                    // network or spawn a process.
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.expanded.remove(&agent) {
-                            this.expanded.insert(agent.clone());
+                        if !this.collapsed.remove(&agent) {
+                            this.collapsed.insert(agent.clone());
                         }
                         cx.notify();
                     })),
             )
-            // A silent agent has no summary line at all rather than an empty one:
-            // its row is the name and the reason, which is a complete answer.
-            .when(!expanded && !summary.is_empty(), |column| {
-                column.child(h_flex().pl_7().py_0p5().gap_1p5().children(summary))
-            })
-            .when(expanded, |column| {
-                column.child(
-                    v_flex()
-                        .pl_7()
-                        .py_0p5()
-                        .gap_0p5()
-                        // Expanded with nothing to expand: the reason is already on
-                        // the row above, and repeating it would be noise -- but
-                        // saying nothing at all would read as a broken control.
-                        .when(detail.is_empty(), |column| {
-                            column.child(
-                                Label::new("No windows reported.")
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
-                            )
-                        })
-                        .children(detail),
+            .when(open && silent, |card| {
+                card.child(
+                    Label::new(Self::silent_line(source))
+                        .size(LabelSize::Caption)
+                        .color(Color::Muted),
                 )
+            })
+            .when(open && !silent, |card| {
+                card.child(Self::render_card_body(
+                    &source.windows,
+                    display,
+                    &offset,
+                    cx,
+                ))
             })
             .into_any_element()
     }
@@ -428,7 +498,9 @@ impl EventEmitter<DismissEvent> for UsagePanel {}
 impl Render for UsagePanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Utc::now();
-        let scope = Self::scope_label(StatusBarSettings::get_global(cx));
+        let settings = StatusBarSettings::get_global(cx);
+        let scope = Self::scope_label(settings);
+        let display = settings.agent_usage_display;
         let indicator = self.indicator.clone();
         let fetching = self
             .indicator
@@ -459,8 +531,10 @@ impl Render for UsagePanel {
             .child(
                 h_flex()
                     .w_full()
+                    .px_1()
+                    .py(px(2.))
                     .justify_between()
-                    .child(Label::new("Usage").size(LabelSize::Small))
+                    .child(Label::new("Usage").weight(FontWeight::SEMIBOLD))
                     .child(
                         h_flex()
                             .gap_1()
@@ -468,6 +542,7 @@ impl Render for UsagePanel {
                             .child(
                                 IconButton::new("agent-usage-refresh", REFRESH_ICON)
                                     .icon_size(IconSize::Small)
+                                    .fixed_size(px(REFRESH_BUTTON_EDGE), px(REFRESH_BUTTON_RADIUS))
                                     // Swaps the glyph for `LoadCircle` and spins
                                     // it. Colour alone said "working" only to
                                     // someone who already knew what the two
@@ -493,7 +568,7 @@ impl Render for UsagePanel {
             .children(
                 sources
                     .iter()
-                    .map(|source| self.render_source(source, now, cx)),
+                    .map(|source| self.render_source(source, now, display, cx)),
             )
     }
 }
@@ -502,7 +577,9 @@ impl Render for UsagePanel {
 mod tests {
     use super::*;
     use crate::{Outcome, WindowKind};
+    use gpui::UpdateGlobal as _;
     use project::AgentId;
+    use settings::SettingsStore;
 
     fn settings() -> StatusBarSettings {
         StatusBarSettings {
@@ -656,21 +733,17 @@ mod tests {
             kind: WindowKind::Weekly,
         };
 
-        let detail = UsagePanel::window_detail(&scoped, &utc);
-        assert_eq!(detail, "Weekly · Fable  0%  no reset window");
-        assert!(
-            !detail.contains("resets "),
-            "nothing that reads as a reset time"
-        );
+        assert_eq!(UsagePanel::window_name(&scoped), "Weekly · Fable");
+        assert_eq!(UsagePanel::reset_line(&scoped, &utc), "no reset window");
     }
 
-    /// The detail names the window in full and dates it absolutely.
+    /// The meter names the window in full and dates it absolutely.
     ///
-    /// The collapsed row shows `wk` and a countdown; this one shows `Weekly` and an
-    /// instant, because a countdown cannot be checked against a clock and this is
-    /// the view for checking.
+    /// The compact line shows `wk`; the meter shows `Weekly` and an instant, because
+    /// a countdown cannot be checked against a clock and this is the view for
+    /// checking.
     #[test]
-    fn the_detail_names_the_window_and_dates_it() {
+    fn the_meter_names_the_window_and_dates_it() {
         let utc = FixedOffset::east_opt(0).unwrap();
         let weekly = UsageWindow {
             percent: 11,
@@ -679,10 +752,8 @@ mod tests {
             kind: WindowKind::Weekly,
         };
 
-        assert_eq!(
-            UsagePanel::window_detail(&weekly, &utc),
-            "Weekly  11%  resets 27/08 09:00"
-        );
+        assert_eq!(UsagePanel::window_name(&weekly), "Weekly");
+        assert_eq!(UsagePanel::reset_line(&weekly, &utc), "resets 27/08 09:00");
     }
 
     /// The instant is rendered in the offset it is given, not in UTC and not in
@@ -702,14 +773,13 @@ mod tests {
         );
     }
 
-    /// An unrecognised kind still gets a readable name in the detail.
+    /// An unrecognised kind still gets a readable name on its meter.
     ///
     /// `short_tag` is empty for `Unknown` because there is no honest two-letter
-    /// answer — but a detail row with a blank name would look broken, so
-    /// `long_name` falls back to a word.
+    /// answer — but a meter with a blank name would look broken, so `long_name`
+    /// falls back to a word.
     #[test]
     fn an_unknown_kind_still_reads_as_something() {
-        let utc = FixedOffset::east_opt(0).unwrap();
         let odd = UsageWindow {
             percent: 61,
             resets_at: None,
@@ -717,9 +787,58 @@ mod tests {
             kind: WindowKind::Unknown,
         };
 
+        assert_eq!(UsagePanel::window_name(&odd), "Window");
+    }
+
+    fn window(
+        percent: u8,
+        kind: WindowKind,
+        label: Option<&'static str>,
+        reset: bool,
+    ) -> UsageWindow {
+        UsageWindow {
+            percent,
+            resets_at: reset.then(|| "2026-08-27T09:00:00+00:00".parse().unwrap()),
+            label: label.map(SharedString::from),
+            kind,
+        }
+    }
+
+    /// The compact card line reads `5h 3%  wk 41%  Fable 0%`: the same tags the bar
+    /// uses, in the order the windows arrived.
+    #[test]
+    fn the_compact_line_pairs_each_window_tag_with_its_percentage() {
+        let windows = [
+            window(3, WindowKind::Session, None, true),
+            window(41, WindowKind::Weekly, None, true),
+            window(0, WindowKind::Weekly, Some("Fable"), false),
+        ];
+
         assert_eq!(
-            UsagePanel::window_detail(&odd, &utc),
-            "Window  61%  no reset window"
+            UsagePanel::compact_entries(&windows),
+            vec![
+                ("5h".to_string(), "3%".to_string()),
+                ("wk".to_string(), "41%".to_string()),
+                ("Fable".to_string(), "0%".to_string()),
+            ]
+        );
+        assert!(UsagePanel::compact_entries(&[]).is_empty());
+    }
+
+    /// A silent agent's second line says why and then that nothing was reported, so
+    /// the card never reads as a broken control with no body.
+    #[test]
+    fn a_silent_agent_card_ends_with_the_reason_and_no_windows_reported() {
+        let source = source_with(Vec::new(), Some("the codex CLI is not installed"));
+        assert_eq!(
+            UsagePanel::silent_line(&source),
+            "the codex CLI is not installed · No windows reported."
+        );
+
+        let unread = SourceState::new(AgentId::new(project::CODEX_AGENT_ID.to_string()));
+        assert_eq!(
+            UsagePanel::silent_line(&unread),
+            "Reading… · No windows reported."
         );
     }
 
@@ -872,25 +991,22 @@ mod tests {
         );
     }
 
-    use gpui::UpdateGlobal as _;
-    use settings::SettingsStore;
+    struct CardBodyView(AgentUsageDisplay);
 
-    struct MeterView(u8);
-
-    impl Render for MeterView {
+    impl Render for CardBodyView {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let window = UsageWindow {
-                percent: self.0,
-                resets_at: None,
-                label: None,
-                kind: WindowKind::Session,
-            };
-            UsagePanel::render_window(&window, cx)
+            let windows = [
+                window(53, WindowKind::Session, None, true),
+                window(41, WindowKind::Weekly, None, true),
+            ];
+            let utc = FixedOffset::east_opt(0).unwrap();
+            div()
+                .w(px(200.))
+                .child(UsagePanel::render_card_body(&windows, self.0, &utc, cx))
         }
     }
 
-    #[gpui::test]
-    fn the_meter_is_five_high_on_a_28_wide_track(cx: &mut gpui::TestAppContext) {
+    fn init_theme(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             let settings_store = settings::SettingsStore::test(cx);
             cx.set_global(settings_store);
@@ -901,12 +1017,29 @@ mod tests {
                 });
             });
         });
-        let (_view, cx) = cx.add_window_view(|_, _| MeterView(53));
+    }
+
+    #[gpui::test]
+    fn the_detailed_body_draws_a_five_high_meter_across_the_whole_card(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_theme(cx);
+        let (_view, cx) = cx.add_window_view(|_, _| CardBodyView(AgentUsageDisplay::Detailed));
         cx.run_until_parked();
         let meter = cx
             .debug_bounds("usage-panel-meter")
             .expect("the meter is drawn");
         assert_eq!(meter.size.height, px(5.));
-        assert_eq!(meter.size.width, px(28.));
+        assert_eq!(meter.size.width, px(200.), "as wide as the card body");
+        assert!(cx.debug_bounds("usage-panel-compact-line").is_none());
+    }
+
+    #[gpui::test]
+    fn the_compact_body_is_one_text_line_with_no_meter(cx: &mut gpui::TestAppContext) {
+        init_theme(cx);
+        let (_view, cx) = cx.add_window_view(|_, _| CardBodyView(AgentUsageDisplay::Compact));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("usage-panel-compact-line").is_some());
+        assert!(cx.debug_bounds("usage-panel-meter").is_none());
     }
 }

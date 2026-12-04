@@ -18,8 +18,9 @@ mod panel_tests;
 mod row;
 
 pub use actions::{
-    DeleteAll, DeleteTarget, PROJECT_SCOPE, ResumeRefusal, delete_all_detail, delete_session,
-    execute_session_deletion, plan_delete_all, resume_refusal, resume_refusal_on, resume_session,
-    resume_session_with_prompts, sessions_in_project,
+    DeleteAll, DeleteTarget, PROJECT_SCOPE, ResumeRefusal, close_session_tabs_and_wait,
+    delete_all_detail, delete_session, execute_session_deletion, notify_checkout_sessions_kept,
+    plan_delete_all, resume_refusal, resume_refusal_on, resume_session,
+    resume_session_with_prompts, sessions_in_project, stop_agent_tabs_and_wait,
 };
 pub use panel::AgentHistoryPanel;

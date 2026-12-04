@@ -4,7 +4,7 @@ use crate::session_history::{
 };
 use agent_sessions::{AgentKind, Fork, SessionSummary};
 use gpui::{Anchor, AnyElement, Context, FontWeight, Window};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use ui::design_metrics::panel;
 use ui::{
     ContextMenu, ContextMenuEntry, Disclosure, IconName, Indicator, PopoverMenu, PopoverMenuHandle,
@@ -25,7 +25,7 @@ pub(crate) fn render_agent_group(
     cx: &mut Context<AgentHistoryPanel>,
 ) -> impl IntoElement {
     list_slot().child(
-        group_row(("agent-history-agent", ix), 0., cx)
+        group_row(("agent-history-agent", ix), cx)
             .debug_selector(move || format!("agent-history-group-row:{ix}"))
             .font_weight(FontWeight::SEMIBOLD)
             .child(Disclosure::new(
@@ -44,16 +44,15 @@ pub(crate) fn render_agent_group(
     )
 }
 
-/// The row an agent or a project is drawn on: 30 high, rounded, hover raised, set
-/// in from the panel's edge so the hover fill does not touch it.
-fn group_row(id: (&'static str, usize), indent: f32, cx: &App) -> gpui::Stateful<Div> {
+/// The row an agent is drawn on: 30 high, rounded, hover raised, set in from the
+/// panel's edge so the hover fill does not touch it.
+fn group_row(id: (&'static str, usize), cx: &App) -> gpui::Stateful<Div> {
     let hover = cx.theme().colors().ghost_element_hover;
     h_flex()
         .id(id)
         .w_full()
         .h(rems_from_px(panel::GROUP_ROW_HEIGHT))
-        .pl(rems_from_px(panel::GROUP_ROW_PADDING_X + indent))
-        .pr(rems_from_px(panel::GROUP_ROW_PADDING_X))
+        .px(rems_from_px(panel::GROUP_ROW_PADDING_X))
         .gap(rems_from_px(panel::GROUP_ROW_GAP))
         .rounded(px(panel::GROUP_ROW_RADIUS))
         .hover(move |style| style.bg(hover))
@@ -66,41 +65,6 @@ fn list_slot() -> Div {
         .w_full()
         .px(rems_from_px(panel::LIST_INSET))
         .pb(px(panel::LIST_ROW_GAP))
-}
-
-/// The inner header: one project, under the agent that ran there.
-pub(crate) fn render_group(
-    ix: usize,
-    agent: AgentKind,
-    path: &Path,
-    label: &str,
-    count: usize,
-    collapsed: bool,
-    cx: &mut Context<AgentHistoryPanel>,
-) -> impl IntoElement {
-    let path = path.to_path_buf();
-    list_slot().child(
-        // Indented past the agent header it belongs to.
-        group_row(("agent-history-group", ix), panel::GROUP_NESTED_INDENT, cx)
-            .debug_selector(move || format!("agent-history-group-row:{ix}"))
-            .child(Disclosure::new(
-                ("agent-history-group-toggle", ix),
-                !collapsed,
-            ))
-            .child(div().flex_1().child(
-                Label::new(label.to_string()).color(Color::Custom(ui::brand_text_secondary(cx))),
-            ))
-            .child(count_pill(count, cx))
-            .on_click(cx.listener(move |this, _, _window, cx| {
-                // Keyed by (agent, path): closing a project under one agent
-                // must not close the same project under another.
-                let key = (agent, path.clone());
-                if !this.collapsed_groups.remove(&key) {
-                    this.collapsed_groups.insert(key);
-                }
-                cx.notify();
-            })),
-    )
 }
 
 /// One session: what it was, who ran it, and what can be done with it.
@@ -145,13 +109,13 @@ pub(crate) fn render_session(
                     .w_full()
                     .gap(rems_from_px(panel::GROUP_ROW_GAP))
                     .child(
-                        // Lit while a tab has this session open, an off dot
-                        // otherwise.
-                        Indicator::dot().color(if open {
-                            Color::Success
+                        // Lit and ringed while a tab has this session open, an
+                        // off dot otherwise.
+                        if open {
+                            Indicator::dot().color(Color::Success).glow()
                         } else {
-                            Color::Disabled
-                        }),
+                            Indicator::dot().color(Color::Disabled)
+                        },
                     )
                     .child(
                         div().flex_1().overflow_hidden().child(
@@ -361,6 +325,7 @@ fn render_menu(
                 cx,
                 move |mut menu, _window, _cx| {
                     let has_log = session.log_path.is_some();
+                    let can_delete = super::actions::session_offers_delete(&session);
                     // Every entry runs against the panel entity, deferred past this
                     // click by `WeakEntity::update` — the panel is not leased here,
                     // but the handler runs later and must not assume it still is,
@@ -469,7 +434,7 @@ fn render_menu(
                         menu,
                         "Delete",
                         IconName::Trash,
-                        true,
+                        can_delete,
                         |panel, session, window, cx| panel.delete(session, window, cx),
                     )
                 },
@@ -487,6 +452,9 @@ fn render_menu(
         )
 }
 
+/// Two lines of the 12px preview at its 1.5 line height.
+const SESSION_PREVIEW_CLAMP: f32 = 36.;
+
 fn render_preview(session: &SessionSummary, expanded: bool) -> impl IntoElement {
     let speaker = session
         .preview_speaker
@@ -501,9 +469,11 @@ fn render_preview(session: &SessionSummary, expanded: bool) -> impl IntoElement 
                 .color(Color::Muted),
         )
         // Two lines' worth of the last message, and the whole thing once the row
-        // is expanded. Measured in rems so it follows the UI font rather than
-        // pinning a pixel height that only suits one size.
-        .when(!expanded, |this| this.max_h(rems(2.6)).overflow_hidden())
+        // is expanded: two 12px lines at 1.5, so a third line cannot peek in
+        // under them.
+        .when(!expanded, |this| {
+            this.max_h(px(SESSION_PREVIEW_CLAMP)).overflow_hidden()
+        })
 }
 
 /// Agent, message counts, when, and which model — the row of secondary facts.

@@ -6,19 +6,22 @@ use std::{
 
 /// Which CLI wrote the session.
 ///
-/// Four agents, four unrelated stores: Claude appends JSONL under
+/// Five agents, five unrelated stores: Claude appends JSONL under
 /// `~/.claude/projects`, Codex keeps a row per thread in
 /// `~/.codex/state_*.sqlite`, Copilot keeps a directory per session under
-/// `~/.copilot/session-state/`, and opencode keeps everything -- sessions,
+/// `~/.copilot/session-state/`, opencode keeps everything -- sessions,
 /// messages and parts -- in one sqlite database at
-/// `~/.local/share/opencode/opencode.db`. Nothing about them is shared except
-/// this enum and the trait that hides them.
+/// `~/.local/share/opencode/opencode.db`, and Antigravity keeps a summary row
+/// per conversation in `~/.gemini/antigravity-cli/conversation_summaries.db`.
+/// Nothing about them is shared except this enum and the trait that hides
+/// them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum AgentKind {
     Claude,
     Codex,
     Copilot,
     OpenCode,
+    Antigravity,
 }
 
 impl AgentKind {
@@ -28,6 +31,7 @@ impl AgentKind {
             Self::Codex => "Codex",
             Self::Copilot => "Copilot",
             Self::OpenCode => "opencode",
+            Self::Antigravity => "Antigravity",
         }
     }
 
@@ -43,6 +47,8 @@ impl AgentKind {
             // above are already duplicated the same way rather than pulling
             // that dependency in for a handful of string literals.
             Self::OpenCode => "opencode",
+            // Matches `project::ANTIGRAVITY_AGENT_ID`.
+            Self::Antigravity => "antigravity-acp",
         }
     }
 
@@ -50,16 +56,22 @@ impl AgentKind {
     /// id — an open tab knows which agent it runs but not which history store
     /// that agent keeps.
     ///
-    /// `None` for a user-configured agent: this crate reads four stores and has
-    /// nothing to say about a fifth.
+    /// `None` for a user-configured agent: this crate reads five stores and has
+    /// nothing to say about another.
     ///
     /// Kept beside its inverse so the table is one thing read two ways rather
     /// than two tables that can disagree — `the_kind_bridge_round_trips` is what
     /// holds them together.
     pub fn from_builtin_agent_id(id: &str) -> Option<Self> {
-        [Self::Claude, Self::Codex, Self::Copilot, Self::OpenCode]
-            .into_iter()
-            .find(|kind| kind.builtin_agent_id() == id)
+        [
+            Self::Claude,
+            Self::Codex,
+            Self::Copilot,
+            Self::OpenCode,
+            Self::Antigravity,
+        ]
+        .into_iter()
+        .find(|kind| kind.builtin_agent_id() == id)
     }
 }
 
@@ -297,8 +309,10 @@ fn shell_quote(value: &str) -> String {
 /// sessions as files, so a delete is the editor moving those files to the OS
 /// trash through its own `Fs` — recoverable, and visible in the confirmation.
 /// opencode keeps its sessions as rows in a database it owns and offers a
-/// subcommand for removing one, so a delete is asking the CLI. Writing into
-/// another tool's live database is not an option this editor takes.
+/// subcommand for removing one, so a delete is asking the CLI. Antigravity
+/// keeps a row and a set of files per conversation and has no command that
+/// deletes one, so its own provider removes exactly that conversation's row
+/// and files, and nothing else of the store.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Deletion {
     /// Nothing this session owns is still reachable.
@@ -309,6 +323,10 @@ pub enum Deletion {
     /// Ask the agent to remove it from its own store. Not recoverable, and the
     /// confirmation has to say so.
     Command(AgentCommand),
+    /// Have the provider remove it from the agent's own store, through
+    /// [`crate::SessionProvider::remove_from_store`]. Not recoverable, and the
+    /// confirmation has to say so.
+    Store,
 }
 
 /// Whether a store can be read at all right now.
@@ -396,6 +414,7 @@ mod tests {
             AgentKind::Codex,
             AgentKind::Copilot,
             AgentKind::OpenCode,
+            AgentKind::Antigravity,
         ] {
             assert_eq!(
                 AgentKind::from_builtin_agent_id(kind.builtin_agent_id()),
@@ -404,6 +423,17 @@ mod tests {
                 kind.label()
             );
         }
+    }
+
+    /// Antigravity's tab and its history rows must reach the same launcher
+    /// entry, which `project` registers under the ACP registry's id.
+    #[test]
+    fn antigravity_is_known_by_its_launcher_id() {
+        assert_eq!(
+            AgentKind::from_builtin_agent_id("antigravity-acp"),
+            Some(AgentKind::Antigravity)
+        );
+        assert_eq!(AgentKind::Antigravity.label(), "Antigravity");
     }
 
     #[test]
