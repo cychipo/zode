@@ -1,6 +1,15 @@
-use github::{GithubUser, Issue, IssueState};
-use gpui::{AnyElement, Window};
-use ui::{Callout, ContextMenu, DropdownMenu, DropdownStyle, IconPosition, prelude::*};
+use github::{GithubUser, Issue, IssueState, StateReason};
+use gpui::{AnyElement, Window, px};
+use ui::{
+    Callout, ContextMenu, DropdownMenu, DropdownStyle, IconPosition,
+    design_metrics::github as metrics, prelude::*,
+};
+
+use crate::avatar::render_avatar;
+use crate::detail_ui::{
+    footer_primary_button, footer_secondary_button, render_beside, render_composer_card,
+    render_composer_footer,
+};
 
 use crate::issues::IssueDetailView;
 use crate::issues::assignee_picker_render::render_person_chip;
@@ -42,11 +51,7 @@ impl IssueDetailView {
                     .disabled(self.is_busy())
                     .into_any_element()
             }
-            IssueState::Closed => Button::new("github-issue-reopen", "Reopen")
-                .label_size(LabelSize::Small)
-                .disabled(self.is_busy())
-                .on_click(cx.listener(|this, _, window, cx| this.reopen(window, cx)))
-                .into_any_element(),
+            IssueState::Closed => div().into_any_element(),
         };
         h_flex()
             .gap_1()
@@ -270,6 +275,41 @@ impl IssueDetailView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let composer = self.comment_composer(window, cx);
+        let state = self.issue.as_ref().map(|issue| issue.state);
+        let busy = self.is_busy();
+        let sending = self.sending_comment;
+        let focused = composer
+            .as_ref()
+            .is_some_and(|composer| composer.read(cx).is_editing_focused(window, cx));
+        let secondary = state.map(|state| match state {
+            IssueState::Open => footer_secondary_button(
+                "github-issue-close-footer",
+                "Close issue",
+                busy,
+                cx.listener(|this, _, window, cx| this.close(StateReason::Completed, window, cx)),
+            ),
+            IssueState::Closed => footer_secondary_button(
+                "github-issue-reopen-footer",
+                "Reopen issue",
+                busy,
+                cx.listener(|this, _, window, cx| this.reopen(window, cx)),
+            ),
+        });
+        let primary = footer_primary_button(
+            "github-issue-send-comment",
+            if sending { "Sending…" } else { "Comment" },
+            sending,
+            cx.listener(|this, _, window, cx| this.send_comment(window, cx)),
+        );
+        let card = composer.map(|composer| {
+            render_composer_card(
+                composer,
+                render_composer_footer("Markdown supported", secondary, primary, cx),
+                focused,
+                cx,
+            )
+        });
+        let viewer = self.login.clone();
         v_flex()
             .key_context("GithubIssueComment")
             // macOS: ⌘↩ is unbound in a growing editor and reaches here as
@@ -287,25 +327,21 @@ impl IssueDetailView {
                 }),
             )
             .gap_1()
-            .children(composer.map(|composer| composer_field("Comment", composer)))
+            .children(card.map(|card| {
+                render_beside(
+                    render_avatar(
+                        viewer.as_ref().map_or("?", |login| login.as_ref()),
+                        None,
+                        None,
+                        px(metrics::COMMENT_AVATAR),
+                        cx,
+                    ),
+                    card,
+                )
+            }))
             .when_some(self.comment_error.clone(), |column, error| {
                 column.child(callout(Severity::Error, error))
             })
-            .child(
-                h_flex().child(
-                    Button::new(
-                        "github-issue-send-comment",
-                        if self.sending_comment {
-                            "Sending…"
-                        } else {
-                            "Comment"
-                        },
-                    )
-                    .style(ButtonStyle::Filled)
-                    .disabled(self.sending_comment)
-                    .on_click(cx.listener(|this, _, window, cx| this.send_comment(window, cx))),
-                ),
-            )
             .into_any_element()
     }
 }

@@ -12,7 +12,7 @@ use crate::error::GithubError;
 use crate::fake_backend::{FakeGithubBackend, FakeWrite, fake_pull_request};
 use crate::graphql::{data_or_error, parse_pull_request, parse_pull_request_details};
 use crate::http_backend::HttpBackend;
-use crate::model::RepositoryId;
+use crate::model::{PullRequestState, RepositoryId};
 use crate::pull_requests::{
     CheckState, ChecksState, MergeMethod, MergeStateStatus, Mergeable, ReviewDecision,
 };
@@ -266,5 +266,189 @@ fn the_fake_refuses_a_merge_once_the_head_moved() {
             MergeMethod::Merge,
             shown
         )]
+    );
+}
+
+#[test]
+fn details_without_the_newer_fields_still_parse() {
+    let unprotected = head_ref(Value::Null, Value::Null, json!([]));
+    let details =
+        parse_pull_request_details(&details_json(unprotected, "MERGEABLE")).expect("parses");
+    assert_eq!(details.created_at, None);
+    assert_eq!(details.author_avatar_url, None);
+    assert_eq!(details.commits_total, 0);
+    assert!(details.commits.is_empty());
+    assert!(details.labels.is_empty());
+    assert!(details.linked_issues.is_empty());
+    assert_eq!(details.checks[0].started_at, None);
+    assert_eq!(details.checks[0].completed_at, None);
+}
+
+#[test]
+fn details_carry_commits_labels_linked_issues_dates_and_check_times() {
+    let unprotected = head_ref(Value::Null, Value::Null, json!([]));
+    let mut repository = details_json(unprotected, "MERGEABLE");
+    let pull_request = &mut repository["pullRequest"];
+    pull_request["createdAt"] = json!("2026-08-01T10:00:00Z");
+    pull_request["author"] = json!({
+        "login": "hubot",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/1?v=4"
+    });
+    pull_request["commits"] = json!({"totalCount": 2, "nodes": [
+        {"commit": {
+            "oid": "aaaaaaaaaaaa1111",
+            "messageHeadline": "first",
+            "authoredDate": "2026-08-01T09:00:00Z",
+            "author": {"name": "Hu Bot", "user": {"login": "hubot"}}
+        }},
+        {"commit": {
+            "oid": "bbbbbbbbbbbb2222",
+            "messageHeadline": "second",
+            "authoredDate": null,
+            "author": {"name": "Someone Else", "user": null}
+        }}
+    ]});
+    pull_request["labels"] = json!({"nodes": [
+        {"name": "bug", "color": "d73a4a", "description": null}
+    ]});
+    pull_request["closingIssuesReferences"] = json!({"nodes": [
+        {"number": 26, "title": "Settings sync", "repository": {"nameWithOwner": "octo/repo"}}
+    ]});
+    pull_request["statusCheckRollup"]["contexts"]["nodes"][0]["startedAt"] =
+        json!("2026-08-01T10:00:00Z");
+    pull_request["statusCheckRollup"]["contexts"]["nodes"][0]["completedAt"] =
+        json!("2026-08-01T10:02:41Z");
+    let details = parse_pull_request_details(&repository).expect("parses");
+    assert_eq!(details.created_at.as_deref(), Some("2026-08-01T10:00:00Z"));
+    assert_eq!(
+        details.author_avatar_url.as_deref(),
+        Some("https://avatars.githubusercontent.com/u/1?v=4")
+    );
+    assert_eq!(details.commits_total, 2);
+    assert_eq!(details.commits[0].oid, "aaaaaaaaaaaa1111");
+    assert_eq!(details.commits[0].message_headline, "first");
+    assert_eq!(details.commits[0].author.as_deref(), Some("hubot"));
+    assert_eq!(details.commits[1].author.as_deref(), Some("Someone Else"));
+    assert_eq!(details.commits[1].authored_date, None);
+    assert_eq!(details.labels[0].name, "bug");
+    assert_eq!(details.linked_issues[0].number, 26);
+    assert_eq!(details.linked_issues[0].repository, "octo/repo");
+    assert_eq!(
+        details.checks[0].started_at.as_deref(),
+        Some("2026-08-01T10:00:00Z")
+    );
+    assert_eq!(
+        details.checks[0].completed_at.as_deref(),
+        Some("2026-08-01T10:02:41Z")
+    );
+}
+
+#[gpui::test]
+async fn closing_and_reopening_send_one_guarded_mutation_each(cx: &mut TestAppContext) {
+    let closed =
+        json!({"data": {"closePullRequest": {"pullRequest": {"id": "PR_7", "state": "CLOSED"}}}});
+    let reopened =
+        json!({"data": {"reopenPullRequest": {"pullRequest": {"id": "PR_7", "state": "OPEN"}}}});
+    let (backend, sent) = recording_backend(vec![closed, reopened], cx);
+    backend
+        .close_pull_request("PR_7".to_string())
+        .await
+        .expect("closed");
+    backend
+        .reopen_pull_request("PR_7".to_string())
+        .await
+        .expect("reopened");
+    let sent = sent.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["variables"], json!({"pullRequestId": "PR_7"}));
+    assert_eq!(sent[1]["variables"], json!({"pullRequestId": "PR_7"}));
+    let query = |index: usize| {
+        sent[index]["query"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert!(query(0).contains("closePullRequest"));
+    assert!(query(1).contains("reopenPullRequest"));
+}
+
+#[gpui::test]
+async fn a_refused_close_reads_as_an_error_and_not_as_done(cx: &mut TestAppContext) {
+    let refused = json!({
+        "data": {"closePullRequest": null},
+        "errors": [{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}]
+    });
+    let (backend, _) = recording_backend(vec![refused], cx);
+    let result = backend.close_pull_request("PR_7".to_string()).await;
+    assert!(result.is_err(), "{result:?}");
+}
+
+fn fake_with_one_pull_request() -> FakeGithubBackend {
+    FakeGithubBackend::new().with_pull_request(&repository(), fake_pull_request(7, "Fix"))
+}
+
+fn fake_state_of(backend: &FakeGithubBackend) -> PullRequestState {
+    block_on(backend.pull_request(&repository(), 7))
+        .expect("read")
+        .state
+}
+
+#[test]
+fn the_fake_closes_and_reopens_a_pull_request_in_its_list_and_its_details() {
+    let backend = fake_with_one_pull_request();
+    block_on(backend.close_pull_request("PR_7".to_string())).expect("closed");
+    assert_eq!(fake_state_of(&backend), PullRequestState::Closed);
+    let details = block_on(backend.pull_request_details(&repository(), 7)).expect("details");
+    assert_eq!(details.pull_request.state, PullRequestState::Closed);
+    block_on(backend.reopen_pull_request("PR_7".to_string())).expect("reopened");
+    assert_eq!(fake_state_of(&backend), PullRequestState::Open);
+    assert_eq!(
+        backend.writes(),
+        vec![
+            FakeWrite::ClosePullRequest("PR_7".to_string()),
+            FakeWrite::ReopenPullRequest("PR_7".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn a_failed_close_or_reopen_leaves_the_state_as_it_was() {
+    let backend = fake_with_one_pull_request();
+    backend.set_failure(Some(GithubError::Rejected {
+        message: "no".to_string(),
+    }));
+    assert!(block_on(backend.close_pull_request("PR_7".to_string())).is_err());
+    assert!(block_on(backend.reopen_pull_request("PR_7".to_string())).is_err());
+    backend.set_failure(None);
+    assert_eq!(fake_state_of(&backend), PullRequestState::Open);
+    assert!(backend.writes().is_empty());
+}
+
+#[test]
+fn a_merged_pull_request_can_be_neither_closed_nor_reopened() {
+    let backend = fake_with_one_pull_request();
+    let head = block_on(backend.pull_request(&repository(), 7))
+        .expect("read")
+        .head_ref_oid;
+    block_on(backend.merge_pull_request("PR_7".to_string(), MergeMethod::Merge, head))
+        .expect("merged");
+    for result in [
+        block_on(backend.close_pull_request("PR_7".to_string())),
+        block_on(backend.reopen_pull_request("PR_7".to_string())),
+    ] {
+        assert!(
+            matches!(result, Err(GithubError::Rejected { .. })),
+            "{result:?}"
+        );
+    }
+    assert_eq!(fake_state_of(&backend), PullRequestState::Merged);
+}
+
+#[test]
+fn closing_a_pull_request_that_is_not_there_is_not_found() {
+    let backend = fake_with_one_pull_request();
+    assert_eq!(
+        block_on(backend.close_pull_request("PR_404".to_string())),
+        Err(GithubError::NotFound)
     );
 }

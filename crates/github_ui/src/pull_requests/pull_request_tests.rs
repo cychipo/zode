@@ -9,8 +9,8 @@ use futures::future::LocalBoxFuture;
 use git::repository::FetchOptions;
 use github::{
     ChecksState, FakeGithubBackend, FakeWrite, GithubBackend, GithubError, MergeMethod,
-    MergeStateStatus, Mergeable, PullRequestDetails, RepositoryId, RepositoryVisibility,
-    fake_pull_request, fake_pull_request_details,
+    MergeStateStatus, Mergeable, PullRequestDetails, PullRequestState, RepositoryId,
+    RepositoryVisibility, fake_pull_request, fake_pull_request_details,
 };
 use gpui::{App, AppContext as _, AsyncApp, Entity, TestAppContext, VisualTestContext};
 use ui::Color;
@@ -25,6 +25,7 @@ use crate::issues::issues_test_support::{
 use crate::pull_requests::check_link::{CheckLink, check_link, check_link_host};
 use crate::pull_requests::fork_checkout::ForkWarning;
 use crate::pull_requests::pr_checkout::CheckoutSource;
+use crate::pull_requests::pr_detail_view::PullRequestTab;
 use crate::pull_requests::{
     CheckoutBlocker, CheckoutGit, CheckoutOutcome, CheckoutRequest, MergeAvailability, MergeDialog,
     MergePhase, PullRequestDetailView, PullRequestList, PullRequestMine, checkout_blocker,
@@ -693,6 +694,8 @@ fn details_with_check_at(url: &str) -> PullRequestDetails {
         name: "build".to_string(),
         state: github::CheckState::Passed,
         url: Some(url.to_string()),
+        started_at: None,
+        completed_at: None,
     }];
     with_check
 }
@@ -1150,4 +1153,233 @@ async fn signing_out_while_the_merge_is_sent_deletes_no_branch(cx: &mut TestAppC
                 && note.contains(&session_ended_message("pull request"))),
         "{note:?}"
     );
+}
+
+fn shown_state(
+    view: &Entity<PullRequestDetailView>,
+    cx: &mut VisualTestContext,
+) -> PullRequestState {
+    view.read_with(cx, |view, _| {
+        view.details().expect("details").pull_request.state
+    })
+}
+
+#[gpui::test]
+async fn closing_and_reopening_send_one_write_each_and_show_the_new_state(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake =
+        Arc::new(FakeGithubBackend::new().with_pull_request_details(&repository(), details(7)));
+    let view = open(&workspace, fake.clone(), 7, cx);
+
+    view.update(cx, |view, cx| {
+        view.close_pull_request(cx);
+        view.close_pull_request(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(shown_state(&view, cx), PullRequestState::Closed);
+    assert_eq!(
+        fake.writes(),
+        vec![FakeWrite::ClosePullRequest("PR_7".to_string())],
+        "a second click while the first is on its way sends nothing"
+    );
+
+    view.update(cx, |view, cx| view.reopen_pull_request(cx));
+    cx.run_until_parked();
+    assert_eq!(shown_state(&view, cx), PullRequestState::Open);
+    assert_eq!(
+        fake.writes().last(),
+        Some(&FakeWrite::ReopenPullRequest("PR_7".to_string()))
+    );
+    assert_eq!(
+        view.read_with(cx, |view, _| view.state_error().map(str::to_string)),
+        None
+    );
+}
+
+#[gpui::test]
+async fn a_second_click_before_the_reload_lands_sends_no_second_write(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake =
+        Arc::new(FakeGithubBackend::new().with_pull_request_details(&repository(), details(7)));
+    let view = open(&workspace, fake.clone(), 7, cx);
+
+    let release = fake.hold_next_pull_request_details();
+    view.update(cx, |view, cx| view.close_pull_request(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        fake.writes(),
+        vec![FakeWrite::ClosePullRequest("PR_7".to_string())]
+    );
+    assert_eq!(shown_state(&view, cx), PullRequestState::Open);
+    assert!(view.read_with(cx, |view, _| view.changing_state));
+
+    view.update(cx, |view, cx| view.close_pull_request(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        fake.writes().len(),
+        1,
+        "the close is still being confirmed, so a second click sends nothing"
+    );
+
+    release.send(()).ok();
+    cx.run_until_parked();
+    assert_eq!(shown_state(&view, cx), PullRequestState::Closed);
+    assert!(!view.read_with(cx, |view, _| view.changing_state));
+}
+
+#[gpui::test]
+async fn a_close_that_fails_leaves_the_pull_request_as_shown_and_says_why(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake =
+        Arc::new(FakeGithubBackend::new().with_pull_request_details(&repository(), details(7)));
+    let view = open(&workspace, fake.clone(), 7, cx);
+
+    fake.set_failure(Some(GithubError::Rejected {
+        message: "not allowed".to_string(),
+    }));
+    view.update(cx, |view, cx| view.close_pull_request(cx));
+    cx.run_until_parked();
+    fake.set_failure(None);
+
+    assert_eq!(shown_state(&view, cx), PullRequestState::Open);
+    assert_eq!(fake.writes(), Vec::new());
+    let error = view.read_with(cx, |view, _| view.state_error().map(str::to_string));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|error| error.contains("not allowed")),
+        "{error:?}"
+    );
+}
+
+#[gpui::test]
+async fn an_ended_session_sends_no_close_or_reopen(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake =
+        Arc::new(FakeGithubBackend::new().with_pull_request_details(&repository(), details(7)));
+    let view = open(&workspace, fake.clone(), 7, cx);
+
+    cx.update(|_, cx| end_test_session(cx));
+    view.update(cx, |view, cx| {
+        view.close_pull_request(cx);
+        view.reopen_pull_request(cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(fake.writes(), Vec::new());
+    assert_eq!(
+        view.read_with(cx, |view, _| view.state_error().map(str::to_string)),
+        Some(session_ended_message("pull request"))
+    );
+}
+
+#[gpui::test]
+async fn only_an_open_pull_request_is_closed_and_only_a_closed_one_reopened(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let mut merged = details(7);
+    merged.pull_request.state = PullRequestState::Merged;
+    let fake = Arc::new(FakeGithubBackend::new().with_pull_request_details(&repository(), merged));
+    let view = open(&workspace, fake.clone(), 7, cx);
+
+    view.update(cx, |view, cx| {
+        view.close_pull_request(cx);
+        view.reopen_pull_request(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(fake.writes(), Vec::new());
+    assert_eq!(shown_state(&view, cx), PullRequestState::Merged);
+
+    let open_one =
+        Arc::new(FakeGithubBackend::new().with_pull_request_details(&repository(), details(8)));
+    let view = open(&workspace, open_one.clone(), 8, cx);
+    view.update(cx, |view, cx| view.reopen_pull_request(cx));
+    cx.run_until_parked();
+    assert_eq!(open_one.writes(), Vec::new(), "an open one is not reopened");
+}
+
+fn rich_details() -> PullRequestDetails {
+    let mut rich = details(7);
+    rich.created_at = Some("2026-08-01T10:00:00Z".to_string());
+    rich.author_avatar_url = Some("https://avatars.githubusercontent.com/u/1?v=4".to_string());
+    rich.commits_total = 120;
+    rich.commits = vec![github::PullRequestCommit {
+        oid: "0123456789abcdef".to_string(),
+        message_headline: "Fix `the` thing".to_string(),
+        authored_date: Some("2026-08-01T09:00:00Z".to_string()),
+        author: Some("hubot".to_string()),
+    }];
+    rich.labels = vec![github::Label {
+        name: "bug".to_string(),
+        color: "d73a4a".to_string(),
+        description: None,
+    }];
+    rich.linked_issues = vec![github::LinkedIssue {
+        number: 26,
+        title: "Settings sync".to_string(),
+        repository: "octo/repo".to_string(),
+    }];
+    rich.checks = vec![github::PullRequestCheck {
+        name: "build".to_string(),
+        state: github::CheckState::Passed,
+        url: None,
+        started_at: Some("2026-08-01T10:00:00Z".to_string()),
+        completed_at: Some("2026-08-01T10:02:41Z".to_string()),
+    }];
+    rich.checks_total = 3;
+    rich
+}
+
+#[gpui::test]
+async fn every_page_of_a_pull_request_with_all_its_data_draws(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake =
+        Arc::new(FakeGithubBackend::new().with_pull_request_details(&repository(), rich_details()));
+    let view = open(&workspace, fake, 7, cx);
+    for tab in [
+        PullRequestTab::Conversation,
+        PullRequestTab::Commits,
+        PullRequestTab::Checks,
+        PullRequestTab::Files,
+    ] {
+        view.update(cx, |view, cx| {
+            view.tab = tab;
+            cx.notify();
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+async fn a_linked_issue_opens_in_a_tab_of_its_own(cx: &mut TestAppContext) {
+    init(cx);
+    let (workspace, cx) = workspace_window(cx).await;
+    let fake = Arc::new(
+        FakeGithubBackend::new()
+            .with_pull_request_details(&repository(), rich_details())
+            .with_issue(&repository(), github::fake_issue(26, "Settings sync")),
+    );
+    let view = open(&workspace, fake, 7, cx);
+    let linked = view.read_with(cx, |view, _| {
+        view.details().expect("details").linked_issues[0].clone()
+    });
+    view.update_in(cx, |view, window, cx| {
+        view.open_linked_issue(&linked, window, cx)
+    });
+    cx.run_until_parked();
+    let opened = workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .items_of_type::<crate::issues::IssueDetailView>(cx)
+            .map(|issue| issue.read(cx).key().number)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(opened, vec![26]);
 }

@@ -11,6 +11,42 @@ query PullRequestDetails($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       ...PullRequestSummary
       body
+      createdAt
+      author {
+        avatarUrl
+      }
+      commits(first: 100) {
+        totalCount
+        nodes {
+          commit {
+            oid
+            messageHeadline
+            authoredDate
+            author {
+              name
+              user {
+                login
+              }
+            }
+          }
+        }
+      }
+      labels(first: 20) {
+        nodes {
+          name
+          color
+          description
+        }
+      }
+      closingIssuesReferences(first: 10) {
+        nodes {
+          number
+          title
+          repository {
+            nameWithOwner
+          }
+        }
+      }
       mergeable
       mergeStateStatus
       isInMergeQueue
@@ -47,6 +83,8 @@ query PullRequestDetails($owner: String!, $name: String!, $number: Int!) {
               status
               conclusion
               detailsUrl
+              startedAt
+              completedAt
             }
             ... on StatusContext {
               context

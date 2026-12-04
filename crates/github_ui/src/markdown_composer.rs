@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use editor::{Editor, MultiBufferOffset};
 use github::{GithubBackend, RepositoryId};
-use gpui::{AppContext as _, Context, Entity, Focusable as _, Window};
+use gpui::{App, AppContext as _, Context, Entity, Focusable as _, Window};
 
 use crate::github_markdown::GithubMarkdown;
 use crate::github_view_session::SessionStamp;
@@ -24,6 +24,9 @@ pub struct MarkdownComposer {
     pub(crate) source: PreviewSource,
     /// Set while the Preview tab is shown, made from the text at the time.
     pub(crate) preview: Option<Entity<GithubMarkdown>>,
+    /// Whether the composer draws its own border; a card that adds a footer
+    /// under it draws the border around both.
+    pub(crate) framed: bool,
 }
 
 impl MarkdownComposer {
@@ -32,7 +35,19 @@ impl MarkdownComposer {
             editor,
             source,
             preview: None,
+            framed: true,
         }
+    }
+
+    /// For a composer whose card draws the border.
+    pub fn unframed(mut self) -> Self {
+        self.framed = false;
+        self
+    }
+
+    /// Whether the text, not the preview, has the keyboard.
+    pub fn is_editing_focused(&self, window: &Window, cx: &App) -> bool {
+        !self.is_previewing() && self.editor.focus_handle(cx).is_focused(window)
     }
 
     /// Back on the Write tab, as after a comment is sent.

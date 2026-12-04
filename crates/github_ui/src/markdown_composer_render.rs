@@ -1,5 +1,5 @@
 use gpui::{Action, Focusable as _, FontWeight, IntoElement, Render, Window};
-use ui::{ButtonLike, Tooltip, prelude::*};
+use ui::{ButtonLike, Tooltip, brand_sunken, design_metrics::github as metrics, prelude::*};
 use zode_actions::github as actions;
 
 use crate::markdown_composer::MarkdownComposer;
@@ -87,10 +87,16 @@ impl MarkdownComposer {
         } else {
             ("markdown-write", "Write")
         };
+        let chosen = self.is_previewing() == preview;
         Button::new(id, text)
             .label_size(LabelSize::Small)
-            .style(ButtonStyle::Subtle)
-            .toggle_state(self.is_previewing() == preview)
+            .style(if chosen {
+                ButtonStyle::Segment
+            } else {
+                ButtonStyle::Subtle
+            })
+            .size(ButtonSize::Compact)
+            .height(px(metrics::COMPOSER_SEGMENT_HEIGHT).into())
             .on_click(cx.listener(move |this, _, window, cx| {
                 if preview {
                     this.show_preview(cx);
@@ -172,23 +178,32 @@ impl Render for MarkdownComposer {
             .on_action(cx.listener(|this, _: &actions::FormatCode, window, cx| {
                 this.apply(MarkdownFormat::Code, window, cx)
             }))
-            .rounded_md()
-            .border_1()
-            .border_color(border)
-            .bg(colors.editor_background)
-            .overflow_hidden()
+            .w_full()
+            .when(self.framed, |frame| {
+                frame
+                    .rounded(px(metrics::COMPOSER_RADIUS))
+                    .border_1()
+                    .border_color(border)
+                    .bg(brand_sunken(cx))
+                    .overflow_hidden()
+            })
             .child(
                 h_flex()
-                    .px_1()
-                    .py_0p5()
+                    .px_2()
+                    .py(px(6.))
                     .gap_2()
                     .justify_between()
                     .border_b_1()
-                    .border_color(colors.border_variant)
-                    .bg(colors.panel_background)
+                    .border_color(colors.border)
+                    .bg(colors.surface_background)
                     .child(
                         h_flex()
-                            .gap_0p5()
+                            .p(px(3.))
+                            .gap(px(2.))
+                            .rounded(px(8.))
+                            .bg(brand_sunken(cx))
+                            .border_1()
+                            .border_color(colors.border)
                             .child(self.render_tab(false, cx))
                             .child(self.render_tab(true, cx)),
                     )
@@ -196,9 +211,9 @@ impl Render for MarkdownComposer {
             )
             .child(
                 div()
-                    .px_2()
-                    .py_1p5()
-                    .when(previewing, |body| body.min_h(rems(6.)))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .min_h(px(metrics::COMPOSER_MIN_BODY_HEIGHT))
                     .child(body),
             )
     }

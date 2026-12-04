@@ -1,11 +1,15 @@
 use std::sync::Arc;
 
-use github::{Comment, FakeGithubBackend, GithubBackend, RepositoryId, fake_issue};
+use github::{
+    Comment, FakeGithubBackend, GithubBackend, IssueState, RepositoryId, StateReason, fake_issue,
+};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use workspace::Workspace;
 
+use crate::detail_ui::Tone;
 use crate::github_view::DetailKey;
 use crate::github_view_session::test_session;
+use crate::issues::issue_detail_render::{comment_badges, issue_tone, opened_summary};
 use crate::issues::issues_test_support::{detail_tabs, init, repository, workspace_window};
 use crate::issues::{IssueDetailView, open_issue_detail};
 
@@ -14,6 +18,8 @@ fn comment(id: u64) -> Comment {
         id,
         node_id: format!("IC_{id}"),
         author: Some("hubot".to_string()),
+        author_avatar_url: None,
+        author_is_bot: false,
         body: format!("comment {id}"),
         html_url: format!("https://github.com/octo/repo/issues/1#issuecomment-{id}"),
         created_at: "2026-11-01T00:00:00Z".to_string(),
@@ -134,4 +140,55 @@ async fn reload_reads_the_issue_again(cx: &mut TestAppContext) {
     view.read_with(cx, |view, _| {
         assert_eq!(view.issue().map(|issue| issue.title.as_str()), Some("New"));
     });
+}
+
+#[test]
+fn the_header_says_when_it_was_opened_and_how_many_comments_it_has() {
+    let now = time::macros::datetime!(2026-11-03 00:00:00 UTC);
+    assert_eq!(
+        opened_summary("2026-11-01T00:00:00Z", 1, now),
+        "opened 2 days ago · 1 comment"
+    );
+    assert_eq!(
+        opened_summary("2026-11-01T00:00:00Z", 0, now),
+        "opened 2 days ago · 0 comments"
+    );
+    assert_eq!(
+        opened_summary("not a time", 3, now),
+        "opened not a time · 3 comments"
+    );
+}
+
+#[test]
+fn an_issue_is_tinted_by_how_it_stands() {
+    let mut issue = fake_issue(1, "A");
+    assert_eq!(issue_tone(&issue), Tone::Success);
+    issue.state = IssueState::Closed;
+    issue.state_reason = Some(StateReason::Completed);
+    assert_eq!(issue_tone(&issue), Tone::Merged);
+    issue.state_reason = Some(StateReason::NotPlanned);
+    assert_eq!(issue_tone(&issue), Tone::Muted);
+    issue.state_reason = Some(StateReason::Duplicate);
+    assert_eq!(issue_tone(&issue), Tone::Muted);
+}
+
+#[test]
+fn a_comment_by_the_issues_author_or_a_bot_wears_a_badge() {
+    let issue = fake_issue(1, "A");
+    let mut by_author = comment(1);
+    by_author.author = issue.author.clone();
+    assert_eq!(comment_badges(&issue, &by_author), vec!["Author"]);
+    assert_eq!(comment_badges(&issue, &comment(2)), Vec::<&str>::new());
+    let mut bot = comment(3);
+    bot.author_is_bot = true;
+    assert_eq!(comment_badges(&issue, &bot), vec!["bot"]);
+    let mut nobody = comment(4);
+    nobody.author = None;
+    let mut ownerless = fake_issue(2, "B");
+    ownerless.author = None;
+    assert_eq!(
+        comment_badges(&ownerless, &nobody),
+        Vec::<&str>::new(),
+        "two deleted accounts are not the same person"
+    );
 }

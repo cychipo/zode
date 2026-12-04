@@ -1,7 +1,7 @@
 //! What the Pull requests section reads beyond a list row: checks, reviews,
 //! changed files, and what the repository lets a merge do.
 
-use crate::model::PullRequest;
+use crate::model::{Label, PullRequest};
 
 /// The combined state of a pull request's checks and commit statuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +82,10 @@ pub struct PullRequestCheck {
     pub state: CheckState,
     /// Where GitHub (or the CI service) shows the check's details.
     pub url: Option<String>,
+    /// When the run started and finished, as GitHub sent them; only check
+    /// runs have them, and `completed_at` only once the run is over.
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +159,26 @@ impl MergeSettings {
     }
 }
 
+/// One commit of a pull request, as its Commits tab lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequestCommit {
+    pub oid: String,
+    pub message_headline: String,
+    pub authored_date: Option<String>,
+    /// The account's login, or the name in the commit when no account
+    /// matches its email.
+    pub author: Option<String>,
+}
+
+/// An issue a pull request closes when it is merged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedIssue {
+    pub number: u64,
+    pub title: String,
+    /// `owner/name` of the issue's repository.
+    pub repository: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PullRequestDetails {
     pub pull_request: PullRequest,
@@ -176,4 +200,13 @@ pub struct PullRequestDetails {
     /// All changed files, including those past the first page.
     pub files_total: u64,
     pub settings: MergeSettings,
+    pub created_at: Option<String>,
+    /// The author's avatar URL as GitHub sent it. The UI decides whether it
+    /// is safe to load.
+    pub author_avatar_url: Option<String>,
+    /// All commits, including those past the first page.
+    pub commits_total: u64,
+    pub commits: Vec<PullRequestCommit>,
+    pub labels: Vec<Label>,
+    pub linked_issues: Vec<LinkedIssue>,
 }

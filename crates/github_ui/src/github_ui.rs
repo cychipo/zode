@@ -6,7 +6,9 @@
 //! Zode sends nothing to GitHub.
 
 mod avatar;
+mod detail_ui;
 mod device_flow;
+mod github_filter_chips;
 mod github_markdown;
 mod github_settings;
 mod github_view;

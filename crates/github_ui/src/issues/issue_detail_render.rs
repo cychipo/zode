@@ -1,14 +1,19 @@
-use github::{GithubError, Issue};
+use github::{Comment, GithubError, Issue, IssueState, StateReason};
 use gpui::{Context, IntoElement, Render, Window, px};
 use time::OffsetDateTime;
-use ui::{Callout, Tooltip, prelude::*};
+use ui::{Callout, Tooltip, design_metrics::github as metrics, prelude::*};
 
+use crate::avatar::render_avatar;
+use crate::detail_ui::{
+    CardHeader, Tone, header_button, render_beside, render_body_card, render_comment_card,
+    render_login, render_state_pill, render_title,
+};
 use crate::github_view_session::session_ended_message;
 use crate::issues::issue_detail_view::{IssueComment, IssueDetailView};
 use crate::issues::issue_detail_write_render::callout;
 use crate::issues::issue_editor_render::render_target;
 use crate::issues::issue_list_render::updated_label;
-use crate::issues::issue_row_render::{render_assignee_faces, render_label_chip, state_icon};
+use crate::issues::issue_row_render::{render_assignee_faces, render_plain_label_chip, state_icon};
 use crate::issues::issue_type_picker::render_type_chip;
 use crate::untrusted_text::reveal_hidden_characters;
 
@@ -25,15 +30,43 @@ fn login(login: Option<&str>) -> String {
     })
 }
 
+/// Open is green; closed as completed is purple; closed otherwise is muted.
+pub(crate) fn issue_tone(issue: &Issue) -> Tone {
+    match (issue.state, issue.state_reason) {
+        (IssueState::Open, _) => Tone::Success,
+        (IssueState::Closed, Some(StateReason::NotPlanned | StateReason::Duplicate)) => Tone::Muted,
+        (IssueState::Closed, _) => Tone::Merged,
+    }
+}
+
+/// The words a comment's header carries after the time: `Author` for the one
+/// who opened the issue, `bot` for an automated account.
+pub(crate) fn comment_badges(issue: &Issue, comment: &Comment) -> Vec<&'static str> {
+    let mut badges = Vec::new();
+    if comment.author.is_some() && comment.author == issue.author {
+        badges.push("Author");
+    }
+    if comment.author_is_bot {
+        badges.push("bot");
+    }
+    badges
+}
+
+/// The words after the author's login in an issue header: `opened 2 days ago
+/// · 1 comment`.
+pub(crate) fn opened_summary(created_at: &str, comment_count: u64, now: OffsetDateTime) -> String {
+    let comments = if comment_count == 1 {
+        "1 comment".to_string()
+    } else {
+        format!("{comment_count} comments")
+    };
+    format!("opened {} · {comments}", updated_label(created_at, now))
+}
+
 impl IssueDetailView {
     fn render_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .gap_1()
-            .child(
-                Button::new("github-issue-open", "Open on GitHub")
-                    .label_size(LabelSize::Small)
-                    .on_click(cx.listener(|this, _, _window, cx| this.open_on_github(cx))),
-            )
             .child(
                 Button::new("github-issue-copy-link", "Copy link")
                     .label_size(LabelSize::Small)
@@ -46,54 +79,69 @@ impl IssueDetailView {
             )
     }
 
-    fn render_summary(&self, issue: &Issue, cx: &mut Context<Self>) -> impl IntoElement {
-        let (icon, color, meaning) = state_icon(issue);
-        let colors = cx.theme().colors();
+    fn render_summary(
+        &self,
+        issue: &Issue,
+        now: OffsetDateTime,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (icon, _, meaning) = state_icon(issue);
+        let open_on_github =
+            cx.listener(|this, _: &gpui::ClickEvent, _window, cx| this.open_on_github(cx));
         v_flex()
-            .gap_1()
-            .child(
-                Headline::new(format!(
-                    "{} #{}",
-                    reveal_hidden_characters(&issue.title),
-                    issue.number
-                ))
-                .size(HeadlineSize::Small),
-            )
+            .w_full()
+            .gap(px(10.))
+            .child(render_title(&issue.title, issue.number, cx))
             .child(
                 h_flex()
+                    .w_full()
                     .gap_2()
                     .flex_wrap()
+                    .child(render_state_pill(meaning, icon, issue_tone(issue), cx))
                     .child(
                         h_flex()
-                            .h(px(22.))
-                            .px_2()
                             .gap_1()
-                            .rounded_full()
-                            .bg(colors.element_background)
-                            .border_1()
-                            .border_color(colors.border_variant)
-                            .child(Icon::new(icon).size(IconSize::Small).color(color))
-                            .child(Label::new(meaning).size(LabelSize::Small)),
+                            .child(render_avatar(
+                                issue.author.as_deref().unwrap_or("?"),
+                                None,
+                                issue.author_avatar_url.as_deref(),
+                                px(18.),
+                                cx,
+                            ))
+                            .child(render_login(issue.author.as_deref().unwrap_or("ghost"), cx))
+                            .child(
+                                Label::new(opened_summary(
+                                    &issue.created_at,
+                                    issue.comment_count,
+                                    now,
+                                ))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                            ),
                     )
                     .when_some(issue.issue_type.as_deref(), |row, name| {
                         row.child(render_type_chip(name, &self.issue_types))
                     })
-                    .child(
-                        Label::new(format!("opened by {}", login(issue.author.as_deref())))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
                     .children(render_assignee_faces(
                         "github-issue-detail-assignees",
                         issue,
                         cx,
                     ))
-                    .children(
-                        issue
-                            .labels
-                            .iter()
-                            .map(|label| render_label_chip(label, cx)),
-                    ),
+                    .child(div().flex_1())
+                    .child(
+                        h_flex().gap(px(6.)).flex_wrap().children(
+                            issue
+                                .labels
+                                .iter()
+                                .map(|label| render_plain_label_chip(label, cx)),
+                        ),
+                    )
+                    .child(header_button(
+                        "github-issue-open",
+                        "GitHub",
+                        px(metrics::ACTION_BUTTON_HEIGHT),
+                        open_on_github,
+                    )),
             )
             .when_some(issue.milestone.as_ref(), |column, milestone| {
                 column.child(
@@ -113,26 +161,28 @@ impl IssueDetailView {
         now: OffsetDateTime,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        v_flex()
-            .gap_1()
-            .p_2()
-            .rounded_md()
-            .border_1()
-            .border_color(cx.theme().colors().border_variant)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Label::new(login(comment.comment.author.as_deref())).size(LabelSize::Small),
-                    )
-                    .child(
-                        Label::new(updated_label(&comment.comment.created_at, now))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    ),
-            )
-            .child(comment.body.clone())
-            .into_any_element()
+        let author = comment.comment.author.as_deref();
+        let badges = self
+            .issue
+            .as_ref()
+            .map(|issue| comment_badges(issue, &comment.comment))
+            .unwrap_or_default();
+        let header = CardHeader {
+            avatar: None,
+            login: login(author),
+            time: updated_label(&comment.comment.created_at, now),
+            badges,
+        };
+        render_beside(
+            render_avatar(
+                author.unwrap_or("?"),
+                None,
+                comment.comment.author_avatar_url.as_deref(),
+                px(metrics::COMMENT_AVATAR),
+                cx,
+            ),
+            render_comment_card(header, comment.body.clone(), cx),
+        )
     }
 }
 
@@ -209,8 +259,10 @@ impl Render for IssueDetailView {
             .track_focus(&self.focus_handle)
             .size_full()
             .overflow_y_scroll()
-            .gap_2()
-            .p_3()
+            .gap(px(metrics::DETAIL_GAP))
+            .px(px(metrics::DETAIL_PADDING_X))
+            .pt(px(metrics::DETAIL_PADDING_TOP))
+            .pb(px(metrics::DETAIL_PADDING_TOP))
             .bg(cx.theme().colors().editor_background)
             .child(self.render_header(cx))
             .child(
@@ -232,7 +284,7 @@ impl Render for IssueDetailView {
             .children(edit_form)
             .map(|column| match &issue {
                 Some(_) if editing => column,
-                Some(issue) => column.child(self.render_summary(issue, cx)),
+                Some(issue) => column.child(self.render_summary(issue, now, cx)),
                 None if self.issue_error.is_none() => {
                     column.child(Label::new("Loading the issue…").color(Color::Muted))
                 }
@@ -242,7 +294,9 @@ impl Render for IssueDetailView {
             .children(type_picker)
             .children(epic)
             .when(!editing, |column| {
-                column.when_some(self.body.clone(), |column, body| column.child(body))
+                column.when_some(self.body.clone(), |column, body| {
+                    column.child(render_body_card(body, cx))
+                })
             })
             .children(comments)
             .when_some(self.comments_error.as_ref(), |column, error| {

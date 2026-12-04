@@ -10,7 +10,7 @@ use ui::{
     Disclosure, Tooltip, brand_text_secondary, design_metrics::github as metrics, prelude::*,
 };
 
-use crate::avatar::render_people;
+use crate::avatar::{render_author_tag, render_people};
 use crate::issues::epic_tree::{TreeRow, progress_label};
 use crate::issues::issue_filters::label_color;
 use crate::issues::issue_list::IssueList;
@@ -62,13 +62,30 @@ pub(crate) fn render_label_chip(label: &IssueLabel, cx: &App) -> AnyElement {
         .border_1()
         .border_color(colors.border_selected)
         .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
-        .child(
-            Label::new(reveal_hidden_characters(&label.name).into_owned())
-                .size(LabelSize::XSmall)
-                .color(Color::Custom(brand_text_secondary(cx)))
-                .single_line(),
-        )
+        .child(label_name(label, LabelSize::XSmall, cx))
         .into_any_element()
+}
+
+/// The label as an issue's own tab draws it: the name alone in a pill.
+pub(crate) fn render_plain_label_chip(label: &IssueLabel, cx: &App) -> AnyElement {
+    let colors = cx.theme().colors();
+    h_flex()
+        .flex_none()
+        .px(px(8.))
+        .py(px(1.))
+        .rounded(px(metrics::PILL_RADIUS))
+        .bg(colors.element_background)
+        .border_1()
+        .border_color(colors.border_selected)
+        .child(label_name(label, LabelSize::Small, cx))
+        .into_any_element()
+}
+
+fn label_name(label: &IssueLabel, size: LabelSize, cx: &App) -> Label {
+    Label::new(reveal_hidden_characters(&label.name).into_owned())
+        .size(size)
+        .color(Color::Custom(brand_text_secondary(cx)))
+        .single_line()
 }
 
 /// The issue's assignees as overlapping faces with their logins.
@@ -167,6 +184,14 @@ impl IssueList {
                                 .color(Color::Muted),
                         ),
                 )
+            })
+            .when_some(issue.author.as_deref(), |meta, login| {
+                meta.child(render_author_tag(
+                    ("github-issue-author", index),
+                    login,
+                    issue.author_avatar_url.as_deref(),
+                    cx,
+                ))
             })
             .child(
                 div().w(px(84.)).flex().justify_end().child(

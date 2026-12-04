@@ -302,6 +302,8 @@ fn comment(id: u64) -> Comment {
         id,
         node_id: format!("IC_{id}"),
         author: Some("hubot".to_string()),
+        author_avatar_url: None,
+        author_is_bot: false,
         body: format!("comment {id}"),
         html_url: format!("https://github.com/octo/repo/issues/2#issuecomment-{id}"),
         created_at: "2026-11-01T00:00:00Z".to_string(),

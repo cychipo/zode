@@ -45,7 +45,7 @@ impl Render for ProjectsSection {
         } else if board {
             self.render_board(cx)
         } else {
-            self.render_table(cx)
+            self.render_table(window, cx)
         };
         let panel = board.then(|| self.render_item_panel(window, cx)).flatten();
         // A board draws a card's menu by the card; a table has no card.
