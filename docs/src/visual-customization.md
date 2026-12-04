@@ -11,35 +11,25 @@ See [All Settings](./reference/all-settings.md) for additional information and o
 
 ## Themes
 
-You can install many [color themes](./themes.md) in form of extensions by running {#action zode::Extensions} from the command palette. [Icon themes](./icon-themes.md) are a different story: Zode's file and folder icons are fixed to the Material Icon Theme and cannot be changed, so there is nothing to install there.
-
-You can preview/choose amongst your installed color themes with {#action theme_selector::Toggle} ({#kb theme_selector::Toggle}), which modifies the following setting:
-
-```json [settings]
-{
-  "theme": "One Dark"
-}
-```
-
-If you would like to use distinct themes for light mode/dark mode that can be set with:
+Zode has two built-in [themes](./themes.md), Zode Dark and Zode Light, and one icon set, Zode Icons. There is no theme selector, and themes and [icon themes](./icon-themes.md) from extensions are not loaded. Choose between the two with `mode`:
 
 ```json [settings]
 {
   "theme": {
-    "dark": "One Dark",
-    "light": "One Light",
+    "dark": "Zode Dark",
+    "light": "Zode Light",
     // Mode to use (dark, light) or "system" to follow the OS's light/dark mode (default)
     "mode": "system"
   }
 }
 ```
 
-The `icon_theme` setting still exists — it defaults to `"Material Icon Theme"` and accepts the same `{ "mode", "light", "dark" }` object form as `theme` — but no value written there changes which icons are drawn; see [Icon Themes](./icon-themes.md).
+The `icon_theme` setting still exists and defaults to `"Zode Icons"`, but no value written there changes which icons are drawn; see [Icon Themes](./icon-themes.md).
 
 ## Fonts
 
 ```json [settings]
-  // UI Font. Zode's default is SF Pro on macOS, the bundled "Inter" elsewhere.
+  // UI Font. Zode's default is the bundled "Inter" on every platform.
   // Use ".SystemUIFont" for the system font of any platform, or ".ZodeSans" to
   // follow whichever sans Zode ships with rather than naming it
   "ui_font_family": ".SystemUIFont",
@@ -52,6 +42,7 @@ The `icon_theme` setting still exists — it defaults to `"Material Icon Theme"`
   "buffer_font_size": 15,                 // Font size for editor buffers
   "buffer_font_weight": 400,              // Font weight in CSS units [100-900]
   // Line height "comfortable" (1.618), "standard" (1.3) or custom: `{ "custom": 2 }`
+  // Zode's default is `{ "custom": 1.75 }`
   "buffer_line_height": "comfortable",
 
   // Terminal Font Settings
@@ -211,7 +202,7 @@ TBD: Centered layout related settings
     "runnables": true,            // Show/hide runnables buttons in the gutter.
     "breakpoints": true,          // Show/hide show breakpoints in the gutter.
     "folds": true,                // Show/hide show fold buttons in the gutter.
-    "min_line_number_digits": 4   // Reserve space for N digit line numbers
+    "min_line_number_digits": 2   // Reserve space for N digit line numbers
   },
   "relative_line_numbers": "enabled", // Show relative line numbers in gutter
 
@@ -490,7 +481,7 @@ If a project folder looks out of date, for example a new file or a freshly creat
     "file_icons": true,             // Show/hide file icons
     "folder_icons": true,           // Show/hide folder icons
     "git_status": true,             // Indicate new/updated files
-    "indent_size": 20,              // Pixels for each successive indent
+    "indent_size": 16,              // Pixels for each successive indent
     "auto_reveal_entries": true,    // Show file in panel when activating its buffer
     "auto_fold_dirs": true,         // Fold dirs with single subdir
     "bold_folder_labels": false,    // Show folder names with bold text

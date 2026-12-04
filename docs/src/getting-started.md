@@ -46,7 +46,7 @@ Open the Settings Editor with `Cmd+,` (macOS) or `Ctrl+,` (Linux/Windows). Searc
 
 Common first changes:
 
-- **Theme**: Press `Cmd+K Cmd+T` (macOS) or `Ctrl+K Ctrl+T` (Linux/Windows) to open the theme selector
+- **Theme**: Zode follows your system's light or dark appearance. To pick one, set `theme.mode` in Settings to `light` or `dark`
 - **Font**: Search for `buffer_font_family` in Settings
 - **Format on save**: Search for `format_on_save` and set to `on`
 

@@ -9,6 +9,8 @@ description: "Complete reference for all Zode settings."
 
 Có thể bạn cũng muốn đổi [giao diện (theme)](../themes.md), cấu hình [phím tắt](../key-bindings.md), thiết lập [task](../tasks.md) hoặc cài [extension](../extensions.md).
 
+Để đưa mọi cài đặt về mặc định, xem [Đặt lại toàn bộ cài đặt](../configuring-zode.md#reset-all-settings).
+
 # Cài đặt
 
 Các phần dưới đây mô tả những cài đặt Zode hỗ trợ.
@@ -87,6 +89,27 @@ Giá trị `float`
   "bottom_dock_layout": "right_aligned"
 }
 ```
+
+## Giao diện agent
+
+- Mô tả: Tab agent mới mở ở giao diện nào. Tab nhớ giao diện bạn chuyển sang lần cuối, và lựa chọn đó được ưu tiên hơn cài đặt này.
+- Cài đặt: `agent_view`
+- Mặc định:
+
+```json [settings]
+{
+  "agent_view": {
+    "default_view_mode": "terminal"
+  }
+}
+```
+
+**Tùy chọn**
+
+1. `"terminal"`: giao diện dòng lệnh của chính agent, trong terminal của nó.
+2. `"ui"`: giao diện chat dựng từ bản ghi hội thoại agent ghi ra, trong khi agent vẫn chạy trong terminal. Có cho phiên Claude Code trên máy này; agent khác mở terminal.
+
+Dự án từ xa (SSH, WSL, dev container) bỏ qua cài đặt này và luôn mở terminal.
 
 ## Cho phép rewrap
 
@@ -312,7 +335,7 @@ Giá trị `boolean`
 
 - Mô tả: Tên font dùng để hiển thị văn bản trong trình soạn thảo.
 - Cài đặt: `buffer_font_family`
-- Mặc định: `SF Mono` trên macOS, có sẵn trong hệ thống; `JetBrains Mono`, đi kèm Zode, trên các hệ điều hành khác.
+- Mặc định: `JetBrains Mono`, đi kèm Zode.
 
 **Tùy chọn**
 
@@ -370,7 +393,7 @@ Ví dụ, để dùng `Nerd Font` làm font dự phòng, thêm đoạn sau vào 
 
 - Mô tả: Cỡ chữ mặc định cho văn bản trong trình soạn thảo.
 - Cài đặt: `buffer_font_size`
-- Mặc định: `15`
+- Mặc định: `13`
 
 **Tùy chọn**
 
@@ -390,7 +413,7 @@ Giá trị `integer` từ `100` đến `900`
 
 - Mô tả: Chiều cao dòng mặc định cho văn bản trong trình soạn thảo.
 - Cài đặt: `buffer_line_height`
-- Mặc định: `"comfortable"`
+- Mặc định: `{ "custom": 1.75 }`
 
 **Tùy chọn**
 
@@ -748,7 +771,7 @@ Giá trị `boolean`
     "runnables": true,
     "breakpoints": true,
     "folds": true,
-    "min_line_number_digits": 4
+    "min_line_number_digits": 2
   }
 }
 ```
@@ -2504,7 +2527,7 @@ Giá trị `boolean`
 ```
 
 3. Bật tô màu theo mức thụt lề ("rainbow indentation").
-   Màu dùng cho từng mức thụt lề được định nghĩa trong giao diện (theme) (khóa theme: `accents`). Có thể tùy biến bằng ghi đè theme.
+   Màu dùng cho từng mức thụt lề được định nghĩa trong giao diện (theme) (khóa theme: `accents`). Màu này lấy từ hai giao diện có sẵn và không đổi được.
 
 ```json [settings]
 {
@@ -2516,7 +2539,7 @@ Giá trị `boolean`
 ```
 
 4. Bật tô màu nền theo mức thụt lề ("rainbow indentation").
-   Màu dùng cho từng mức thụt lề được định nghĩa trong giao diện (theme) (khóa theme: `accents`). Có thể tùy biến bằng ghi đè theme.
+   Màu dùng cho từng mức thụt lề được định nghĩa trong giao diện (theme) (khóa theme: `accents`). Màu này lấy từ hai giao diện có sẵn và không đổi được.
 
 ```json [settings]
 {
@@ -2570,9 +2593,9 @@ Giá trị `integer` tính bằng mili giây
 
 ## Bộ icon
 
-- Mô tả: Cài đặt bộ icon có thể viết dưới hai dạng: tên của một bộ icon, hoặc một object chứa các bộ icon `mode`, `dark` và `light` cho file/thư mục bên trong Zode. **Bản build này bỏ qua giá trị đó**: icon file và thư mục được cố định là Material Icon Theme, có màu, và không tên nào ghi ở đây thay đổi được chúng. Khóa này vẫn nằm trong schema vì nó luôn được phân giải khi khởi động — xem [Bộ icon](../icon-themes.md).
+- Mô tả: Cài đặt bộ icon có thể viết dưới hai dạng: tên của một bộ icon, hoặc một object chứa các bộ icon `mode`, `dark` và `light` cho file/thư mục bên trong Zode. **Bản build này bỏ qua giá trị đó**: icon file và thư mục được cố định là Zode Icons, có màu, và không tên nào ghi ở đây thay đổi được chúng. Khóa này vẫn nằm trong schema vì nó luôn được phân giải khi khởi động — xem [Bộ icon](../icon-themes.md).
 - Cài đặt: `icon_theme`
-- Mặc định: `Material Icon Theme`
+- Mặc định: `Zode Icons`
 
 ### Object bộ icon
 
@@ -2584,8 +2607,8 @@ Giá trị `integer` tính bằng mili giây
 {
   "icon_theme": {
     "mode": "system",
-    "dark": "Material Icon Theme",
-    "light": "Material Icon Theme"
+    "dark": "Zode Icons",
+    "light": "Zode Icons"
   }
 }
 ```
@@ -2600,13 +2623,13 @@ Giá trị `integer` tính bằng mili giây
 
 - Mô tả: Tên bộ icon tối. Không có tác dụng trong bản build này (xem ở trên).
 - Cài đặt: `dark`
-- Mặc định: `Material Icon Theme`
+- Mặc định: `Zode Icons`
 
 ### Sáng
 
 - Mô tả: Tên bộ icon sáng. Không có tác dụng trong bản build này (xem ở trên).
 - Cài đặt: `light`
-- Mặc định: `Material Icon Theme`
+- Mặc định: `Zode Icons`
 
 ## Trình xem ảnh
 
@@ -3052,13 +3075,13 @@ Ví dụ:
       "settings": {
         "buffer_font_size": 20,
         "ui_font_size": 18,
-        "theme": "One Light"
+        "theme": { "mode": "light", "light": "Zode Light", "dark": "Zode Dark" }
       }
     },
     "Clean Slate": {
       "base": "default",
       "settings": {
-        "theme": "Ayu Dark"
+        "theme": { "mode": "dark", "light": "Zode Light", "dark": "Zode Dark" }
       }
     }
   }
@@ -3960,10 +3983,10 @@ Giá trị `boolean`
       }
     },
     "env": {},
-    "font_family": null,
-    "font_features": null,
-    "font_size": null,
-    "line_height": "comfortable",
+    "font_family": "JetBrains Mono",
+    "font_features": { "calt": false },
+    "font_size": 12,
+    "line_height": { "custom": 1.6 },
     "minimum_contrast": 45,
     "option_as_meta": false,
     "button": true,
@@ -4167,7 +4190,7 @@ Giá trị `boolean`
 
 - Mô tả: Cỡ chữ dùng cho terminal. Khi không đặt, mặc định khớp với cỡ chữ của trình soạn thảo
 - Cài đặt: `font_size`
-- Mặc định: `null`
+- Mặc định: `12`
 
 **Tùy chọn**
 
@@ -4185,7 +4208,7 @@ Giá trị `integer`
 
 - Mô tả: Font dùng cho terminal. Khi không đặt, mặc định khớp với font của trình soạn thảo.
 - Cài đặt: `font_family`
-- Mặc định: `SF Mono` trên macOS, `JetBrains Mono NL` ở nơi khác
+- Mặc định: `JetBrains Mono`
 
 **Tùy chọn**
 
@@ -4203,7 +4226,7 @@ Tên của bất kỳ họ font nào đã cài trên máy người dùng
 
 - Mô tả: Các tính năng font dùng cho terminal. Khi không đặt, mặc định khớp với tính năng font của trình soạn thảo.
 - Cài đặt: `font_features`
-- Mặc định: `null`
+- Mặc định: `{ "calt": false }` (tắt ligature)
 - Nền tảng: macOS và Windows.
 
 **Tùy chọn**
@@ -4225,7 +4248,7 @@ Xem Tính năng font của buffer
 
 - Mô tả: Đặt chiều cao dòng của terminal.
 - Cài đặt: `line_height`
-- Mặc định: `standard`
+- Mặc định: `{ "custom": 1.6 }`
 
 **Tùy chọn**
 
@@ -4575,9 +4598,9 @@ Giá trị `boolean`
 
 ## Giao diện (theme)
 
-- Mô tả: Cài đặt giao diện (theme) có thể viết dưới hai dạng: tên của một giao diện, hoặc một object chứa các giao diện `mode`, `dark` và `light` cho UI của Zode.
+- Mô tả: Cài đặt giao diện (theme) có thể viết dưới hai dạng: tên của một giao diện, hoặc một object chứa các giao diện `mode`, `dark` và `light` cho UI của Zode. Zode chỉ có hai giao diện dựng sẵn, `Zode Dark` và `Zode Light`; tên khác sẽ chuyển về giao diện khớp với chế độ sáng/tối hiện tại. Xem [Giao diện (Theme)](../themes.md).
 - Cài đặt: `theme`
-- Mặc định: `Dark 2026`
+- Mặc định: object bên dưới
 
 ### Object giao diện
 
@@ -4589,8 +4612,8 @@ Giá trị `boolean`
 {
   "theme": {
     "mode": "system",
-    "dark": "Dark 2026",
-    "light": "Light 2026"
+    "dark": "Zode Dark",
+    "light": "Zode Light"
   }
 }
 ```
@@ -4609,8 +4632,8 @@ Giá trị `boolean`
 {
   "theme": {
     "mode": "dark",
-    "dark": "One Dark",
-    "light": "One Light"
+    "dark": "Zode Dark",
+    "light": "Zode Light"
   }
 }
 ```
@@ -4621,8 +4644,8 @@ Giá trị `boolean`
 {
   "theme": {
     "mode": "light",
-    "dark": "One Dark",
-    "light": "One Light"
+    "dark": "Zode Dark",
+    "light": "Zode Light"
   }
 }
 ```
@@ -4633,8 +4656,8 @@ Giá trị `boolean`
 {
   "theme": {
     "mode": "system",
-    "dark": "One Dark",
-    "light": "One Light"
+    "dark": "Zode Dark",
+    "light": "Zode Light"
   }
 }
 ```
@@ -4643,21 +4666,21 @@ Giá trị `boolean`
 
 - Mô tả: Tên giao diện Zode tối dùng cho UI.
 - Cài đặt: `dark`
-- Mặc định: `One Dark`
+- Mặc định: `Zode Dark`
 
 **Tùy chọn**
 
-Chạy action {#action theme_selector::Toggle} trong bảng lệnh (command palette) để xem danh sách tên giao diện hợp lệ hiện có.
+`Zode Dark` hoặc `Zode Light`. Chỉ có hai giao diện này.
 
 ### Sáng
 
 - Mô tả: Tên giao diện Zode sáng dùng cho UI.
 - Cài đặt: `light`
-- Mặc định: `One Light`
+- Mặc định: `Zode Light`
 
 **Tùy chọn**
 
-Chạy action {#action theme_selector::Toggle} trong bảng lệnh (command palette) để xem danh sách tên giao diện hợp lệ hiện có.
+`Zode Dark` hoặc `Zode Light`. Chỉ có hai giao diện này.
 
 ## Thanh tiêu đề
 
@@ -4745,7 +4768,7 @@ Chạy action {#action theme_selector::Toggle} trong bảng lệnh (command pale
     "file_icons": true,
     "folder_icons": true,
     "git_status": true,
-    "indent_size": 20,
+    "indent_size": 16,
     "auto_reveal_entries": true,
     "auto_fold_dirs": true,
     "bold_folder_labels": false,
@@ -4926,7 +4949,7 @@ Giá trị `float`
 
 - Mô tả: Mức thụt lề (tính bằng pixel) cho các mục lồng nhau.
 - Cài đặt: `indent_size`
-- Mặc định: `20`
+- Mặc định: `16`
 
 ### Hướng dẫn thụt lề: Hiển thị
 
@@ -5330,7 +5353,7 @@ Bạn có thể định nghĩa chúng trong cài đặt người dùng hoặc c�
 
 Giá trị `boolean`
 
-Màu dùng cho từng mức thụt lề được định nghĩa trong giao diện (theme) (khóa theme: `accents`). Có thể tùy biến bằng ghi đè theme.
+Màu dùng cho từng mức thụt lề được định nghĩa trong giao diện (theme) (khóa theme: `accents`). Màu này lấy từ hai giao diện có sẵn và không đổi được.
 
 ## Làm mờ code không cần thiết
 
@@ -5408,7 +5431,7 @@ Giá trị float từ `0.0` (nền hoàn toàn trong suốt) đến `1.0` (nền
 
 - Mô tả: Tên font dùng cho văn bản trong UI.
 - Cài đặt: `ui_font_family`
-- Mặc định: `SF Pro` trên macOS, có sẵn trong hệ thống; nơi khác là [Inter](https://rsms.me/inter/), đi kèm Zode, nên mặc định chạy được trên máy không cài font nào.
+- Mặc định: [Inter](https://rsms.me/inter/), đi kèm Zode, nên mặc định chạy được trên máy không cài font nào.
 
 **Tùy chọn**
 
@@ -5508,21 +5531,24 @@ Ví dụ:
     "Presenting (Dark)": {
       "settings": {
         "buffer_font_size": 18.0,
-        "theme": "One Dark",
+        "theme": { "mode": "dark", "light": "Zode Light", "dark": "Zode Dark" },
         "ui_font_size": 18.0
       }
     },
     "Presenting (Light)": {
       "settings": {
         "buffer_font_size": 18.0,
-        "theme": "One Light",
+        "theme": {
+          "mode": "light",
+          "light": "Zode Light",
+          "dark": "Zode Dark"
+        },
         "ui_font_size": 18.0
       }
     },
     "Writing": {
       "settings": {
         "buffer_font_size": 15.0,
-        "theme": "Catppuccin Frappé - No Italics",
         "ui_font_size": 15.0,
         "tab_bar": { "show": false },
         "toolbar": { "breadcrumbs": false }
@@ -5539,7 +5565,7 @@ Ví dụ:
 ```json [settings]
 // ~/.config/zode/settings.json
 {
-  "theme": "cave-light",
+  "theme": { "mode": "light", "light": "Zode Light", "dark": "Zode Dark" },
   "tab_size": 2,
   "preferred_line_length": 80,
   "soft_wrap": "none",

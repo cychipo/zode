@@ -11,35 +11,25 @@ Xem [Tất cả cài đặt](./reference/all-settings.md) để biết thêm th�
 
 ## Giao diện (Theme)
 
-Bạn có thể cài nhiều [giao diện màu](./themes.md) dưới dạng extension bằng cách chạy {#action zode::Extensions} từ bảng lệnh (command palette). [Giao diện biểu tượng](./icon-themes.md) thì khác: biểu tượng file và thư mục của Zode được cố định theo Material Icon Theme và không đổi được, nên không có gì để cài ở đó.
-
-Bạn có thể xem trước/chọn giữa các giao diện màu đã cài bằng {#action theme_selector::Toggle} ({#kb theme_selector::Toggle}), thao tác này sửa cài đặt sau:
-
-```json [settings]
-{
-  "theme": "One Dark"
-}
-```
-
-Nếu muốn dùng giao diện riêng cho chế độ sáng/tối, có thể đặt bằng:
+Zode có hai [giao diện](./themes.md) dựng sẵn, Zode Dark và Zode Light, cùng một bộ biểu tượng, Zode Icons. Không có bộ chọn giao diện, và giao diện cũng như [giao diện biểu tượng](./icon-themes.md) từ extension không được nạp. Chọn giữa hai giao diện bằng `mode`:
 
 ```json [settings]
 {
   "theme": {
-    "dark": "One Dark",
-    "light": "One Light",
+    "dark": "Zode Dark",
+    "light": "Zode Light",
     // Mode to use (dark, light) or "system" to follow the OS's light/dark mode (default)
     "mode": "system"
   }
 }
 ```
 
-Cài đặt `icon_theme` vẫn còn — mặc định là `"Material Icon Theme"` và nhận cùng dạng đối tượng `{ "mode", "light", "dark" }` như `theme` — nhưng giá trị nào ghi vào đó cũng không đổi biểu tượng được vẽ; xem [Giao diện biểu tượng](./icon-themes.md).
+Cài đặt `icon_theme` vẫn còn và mặc định là `"Zode Icons"`, nhưng giá trị nào ghi vào đó cũng không đổi biểu tượng được vẽ; xem [Giao diện biểu tượng](./icon-themes.md).
 
 ## Phông chữ
 
 ```json [settings]
-  // UI Font. Zode's default is SF Pro on macOS, the bundled "Inter" elsewhere.
+  // UI Font. Zode's default is the bundled "Inter" on every platform.
   // Use ".SystemUIFont" for the system font of any platform, or ".ZodeSans" to
   // follow whichever sans Zode ships with rather than naming it
   "ui_font_family": ".SystemUIFont",
@@ -52,6 +42,7 @@ Cài đặt `icon_theme` vẫn còn — mặc định là `"Material Icon Theme"
   "buffer_font_size": 15,                 // Font size for editor buffers
   "buffer_font_weight": 400,              // Font weight in CSS units [100-900]
   // Line height "comfortable" (1.618), "standard" (1.3) or custom: `{ "custom": 2 }`
+  // Zode's default is `{ "custom": 1.75 }`
   "buffer_line_height": "comfortable",
 
   // Terminal Font Settings
@@ -211,7 +202,7 @@ TBD: Centered layout related settings
     "runnables": true,            // Show/hide runnables buttons in the gutter.
     "breakpoints": true,          // Show/hide show breakpoints in the gutter.
     "folds": true,                // Show/hide show fold buttons in the gutter.
-    "min_line_number_digits": 4   // Reserve space for N digit line numbers
+    "min_line_number_digits": 2   // Reserve space for N digit line numbers
   },
   "relative_line_numbers": "enabled", // Show relative line numbers in gutter
 
@@ -490,7 +481,7 @@ Nếu thư mục dự án có vẻ lỗi thời, ví dụ thiếu file mới ho�
     "file_icons": true,             // Show/hide file icons
     "folder_icons": true,           // Show/hide folder icons
     "git_status": true,             // Indicate new/updated files
-    "indent_size": 20,              // Pixels for each successive indent
+    "indent_size": 16,              // Pixels for each successive indent
     "auto_reveal_entries": true,    // Show file in panel when activating its buffer
     "auto_fold_dirs": true,         // Fold dirs with single subdir
     "bold_folder_labels": false,    // Show folder names with bold text

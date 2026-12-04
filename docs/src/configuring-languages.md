@@ -405,47 +405,21 @@ Zode offers customization options for syntax highlighting and themes, allowing y
 
 ### Customizing Syntax Highlighting
 
-Zode uses Tree-sitter grammars for syntax highlighting. Override the default highlighting using the `theme_overrides` setting.
+Zode uses Tree-sitter grammars for syntax highlighting, and the colours come from the active theme. Zode has two fixed themes, so `theme_overrides` no longer changes syntax colours or font styles.
 
-This example makes comments italic and changes the color of strings:
+### Selecting a Theme
 
-```json [settings]
-"theme_overrides": {
-  "One Dark": {
-    "syntax": {
-      "comment": {
-        "font_style": "italic"
-      },
-      "string": {
-        "color": "#00AA00"
-      }
-    }
-  }
-}
-```
-
-### Selecting and Customizing Themes
-
-Change your theme:
-
-1. Use the theme selector ({#kb theme_selector::Toggle})
-2. Or set it in your `settings.json`:
+Zode has two built-in themes, Zode Dark and Zode Light. Set `mode` in your `settings.json` to pick one, or `"system"` to follow the system appearance:
 
 ```json [settings]
 "theme": {
   "mode": "dark",
-  "dark": "One Dark",
-  "light": "GitHub Light"
+  "dark": "Zode Dark",
+  "light": "Zode Light"
 }
 ```
 
-Create custom themes by creating a JSON file in `~/.config/zode/themes/`. Zode will automatically detect and make available any themes in this directory.
-
-### Using Theme Extensions
-
-Zode supports theme extensions. Browse and install theme extensions from the Extensions panel ({#kb zode::Extensions}).
-
-To create your own theme extension, refer to the [Developing Theme Extensions](./extensions/themes.md) guide.
+There is no theme selector, and themes from extensions or from a themes folder are not loaded. See [Themes](./themes.md).
 
 ## Using Language Server Features
 

@@ -69,6 +69,17 @@ Settings are applied in layers:
 
 Later layers override earlier ones. For object settings (like `terminal`), properties merge rather than replace entirely.
 
+## Reset All Settings {#reset-all-settings}
+
+To put your whole user settings file back to the defaults, run `zode::ResetAllSettings` from the command palette, or click **Reset All Settings** at the bottom of the Settings window's sidebar.
+
+Zode asks you to confirm first; pressing Return in that dialog cancels. Then it:
+
+1. Saves a copy of the current file next to it, named `settings.backup-YYYYMMDD-HHMMSS.json`. At most 10 copies are kept, the one just made among them; older ones are removed.
+2. Writes the initial default settings file in its place.
+
+Your keymap, your tasks and the `.zode/settings.json` files in your projects are not touched. To go back, copy a backup over `settings.json`.
+
 ## Per-file Settings
 
 Zode has some compatibility support for Emacs and Vim [modelines](./modelines.md), so you can set some settings per-file.
@@ -79,23 +90,23 @@ Use different settings for Stable, Preview, or Nightly builds by adding top-leve
 
 ```json [settings]
 {
-  "theme": "One Dark",
+  "buffer_font_size": 13,
   "vim_mode": false,
   "nightly": {
-    "theme": "Rosé Pine",
+    "buffer_font_size": 14,
     "vim_mode": true
   },
   "preview": {
-    "theme": "Catppuccin Mocha"
+    "buffer_font_size": 15
   }
 }
 ```
 
 With this configuration:
 
-- **Stable** uses One Dark with vim mode off
-- **Preview** uses Catppuccin Mocha with vim mode off
-- **Nightly** uses Rosé Pine with vim mode on
+- **Stable** uses a 13 pt editor font with vim mode off
+- **Preview** uses a 15 pt editor font with vim mode off
+- **Nightly** uses a 14 pt editor font with vim mode on
 
 Changes made in the Settings Editor apply across all channels.
 
@@ -117,8 +128,8 @@ These are useful for sharing configuration tips or linking from documentation.
 {
   "theme": {
     "mode": "system",
-    "light": "One Light",
-    "dark": "One Dark"
+    "light": "Zode Light",
+    "dark": "Zode Dark"
   },
   "buffer_font_family": "JetBrains Mono",
   "buffer_font_size": 14,

@@ -46,7 +46,7 @@ Mở Settings Editor bằng `Cmd+,` (macOS) hoặc `Ctrl+,` (Linux/Windows). Tì
 
 Những thay đổi đầu tiên thường gặp:
 
-- **Giao diện (theme)**: Nhấn `Cmd+K Cmd+T` (macOS) hoặc `Ctrl+K Ctrl+T` (Linux/Windows) để mở bộ chọn theme
+- **Giao diện (theme)**: Zode theo chế độ sáng/tối của hệ thống. Muốn tự chọn, đặt `theme.mode` trong Settings là `light` hoặc `dark`
 - **Font**: Tìm `buffer_font_family` trong Settings
 - **Format khi lưu**: Tìm `format_on_save` và đặt thành `on`
 

@@ -35,6 +35,5 @@ settings format changes during an update.
 
 ## Unresolved Questions
 
-- **Extension-contributed theme reload scope**: whether theme files shipped by third-party
-  extensions hot-reload the same way a user's own bundled theme file does was not confirmed from
-  the code in this pass.
+- None open on themes: Zode has two built-in themes (Zode Dark, Zode Light), and themes from
+  extensions or a user themes folder are not loaded.

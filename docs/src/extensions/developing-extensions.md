@@ -13,8 +13,8 @@ Extensions can provide:
 
 - [Languages](./languages.md)
 - [Debuggers](./debugger-extensions.md)
-- [Themes](./themes.md)
-- [Icon Themes](./icon-themes.md)
+- [Themes](./themes.md) (not loaded by Zode)
+- [Icon Themes](./icon-themes.md) (not loaded by Zode)
 - [Snippets](./snippets.md)
 
 ## Developing an Extension Locally

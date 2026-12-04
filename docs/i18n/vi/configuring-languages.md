@@ -405,47 +405,21 @@ Zode có các tùy chọn tùy biến tô màu cú pháp và giao diện (theme)
 
 ### Tùy chỉnh tô màu cú pháp
 
-Zode dùng ngữ pháp Tree-sitter để tô màu cú pháp. Ghi đè cách tô màu mặc định bằng setting `theme_overrides`.
+Zode dùng ngữ pháp Tree-sitter để tô màu cú pháp, và màu lấy từ giao diện (theme) đang dùng. Zode có hai giao diện cố định, nên `theme_overrides` không còn đổi được màu cú pháp hay kiểu chữ.
 
-Ví dụ này làm comment in nghiêng và đổi màu của string:
+### Chọn giao diện (theme)
 
-```json [settings]
-"theme_overrides": {
-  "One Dark": {
-    "syntax": {
-      "comment": {
-        "font_style": "italic"
-      },
-      "string": {
-        "color": "#00AA00"
-      }
-    }
-  }
-}
-```
-
-### Chọn và tùy chỉnh theme
-
-Đổi theme:
-
-1. Dùng bộ chọn theme ({#kb theme_selector::Toggle})
-2. Hoặc đặt trong `settings.json`:
+Zode có hai giao diện dựng sẵn, Zode Dark và Zode Light. Đặt `mode` trong `settings.json` để chọn một giao diện, hoặc `"system"` để theo chế độ của hệ thống:
 
 ```json [settings]
 "theme": {
   "mode": "dark",
-  "dark": "One Dark",
-  "light": "GitHub Light"
+  "dark": "Zode Dark",
+  "light": "Zode Light"
 }
 ```
 
-Tạo theme riêng bằng cách tạo file JSON trong `~/.config/zode/themes/`. Zode sẽ tự phát hiện và cho dùng mọi theme trong thư mục này.
-
-### Dùng extension theme
-
-Zode hỗ trợ extension theme. Duyệt và cài extension theme từ bảng Extensions ({#kb zode::Extensions}).
-
-Để tạo extension theme riêng, xem hướng dẫn [Phát triển extension theme](./extensions/themes.md).
+Không có bộ chọn giao diện, và giao diện từ extension hay từ thư mục themes không được nạp. Xem [Giao diện (Theme)](./themes.md).
 
 ## Dùng các tính năng của language server
 

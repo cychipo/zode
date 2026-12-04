@@ -13,9 +13,9 @@ For information on how the settings system works, see [All Settings](./reference
 
 Here's how to make Zode feel like home:
 
-1. **Pick a theme**: Press {#kb theme_selector::Toggle} to open the Theme Selector. Arrow through the list to preview themes in real time, and press Enter to apply.
+1. **Pick light or dark**: Zode has two themes, Zode Dark and Zode Light, and follows your system by default. Set `theme.mode` to `"light"` or `"dark"` to stop following it.
 
-2. **Toggle light/dark mode quickly**: Press {#kb theme::ToggleMode}. If you currently use a static `"theme": "..."` value, the first toggle converts it to dynamic mode settings with default themes.
+2. **Toggle light/dark mode quickly**: Press {#kb theme::ToggleMode}. It changes `theme.mode` in your settings file.
 
 3. **Set your font**: Open the Settings Editor with {#kb zode::OpenSettings} and search for `buffer_font_family`. Set it to your preferred coding font.
 
@@ -25,27 +25,25 @@ That's it. You now have a personalized Zode setup.
 
 ## Themes
 
-Install themes from the Extensions page ({#action zode::Extensions}), then switch between them with the Theme Selector ({#kb theme_selector::Toggle}).
-
-Zode supports separate themes for light and dark mode with automatic switching based on your system preference:
+Zode has two built-in themes, Zode Dark and Zode Light. There is no theme selector, and themes from extensions are not loaded. By default Zode switches between them with your system's appearance:
 
 ```json [settings]
 {
   "theme": {
     "mode": "system",
-    "light": "One Light",
-    "dark": "One Dark"
+    "light": "Zode Light",
+    "dark": "Zode Dark"
   }
 }
 ```
 
-You can also override specific theme attributes for fine-grained control.
+Colour overrides in `theme_overrides` no longer have any effect; only `background.appearance` and the window effects (opacity, vibrancy, background image) still apply.
 
 → [Themes documentation](./themes.md)
 
 ## Icon Themes
 
-File and folder icons in the Project Panel and tabs come from the Material Icon Theme, in colour, and cannot be changed — there is no Icon Theme Selector, and no other icon theme takes effect.
+File and folder icons in the Project Panel and tabs are the built-in Zode Icons, tinted by file type and following the theme's appearance, and cannot be changed — there is no Icon Theme Selector, and no other icon theme takes effect.
 
 → [Icon Themes documentation](./icon-themes.md)
 
@@ -59,7 +57,7 @@ Zode uses three font settings for different contexts:
 | `ui_font_family`       | Interface elements        |
 | `terminal.font_family` | [Terminal](./terminal.md) |
 
-Example configuration:
+Zode's defaults are Inter for the interface at 16 pt, and JetBrains Mono for the editor (13 pt, weight 400) and the terminal (12 pt). Both ship with Zode, so they look the same on every platform. Example configuration:
 
 ```json [settings]
 {
@@ -90,9 +88,13 @@ To disable font ligatures:
 
 Adjust line spacing with `buffer_line_height`:
 
-- `"comfortable"` — 1.618 ratio (default)
+- `"comfortable"` — 1.618 ratio
 - `"standard"` — 1.3 ratio
-- `{ "custom": 1.5 }` — Custom ratio
+- `{ "custom": 1.75 }` — Custom ratio (Zode's default for the editor; the terminal defaults to `{ "custom": 1.6 }`)
+
+## Starting Over
+
+To discard every change you made to your settings, run `zode::ResetAllSettings` or click **Reset All Settings** in the Settings window. Zode saves a backup first. See [Configuring Zode](./configuring-zode.md#reset-all-settings).
 
 ## UI Elements
 

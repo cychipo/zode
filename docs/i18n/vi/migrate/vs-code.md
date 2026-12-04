@@ -173,14 +173,14 @@ Bạn cấu hình được phần lớn cài đặt trong Settings Editor ({#kb 
 
 Dưới đây là cách các cài đặt VS Code thường dùng được chuyển sang Zode:
 
-| VS Code             | Zode               | Ghi chú                                                          |
-| ------------------- | ------------------ | ---------------------------------------------------------------- |
-| editor.fontFamily   | buffer_font_family | Zode mặc định dùng SF Mono trên macOS, JetBrains Mono ở nơi khác |
-| editor.fontSize     | buffer_font_size   | Đặt theo pixel                                                   |
-| editor.tabSize      | tab_size           | Có thể ghi đè theo từng ngôn ngữ                                 |
-| editor.insertSpaces | insert_spaces      | Boolean                                                          |
-| editor.formatOnSave | format_on_save     | Chạy khi đã bật formatter                                        |
-| editor.wordWrap     | soft_wrap          | Hỗ trợ cột ngắt dòng tùy chọn                                    |
+| VS Code             | Zode               | Ghi chú                                       |
+| ------------------- | ------------------ | --------------------------------------------- |
+| editor.fontFamily   | buffer_font_family | Zode mặc định dùng JetBrains Mono, đi kèm sẵn |
+| editor.fontSize     | buffer_font_size   | Đặt theo pixel                                |
+| editor.tabSize      | tab_size           | Có thể ghi đè theo từng ngôn ngữ              |
+| editor.insertSpaces | insert_spaces      | Boolean                                       |
+| editor.formatOnSave | format_on_save     | Chạy khi đã bật formatter                     |
+| editor.wordWrap     | soft_wrap          | Hỗ trợ cột ngắt dòng tùy chọn                 |
 
 Zode cũng hỗ trợ cài đặt theo từng dự án. Bạn cũng tìm thấy chúng trong Settings Editor.
 
@@ -218,7 +218,6 @@ Dưới đây là bảng tra nhanh chỗ nào phím tắt giống nhau và chỗ
 | Đóng buffer hiện tại     | `Cmd + W`              |
 | Đóng cả dự án            | `Cmd + Shift + W`      |
 | Refactor: đổi tên symbol | `F2`                   |
-| Đổi giao diện (theme)    | `Cmd + K, Cmd + T`     |
 | Ngắt dòng                | `Opt + Z`              |
 | Duyệt các tab đang mở    | `Cmd + Opt + Arrow`    |
 | Gập / mở theo cú pháp    | `Cmd + Opt + {` or `}` |
@@ -288,7 +287,7 @@ Giao diện giữ các bảng phụ ở ngoài tầm mắt để việc điều 
 
 ### Extension so với Marketplace
 
-Zode có ít extension hơn VS Code. Các extension hiện có tập trung vào hỗ trợ ngôn ngữ, giao diện (theme), tô sáng cú pháp và các cải tiến chỉnh sửa cốt lõi khác.
+Zode có ít extension hơn VS Code. Các extension hiện có tập trung vào hỗ trợ ngôn ngữ, tô sáng cú pháp và các cải tiến chỉnh sửa cốt lõi khác.
 
 Nhiều tính năng thường cần extension trong VS Code đã được tích hợp sẵn trong Zode:
 
