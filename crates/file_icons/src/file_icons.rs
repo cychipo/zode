@@ -239,8 +239,7 @@ mod tests {
         }
     }
 
-    /// An uppercase extension is the same extension. This was wrong before the
-    /// Material set arrived and would have stayed wrong.
+    /// An uppercase extension is the same extension.
     #[test]
     fn an_uppercase_extension_is_the_same_extension() {
         let theme = theme_with(&[], &["png", "md"]);
@@ -284,8 +283,68 @@ mod tests {
     #[test]
     fn the_icon_theme_shape_is_the_real_one() {
         let definition = IconDefinition {
-            path: "icons/file_icons/material/rust.svg".into(),
+            path: "icons/file_icons/zode/dark/rust.svg".into(),
         };
         assert!(definition.path.ends_with(".svg"));
+    }
+
+    fn icon_key(path: Option<SharedString>) -> String {
+        let path = path.expect("an icon is always found");
+        let file_name = path.rsplit('/').next().unwrap_or_default();
+        file_name.trim_end_matches(".svg").to_string()
+    }
+
+    #[gpui::test]
+    fn files_resolve_to_the_icon_of_their_kind(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            theme::init(theme::LoadThemes::JustBase, cx);
+            for (name, expected) in [
+                ("Cargo.toml", "cargo_toml"),
+                ("main.rs", "rust"),
+                ("app.test.ts", "test"),
+                ("index.ts", "typescript"),
+                ("README.md", "readme"),
+                ("AGENTS.md", "agents"),
+                ("CLAUDE.md", "markdown"),
+                (".nvmrc", "node_version"),
+                ("Dockerfile", "dockerfile"),
+                ("docker-compose.yml", "dockerfile"),
+                ("data.PNG", "image"),
+                ("unknown.xyz", "default"),
+                ("no_extension", "default"),
+            ] {
+                assert_eq!(
+                    icon_key(FileIcons::get_icon(Path::new(name), cx)),
+                    expected,
+                    "{name}"
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn named_folders_resolve_open_and_closed(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            theme::init(theme::LoadThemes::JustBase, cx);
+            for (name, key) in [
+                ("node_modules", "folder_node_modules"),
+                ("src", "folder_src"),
+                (".github", "folder_git"),
+                ("Docs", "folder_docs"),
+                ("something_else", "folder"),
+            ] {
+                let path = Path::new("project").join(name);
+                assert_eq!(
+                    icon_key(FileIcons::get_folder_icon(false, &path, cx)),
+                    key,
+                    "{name} closed"
+                );
+                assert_eq!(
+                    icon_key(FileIcons::get_folder_icon(true, &path, cx)),
+                    format!("{key}_open"),
+                    "{name} open"
+                );
+            }
+        });
     }
 }
