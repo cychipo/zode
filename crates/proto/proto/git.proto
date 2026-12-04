@@ -493,6 +493,9 @@ message Pull {
 message RemoteMessageResponse {
   string stdout = 1;
   string stderr = 2;
+  // Optional so a peer that predates them neither sends nor expects them.
+  optional int32 exit_status = 3;
+  optional uint64 duration_ms = 4;
 }
 
 message BlameBuffer {
@@ -630,6 +633,7 @@ message Worktree {
   string sha = 3;
   bool is_main = 4;
   bool is_bare = 5;
+  bool is_prunable = 6;
 }
 
 message GitCreateWorktree {

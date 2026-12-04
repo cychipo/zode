@@ -3,8 +3,8 @@ use std::cmp;
 use collections::{HashMap, HashSet};
 use gpui::{
     AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, Context, DragMoveEvent, Element,
-    Entity, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Length,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled, TextStyleRefinement, Window, div,
+    Entity, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Length, ParentElement,
+    Pixels, StatefulInteractiveElement, Styled, TextStyleRefinement, Window, div,
     linear_color_stop, linear_gradient, point, px, size,
 };
 use multi_buffer::{Anchor, ExcerptBoundaryInfo};
@@ -13,7 +13,7 @@ use smallvec::smallvec;
 use text::BufferId;
 use theme::ActiveTheme;
 use ui::scrollbars::ShowScrollbar;
-use ui::{h_flex, prelude::*, v_flex};
+use ui::{SplitGrip, h_flex, prelude::*, v_flex};
 
 use gpui::ContentMask;
 
@@ -25,8 +25,6 @@ use crate::{
     scroll::ScrollOffset,
     split::SplittableEditor,
 };
-
-const RESIZE_HANDLE_WIDTH: f32 = 8.0;
 
 #[derive(Debug, Clone)]
 struct DraggedSplitHandle;
@@ -53,6 +51,11 @@ impl SplitEditorState {
 
     pub fn right_ratio(&self) -> f32 {
         1.0 - self.visible_left_ratio
+    }
+
+    /// Whether a drag has moved the seam away from the ratio last committed.
+    pub fn is_dragging(&self) -> bool {
+        (self.visible_left_ratio - self.left_ratio).abs() > f32::EPSILON
     }
 
     fn on_drag_move(
@@ -107,45 +110,31 @@ impl SplitEditorView {
     }
 }
 
-fn render_resize_handle(
-    state: &Entity<SplitEditorState>,
-    separator_color: Hsla,
-    _window: &mut Window,
-    _cx: &mut App,
-) -> AnyElement {
+fn render_resize_handle(state: &Entity<SplitEditorState>, cx: &App) -> AnyElement {
+    let dragging = state.read(cx).is_dragging();
     let state_for_click = state.clone();
 
     div()
-        .id("split-resize-container")
-        .relative()
+        .id("split-resize-handle")
         .h_full()
         .flex_shrink_0()
-        .w(px(1.))
-        .bg(separator_color)
-        .child(
-            div()
-                .id("split-resize-handle")
-                .absolute()
-                .left(px(-RESIZE_HANDLE_WIDTH / 2.0))
-                .w(px(RESIZE_HANDLE_WIDTH))
-                .h_full()
-                .cursor_col_resize()
-                .block_mouse_except_scroll()
-                .on_click(move |event, _, cx| {
-                    if event.click_count() >= 2 {
-                        state_for_click.update(cx, |state, _| {
-                            state.on_double_click();
-                        });
-                    }
-                    cx.stop_propagation();
-                })
-                .on_drag(DraggedSplitHandle, |_, _, _, cx| cx.new(|_| gpui::Empty)),
-        )
+        .cursor_col_resize()
+        .block_mouse_except_scroll()
+        .on_click(move |event, _, cx| {
+            if event.click_count() >= 2 {
+                state_for_click.update(cx, |state, _| {
+                    state.on_double_click();
+                });
+            }
+            cx.stop_propagation();
+        })
+        .on_drag(DraggedSplitHandle, |_, _, _, cx| cx.new(|_| gpui::Empty))
+        .child(SplitGrip::new(gpui::Axis::Horizontal).highlighted(dragging))
         .into_any_element()
 }
 
 impl RenderOnce for SplitEditorView {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let splittable_editor = self.splittable_editor.read(cx);
 
         assert!(
@@ -165,9 +154,7 @@ impl RenderOnce for SplitEditorView {
         let left_ratio = self.split_state.read(cx).left_ratio();
         let right_ratio = self.split_state.read(cx).right_ratio();
 
-        let separator_color = cx.theme().colors().border;
-
-        let resize_handle = render_resize_handle(&self.split_state, separator_color, window, cx);
+        let resize_handle = render_resize_handle(&self.split_state, cx);
 
         let state_for_drag = self.split_state.downgrade();
         let state_for_drop = self.split_state.downgrade();
@@ -649,5 +636,41 @@ impl SplitBufferHeadersElement {
         }
 
         headers
+    }
+}
+
+#[cfg(test)]
+mod split_state_tests {
+    use super::*;
+
+    fn state() -> SplitEditorState {
+        SplitEditorState {
+            left_ratio: 0.5,
+            visible_left_ratio: 0.5,
+            cached_width: px(0.),
+        }
+    }
+
+    #[test]
+    fn the_seam_reads_as_dragged_until_the_drop_commits_it() {
+        let mut state = state();
+        assert!(!state.is_dragging());
+
+        state.visible_left_ratio = 0.3;
+        assert!(state.is_dragging());
+
+        state.commit_ratio();
+        assert!(!state.is_dragging());
+        assert_eq!(state.left_ratio(), 0.3);
+    }
+
+    #[test]
+    fn a_double_click_reset_is_not_a_drag() {
+        let mut state = state();
+        state.visible_left_ratio = 0.8;
+        state.on_double_click();
+
+        assert!(!state.is_dragging());
+        assert_eq!(state.left_ratio(), 0.5);
     }
 }

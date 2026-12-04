@@ -1008,7 +1008,7 @@ impl PickerDelegate for BranchListDelegate {
                 if is_head_branch {
                     IconName::Check
                 } else if branch.is_remote() {
-                    IconName::Screen
+                    IconName::CloudDownload
                 } else {
                     IconName::GitBranch
                 }

@@ -495,13 +495,28 @@ impl BranchPanel {
                 })
                 .unwrap_or_default();
 
+            // The agents are ended and waited on before any session goes: one
+            // still writing would put its session back. The checkout itself
+            // is already gone either way -- git removed it above, before any
+            // agent was touched, so an agent outliving the wait costs only
+            // its sessions, which stay for the history to delete later.
+            let exited = cx.update(|_window, cx| {
+                checkout_deletion::stop_agents_and_wait(&tabs, &plan.targets, cx)
+            });
             if let Ok(close) =
                 cx.update(|window, cx| checkout_deletion::close_agent_tabs(tabs, window, cx))
             {
                 close.await;
             }
+            let exited = match exited {
+                Ok(exited) => exited.await,
+                Err(_) => false,
+            };
 
-            if let Ok(delete) = cx.update(|_window, cx| {
+            if !exited {
+                cx.update(|_window, cx| agent_ui::notify_checkout_sessions_kept(&workspace, cx))
+                    .ok();
+            } else if let Ok(delete) = cx.update(|_window, cx| {
                 agent_ui::execute_session_deletion(&workspace, plan.targets, cx)
             }) {
                 delete.await;

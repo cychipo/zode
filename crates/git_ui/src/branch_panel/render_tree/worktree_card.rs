@@ -109,6 +109,7 @@ impl BranchPanel {
             .child(
                 v_flex()
                     .id(("worktree", ix))
+                    .debug_selector(|| "worktree-card".into())
                     .relative()
                     .w_full()
                     .px(px(metrics::PADDING_X))
@@ -170,6 +171,22 @@ impl BranchPanel {
                                     Icon::new(IconName::Pin)
                                         .size(IconSize::XSmall)
                                         .color(Color::Accent),
+                                )
+                            })
+                            .when(worktree.is_prunable, |this| {
+                                this.child(
+                                    div()
+                                        .debug_selector(|| "worktree-path-missing".into())
+                                        .child(
+                                            Chip::new("Path missing")
+                                                .label_size(LabelSize::XSmall)
+                                                .label_color(Color::Error)
+                                                .bg_color(gpui::transparent_black())
+                                                .border_color(cx.theme().status().error_border)
+                                                .tooltip(Tooltip::text(
+                                                    "Git cannot find this checkout on disk. `git worktree prune` removes the entry.",
+                                                )),
+                                        ),
                                 )
                             })
                             .when(worktree.is_main, |this| {

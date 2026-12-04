@@ -1123,6 +1123,86 @@ mod tests {
         assert_eq!(TerminalExited::from_envelope(decoded), Some(exited));
     }
 
+    /// What a peer built before `exit_status` and `duration_ms` existed puts on the wire.
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct PreviousRemoteMessageResponse {
+        #[prost(string, tag = "1")]
+        stdout: String,
+        #[prost(string, tag = "2")]
+        stderr: String,
+    }
+
+    #[test]
+    fn test_remote_message_response_stays_compatible_with_peers_that_lack_the_run_fields() {
+        let from_previous_peer = PreviousRemoteMessageResponse {
+            stdout: "out".into(),
+            stderr: "err".into(),
+        }
+        .encode_to_vec();
+        let decoded = RemoteMessageResponse::decode(from_previous_peer.as_slice())
+            .expect("a response from an older peer still decodes");
+        assert_eq!(decoded.stdout, "out");
+        assert_eq!(decoded.stderr, "err");
+        assert_eq!(decoded.exit_status, None);
+        assert_eq!(decoded.duration_ms, None);
+
+        let to_previous_peer = RemoteMessageResponse {
+            stdout: "out".into(),
+            stderr: "err".into(),
+            exit_status: Some(0),
+            duration_ms: Some(1_800),
+        }
+        .encode_to_vec();
+        let decoded = PreviousRemoteMessageResponse::decode(to_previous_peer.as_slice())
+            .expect("an older peer skips the fields it does not know");
+        assert_eq!(decoded.stdout, "out");
+        assert_eq!(decoded.stderr, "err");
+    }
+
+    /// What a peer built before `is_prunable` existed puts on the wire.
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct PreviousWorktree {
+        #[prost(string, tag = "1")]
+        path: String,
+        #[prost(string, tag = "2")]
+        ref_name: String,
+        #[prost(string, tag = "3")]
+        sha: String,
+        #[prost(bool, tag = "4")]
+        is_main: bool,
+        #[prost(bool, tag = "5")]
+        is_bare: bool,
+    }
+
+    #[test]
+    fn test_worktree_stays_compatible_with_peers_that_lack_is_prunable() {
+        let from_previous_peer = PreviousWorktree {
+            path: "/repo-wt".into(),
+            ref_name: "feature".into(),
+            sha: "abc".into(),
+            is_main: false,
+            is_bare: false,
+        }
+        .encode_to_vec();
+        let decoded = Worktree::decode(from_previous_peer.as_slice())
+            .expect("a worktree from an older peer still decodes");
+        assert_eq!(decoded.path, "/repo-wt");
+        assert!(!decoded.is_prunable);
+
+        let to_previous_peer = Worktree {
+            path: "/repo-wt".into(),
+            ref_name: "feature".into(),
+            sha: "abc".into(),
+            is_main: false,
+            is_bare: false,
+            is_prunable: true,
+        }
+        .encode_to_vec();
+        let decoded = PreviousWorktree::decode(to_previous_peer.as_slice())
+            .expect("an older peer skips the field it does not know");
+        assert_eq!(decoded.path, "/repo-wt");
+    }
+
     #[test]
     fn test_terminal_messages_are_handled_in_order_and_routed_by_project() {
         assert_eq!(

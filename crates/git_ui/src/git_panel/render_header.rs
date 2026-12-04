@@ -358,31 +358,13 @@ impl GitPanel {
             .into_any_element()
     }
 
-    /// The section's bottom rule, with a hit area straddling it so the boundary with `Changes` is
-    /// grabbable.
-    fn render_repositories_resize_handle(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("repositories-section-resize-container")
-            .relative()
-            .w_full()
-            .flex_none()
-            .h(px(1.))
-            .bg(cx.theme().colors().border_variant)
-            .child(
-                div()
-                    .id("repositories-section-resize-handle")
-                    .debug_selector(|| "repositories-section-resize-handle".into())
-                    .absolute()
-                    .top(px(-3.))
-                    .w_full()
-                    .h(px(7.))
-                    .cursor_row_resize()
-                    .block_mouse_except_scroll()
-                    .on_drag(DraggedRepositoriesSectionHandle, |_, _, _, cx| {
-                        cx.new(|_| gpui::Empty)
-                    }),
-            )
-            .into_any_element()
+    /// The seam under the section, grabbable along its whole strip.
+    fn render_repositories_resize_handle(&self, _cx: &mut Context<Self>) -> AnyElement {
+        section_resize_handle(
+            "repositories-section-resize-handle",
+            self.repositories_resize_drag_start.is_some(),
+            DraggedRepositoriesSectionHandle,
+        )
     }
 
     pub(super) fn resize_repositories_section(

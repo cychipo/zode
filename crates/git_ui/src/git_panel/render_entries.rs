@@ -1,4 +1,4 @@
-use super::status_letter::status_letter;
+use super::status_letter::{status_chip, status_letter};
 use super::*;
 use gpui::Hsla;
 use ui::design_metrics::row as row_metrics;
@@ -217,7 +217,7 @@ impl GitPanel {
         let toggle_state = self.header_state(header.header);
         let section = header.header;
         let weak = cx.weak_entity();
-        let show_checkbox_persistently = !matches!(&toggle_state, ToggleState::Unselected);
+        let all_staged = matches!(&toggle_state, ToggleState::Selected);
 
         h_flex()
             .id(id)
@@ -230,41 +230,43 @@ impl GitPanel {
                 // Smaller than the enclosing `PanelSection` header so the two header tiers read
                 // as a hierarchy rather than as rivals (R5).
                 h_flex().flex_1().child(
-                    Label::new(header.title())
+                    Label::new(header.title().to_uppercase())
                         .color(Color::Muted)
                         .size(LabelSize::XSmall)
+                        .weight(FontWeight::SEMIBOLD)
                         .line_height_style(LineHeightStyle::UiLabel)
                         .single_line(),
                 ),
             )
             .child(
-                div()
-                    .flex_none()
-                    .cursor_pointer()
-                    .child(
-                        Checkbox::new(checkbox_id, toggle_state)
-                            .disabled(!has_write_access)
-                            .fill()
-                            .elevation(ElevationIndex::Surface)
-                            .on_click_ext(move |_, _, window, cx| {
-                                if !has_write_access {
-                                    return;
-                                }
+                Button::new(
+                    checkbox_id,
+                    if all_staged {
+                        "Unstage all"
+                    } else {
+                        "Stage all"
+                    },
+                )
+                .style(ButtonStyle::Subtle)
+                .size(ButtonSize::Compact)
+                .label_size(LabelSize::XSmall)
+                .color(Color::Muted)
+                .disabled(!has_write_access)
+                .on_click(move |_, window, cx| {
+                    if !has_write_access {
+                        return;
+                    }
 
-                                weak.update(cx, |this, cx| {
-                                    this.toggle_staged_for_entry(
-                                        &GitListEntry::Header(GitHeaderEntry { header: section }),
-                                        window,
-                                        cx,
-                                    );
-                                    cx.stop_propagation();
-                                })
-                                .ok();
-                            }),
-                    )
-                    .when(!show_checkbox_persistently, |this| {
-                        this.visible_on_hover("entries")
-                    }),
+                    weak.update(cx, |this, cx| {
+                        this.toggle_staged_for_entry(
+                            &GitListEntry::Header(GitHeaderEntry { header: section }),
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    })
+                    .ok();
+                }),
             )
             .into_any_element()
     }
@@ -402,6 +404,9 @@ impl GitPanel {
             .bg(colors.background)
             .hover(|s| s.bg(colors.hover))
             .active(|s| s.bg(colors.active))
+            .when(status_style != StatusStyle::LabelColor, |el| {
+                el.child(status_chip(letter, letter_color))
+            })
             .child(name_row)
             .when(GitPanelSettings::get_global(cx).diff_stats, |el| {
                 el.when_some(entry.diff_stat, move |this, stat| {
@@ -412,16 +417,6 @@ impl GitPanel {
                         stat.deleted as usize,
                     ))
                 })
-            })
-            .when(status_style != StatusStyle::LabelColor, |el| {
-                el.child(
-                    div().flex_none().w_4().flex().justify_center().child(
-                        Label::new(letter)
-                            .size(LabelSize::XSmall)
-                            .weight(FontWeight::SEMIBOLD)
-                            .color(Color::Custom(letter_color)),
-                    ),
-                )
             })
             .child(
                 div()

@@ -414,6 +414,9 @@ pub struct SplittableEditor {
     /// mode, regardless of the current diff view style setting.
     too_narrow_for_split: bool,
     last_width: Option<Pixels>,
+    /// A diff view that draws the `Unified | Split` control in its own toolbar sets this, so the
+    /// buffer search bar leaves the control out instead of drawing a second one.
+    view_style_toggle_hosted_by_view: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -435,6 +438,14 @@ impl SplittableEditor {
 
     pub fn diff_view_style(&self) -> DiffViewStyle {
         self.diff_view_style
+    }
+
+    pub fn host_view_style_toggle(&mut self) {
+        self.view_style_toggle_hosted_by_view = true;
+    }
+
+    pub fn view_style_toggle_is_hosted_by_view(&self) -> bool {
+        self.view_style_toggle_hosted_by_view
     }
 
     pub fn is_split(&self) -> bool {
@@ -554,6 +565,7 @@ impl SplittableEditor {
             split_state,
             searched_side: None,
             too_narrow_for_split: false,
+            view_style_toggle_hosted_by_view: false,
             last_width: None,
             _subscriptions: subscriptions,
         }

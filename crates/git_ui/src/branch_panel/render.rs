@@ -2,6 +2,7 @@ use gpui::{AnyElement, IntoElement, Render, Window, list};
 use ui::{Tab, Tooltip, prelude::*};
 
 use crate::branch_panel::panel::BranchPanel;
+use project::git_store::RepositoryId;
 
 impl Render for BranchPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -42,6 +43,13 @@ impl Render for BranchPanel {
                 .size_full()
                 .into_any_element()
             })
+            .children(
+                self.repos
+                    .first()
+                    .filter(|_| !empty)
+                    .map(|repo| repo.id)
+                    .map(|id| self.render_create_worktree_card(id, cx)),
+            )
             .children(self.render_context_menu())
     }
 }
@@ -120,6 +128,46 @@ impl BranchPanel {
                             })),
                     )
             }))
+            .into_any_element()
+    }
+
+    /// A dashed card at the foot of the list: the same action as the header's `+`, where a
+    /// person who has read to the end of the list is looking for it.
+    fn render_create_worktree_card(&self, id: RepositoryId, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors();
+        div()
+            .w_full()
+            .flex_none()
+            .px_2()
+            .py_2()
+            .child(
+                h_flex()
+                    .id("worktrees-create-card")
+                    .debug_selector(|| "worktrees-create-card".into())
+                    .w_full()
+                    .h(px(36.))
+                    .gap_1p5()
+                    .justify_center()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(colors.border_selected)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(colors.element_hover))
+                    .child(
+                        Icon::new(IconName::Plus)
+                            .size(IconSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        Label::new("Create worktree for a branch")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .on_click(cx.listener(move |panel, _, window, cx| {
+                        panel.open_create_worktree_modal(id, window, cx);
+                    })),
+            )
             .into_any_element()
     }
 

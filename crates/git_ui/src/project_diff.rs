@@ -70,6 +70,8 @@ pub struct ProjectDiff {
     focus_handle: FocusHandle,
     pending_scroll: Option<PathKey>,
     review_comment_count: usize,
+    /// Read off the status entries when the file list changes, not on every toolbar render.
+    summary: DiffSummary,
     _task: Task<Result<()>>,
     _subscription: Subscription,
 }
@@ -298,7 +300,7 @@ impl ProjectDiff {
         });
 
         let editor = cx.new(|cx| {
-            let diff_display_editor = SplittableEditor::new(
+            let mut diff_display_editor = SplittableEditor::new(
                 EditorSettings::get_global(cx).diff_view_style,
                 multibuffer.clone(),
                 project.clone(),
@@ -306,6 +308,7 @@ impl ProjectDiff {
                 window,
                 cx,
             );
+            diff_display_editor.host_view_style_toggle();
             match branch_diff.read(cx).diff_base() {
                 DiffBase::Head => {}
                 DiffBase::Merge { .. } => diff_display_editor.set_render_diff_hunk_controls(
@@ -348,6 +351,8 @@ impl ProjectDiff {
             window,
             move |this, _git_store, event, window, cx| match event {
                 BranchDiffEvent::FileListChanged => {
+                    this.summary = Self::read_summary(&this.branch_diff, cx);
+                    cx.notify();
                     this._task = window.spawn(cx, {
                         let this = cx.weak_entity();
                         async |cx| Self::refresh(this, RefreshReason::StatusesChanged, cx).await
@@ -382,6 +387,7 @@ impl ProjectDiff {
             let this = cx.weak_entity();
             async |cx| Self::refresh(this, RefreshReason::StatusesChanged, cx).await
         });
+        let summary = Self::read_summary(&branch_diff, cx);
 
         Self {
             project,
@@ -393,6 +399,7 @@ impl ProjectDiff {
             buffer_diff_subscriptions: Default::default(),
             pending_scroll: None,
             review_comment_count: 0,
+            summary,
             _task: task,
             _subscription: Subscription::join(
                 branch_diff_subscription,
@@ -502,6 +509,22 @@ impl ProjectDiff {
     /// Returns a reference to the splittable editor.
     pub fn editor(&self) -> &Entity<SplittableEditor> {
         &self.editor
+    }
+
+    fn summary(&self) -> DiffSummary {
+        self.summary
+    }
+
+    fn read_summary(branch_diff: &Entity<branch_diff::BranchDiff>, cx: &App) -> DiffSummary {
+        let Some(repository) = branch_diff.read(cx).repo() else {
+            return DiffSummary::default();
+        };
+        DiffSummary::from_files(
+            repository
+                .read(cx)
+                .cached_status()
+                .map(|entry| entry.diff_stat.map(|stat| (stat.added, stat.deleted))),
+        )
     }
 
     fn button_states(&self, cx: &App) -> ButtonStates {
@@ -1325,7 +1348,7 @@ impl ToolbarItemView for ProjectDiffToolbar {
             .filter(|item| item.read(cx).diff_base(cx) == &DiffBase::Head)
             .map(|entity| entity.downgrade());
         if self.project_diff.is_some() {
-            ToolbarItemLocation::PrimaryRight
+            ToolbarItemLocation::Secondary
         } else {
             ToolbarItemLocation::Hidden
         }
@@ -1337,6 +1360,67 @@ impl ToolbarItemView for ProjectDiffToolbar {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
+    }
+}
+
+const DIFF_TOOLBAR_HEIGHT: f32 = 46.;
+
+/// The diff screen's own toolbar row, below the breadcrumbs: the diff style on the left, what the
+/// changes add up to beside it, and the actions on the right. A secondary row is the only way to
+/// give it a line of its own; the negative margin takes back the padding the toolbar puts around
+/// secondary rows, which would otherwise make the row taller than the design's.
+fn diff_toolbar_row(cx: &App) -> gpui::Div {
+    h_flex()
+        .w_full()
+        .h(px(DIFF_TOOLBAR_HEIGHT))
+        .my(-DynamicSpacing::Base06.rems(cx))
+        .gap_3()
+        .items_center()
+        .justify_between()
+}
+
+fn diff_style_toggle(project_diff: &Entity<ProjectDiff>, cx: &App) -> impl IntoElement {
+    editor::diff_view_style_toggle(project_diff.read(cx).editor(), cx)
+}
+
+/// What the changes add up to, read off the status entries rather than the open excerpts so a
+/// folded or unloaded file still counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DiffSummary {
+    files: usize,
+    added: u32,
+    deleted: u32,
+}
+
+impl DiffSummary {
+    /// One item per changed file: its added and deleted line counts, `None` when git has not
+    /// counted them (a new file, a binary one).
+    fn from_files(files: impl IntoIterator<Item = Option<(u32, u32)>>) -> Self {
+        files
+            .into_iter()
+            .fold(Self::default(), |mut summary, lines| {
+                summary.files += 1;
+                if let Some((added, deleted)) = lines {
+                    summary.added = summary.added.saturating_add(added);
+                    summary.deleted = summary.deleted.saturating_add(deleted);
+                }
+                summary
+            })
+    }
+
+    fn files_text(&self) -> String {
+        match self.files {
+            0 => "No changes".to_string(),
+            1 => "1 file".to_string(),
+            files => format!("{files} files"),
+        }
+    }
+
+    fn label(&self) -> String {
+        if self.files == 0 {
+            return self.files_text();
+        }
+        format!("{} · +{} −{}", self.files_text(), self.added, self.deleted)
     }
 }
 
@@ -1356,13 +1440,41 @@ impl Render for ProjectDiffToolbar {
         };
         let focus_handle = project_diff.focus_handle(cx);
         let button_states = project_diff.read(cx).button_states(cx);
+        let summary = project_diff.read(cx).summary();
 
-        h_group_xl()
-            .my_neg_1()
-            .py_1()
-            .items_center()
-            .flex_wrap()
-            .justify_between()
+        diff_toolbar_row(cx)
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(diff_style_toggle(&project_diff, cx))
+                    .child(
+                        h_flex()
+                            .id("diff-summary")
+                            .gap_1()
+                            .tooltip(Tooltip::text(summary.label()))
+                            .child(
+                                Label::new(if summary.files == 0 {
+                                    summary.files_text()
+                                } else {
+                                    format!("{} ·", summary.files_text())
+                                })
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                            )
+                            .when(summary.files > 0, |this| {
+                                this.child(
+                                    Label::new(format!("+{}", summary.added))
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Created),
+                                )
+                                .child(
+                                    Label::new(format!("−{}", summary.deleted))
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Deleted),
+                                )
+                            }),
+                    ),
+            )
             .child(
                 h_group_sm()
                     .when(button_states.selection, |el| {
@@ -1534,7 +1646,7 @@ impl ToolbarItemView for BranchDiffToolbar {
             .filter(|item| matches!(item.read(cx).diff_base(cx), DiffBase::Merge { .. }))
             .map(|entity| entity.downgrade());
         if self.project_diff.is_some() {
-            ToolbarItemLocation::PrimaryRight
+            ToolbarItemLocation::Secondary
         } else {
             ToolbarItemLocation::Hidden
         }
@@ -1558,13 +1670,8 @@ impl Render for BranchDiffToolbar {
 
         let is_multibuffer_empty = project_diff.read(cx).multibuffer.read(cx).is_empty();
 
-        h_group_xl()
-            .my_neg_1()
-            .py_1()
-            .items_center()
-            .flex_wrap()
-            .justify_end()
-            .gap_2()
+        diff_toolbar_row(cx)
+            .child(diff_style_toggle(&project_diff, cx))
             .when(!is_multibuffer_empty, |this| {
                 this.child(DiffStat::new(
                     "branch-diff-stat",
@@ -1597,6 +1704,37 @@ impl Addon for BranchDiffAddon {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_summary_counts_files_and_lines() {
+        let summary = DiffSummary::from_files([Some((300, 8)), Some((15, 300)), None]);
+
+        assert_eq!(
+            summary,
+            DiffSummary {
+                files: 3,
+                added: 315,
+                deleted: 308
+            }
+        );
+        assert_eq!(summary.label(), "3 files · +315 −308");
+    }
+
+    #[test]
+    fn the_summary_names_one_file_in_the_singular_and_says_nothing_for_none() {
+        assert_eq!(
+            DiffSummary::from_files([Some((1, 0))]).label(),
+            "1 file · +1 −0"
+        );
+        assert_eq!(DiffSummary::from_files([]).label(), "No changes");
+    }
+
+    #[test]
+    fn the_summary_does_not_overflow_on_huge_counts() {
+        let summary = DiffSummary::from_files([Some((u32::MAX, 0)), Some((1, 0))]);
+
+        assert_eq!(summary.added, u32::MAX);
+    }
+
     use collections::HashMap;
     use db::indoc;
     use editor::test::editor_test_context::{EditorTestContext, assert_state_with_diff};
@@ -1693,6 +1831,83 @@ mod tests {
 
         let text = String::from_utf8(fs.read_file_sync("/project/foo.txt").unwrap()).unwrap();
         assert_eq!(text, "foo\n");
+    }
+
+    #[gpui::test]
+    async fn the_diff_hosts_its_own_style_toggle_in_a_row_of_its_own(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/project"), json!({ ".git": {}, "foo.txt": "FOO\n" }))
+            .await;
+        fs.set_head_for_repo(
+            path!("/project/.git").as_ref(),
+            &[("foo.txt", "foo\n".into())],
+            "deadbeef",
+        );
+        let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let this_workspace = workspace.clone();
+        let diff = workspace.update_in(cx, |workspace, window, cx| {
+            let diff = cx.new(|cx| ProjectDiff::new(project.clone(), this_workspace, window, cx));
+            workspace.add_item_to_active_pane(Box::new(diff.clone()), None, true, window, cx);
+            diff
+        });
+        cx.run_until_parked();
+
+        assert!(
+            diff.read_with(cx, |diff, cx| diff
+                .editor
+                .read(cx)
+                .view_style_toggle_is_hosted_by_view()),
+            "the search bar must not draw a second control"
+        );
+
+        let toolbar = workspace.update(cx, |workspace, cx| {
+            cx.new(|cx| ProjectDiffToolbar::new(workspace, cx))
+        });
+        let location = toolbar.update_in(cx, |toolbar, window, cx| {
+            let item = workspace.read(cx).active_item(cx);
+            toolbar.set_active_pane_item(item.as_deref(), window, cx)
+        });
+        assert_eq!(location, ToolbarItemLocation::Secondary);
+    }
+
+    #[gpui::test]
+    async fn the_cached_summary_follows_the_repository_status(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/project"),
+            json!({ ".git": {}, "foo.txt": "FOO\n", "bar.txt": "bar\n" }),
+        )
+        .await;
+        fs.set_head_for_repo(
+            path!("/project/.git").as_ref(),
+            &[("foo.txt", "foo\n".into()), ("bar.txt", "bar\n".into())],
+            "deadbeef",
+        );
+        fs.set_index_for_repo(
+            path!("/project/.git").as_ref(),
+            &[("foo.txt", "foo\n".into()), ("bar.txt", "bar\n".into())],
+        );
+        let project = Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let diff = cx.new_window_entity(|window, cx| {
+            ProjectDiff::new(project.clone(), workspace, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(diff.read_with(cx, |diff, _| diff.summary().files), 1);
+
+        fs.insert_file(path!("/project/bar.txt"), "BAR\n".into())
+            .await;
+        cx.run_until_parked();
+        assert_eq!(diff.read_with(cx, |diff, _| diff.summary().files), 2);
     }
 
     #[gpui::test]

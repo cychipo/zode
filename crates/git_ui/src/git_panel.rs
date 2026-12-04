@@ -82,7 +82,7 @@ mod render_header;
 mod status_letter;
 
 use graph_section::GraphSectionState;
-use panel_section::PanelSection;
+use panel_section::{PanelSection, section_resize_handle};
 
 actions!(
     git_panel,
@@ -3133,7 +3133,9 @@ impl GitPanel {
                         }
                     };
                     match remote_message {
-                        Ok(remote_message) => this.show_remote_output(action, remote_message, cx),
+                        Ok(remote_message) => {
+                            this.show_remote_output(action, remote_message, &repo, cx)
+                        }
                         Err(e) => {
                             log::error!("Error while fetching {:?}", e);
                             this.show_error_toast(action.name(), e, cx)
@@ -3286,7 +3288,7 @@ impl GitPanel {
 
             let action = RemoteAction::Pull(remote);
             this.update(cx, |this, cx| match remote_message {
-                Ok(remote_message) => this.show_remote_output(action, remote_message, cx),
+                Ok(remote_message) => this.show_remote_output(action, remote_message, &repo, cx),
                 Err(e) => {
                     log::error!("Error while pulling {:?}", e);
                     this.show_error_toast(action.name(), e, cx)
@@ -3372,7 +3374,7 @@ impl GitPanel {
 
             let action = RemoteAction::Push(branch.name().to_owned().into(), remote);
             this.update(cx, |this, cx| match remote_output {
-                Ok(remote_message) => this.show_remote_output(action, remote_message, cx),
+                Ok(remote_message) => this.show_remote_output(action, remote_message, &repo, cx),
                 Err(e) => {
                     log::error!("Error while pushing {:?}", e);
                     this.show_error_toast(action.name(), e, cx)
@@ -3969,12 +3971,14 @@ impl GitPanel {
         &mut self,
         action: RemoteAction,
         info: RemoteCommandOutput,
+        repository: &Entity<Repository>,
         cx: &mut Context<Self>,
     ) {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
-        remote_output::show_remote_output(workspace, action, info, cx);
+        let repository_name = repository.read(cx).display_name();
+        remote_output::show_remote_output(workspace, action, info, Some(repository_name), cx);
     }
 
     pub fn can_commit(&self) -> bool {
@@ -4446,6 +4450,8 @@ impl Render for GitPanel {
         let has_entries = !self.entries.is_empty();
         let has_write_access = self.has_write_access(cx);
         let changes_expanded = self.section_expanded(PanelSectionKind::Changes);
+        let has_top_edge_handle = self.section_expanded(PanelSectionKind::Graph)
+            || self.section_expanded(PanelSectionKind::Commits);
 
         v_flex()
             .id("git_panel")
@@ -4554,6 +4560,13 @@ impl Render for GitPanel {
                                 )
                             }),
                     )
+                    // The Graph and Commits handles sit on those sections' top edges and assume
+                    // whatever is above them takes up the spare height. With Changes folded
+                    // nothing does, so the edge would stay put while the section shrank under a
+                    // pointer moving the other way; the spacer stands in for Changes.
+                    .when(!changes_expanded && has_top_edge_handle, |this| {
+                        this.child(div().flex_1().min_h_0())
+                    })
                     .child(self.render_graph_section(window, cx))
                     .child(self.render_commits_section(cx))
                     .into_any_element(),
@@ -5253,6 +5266,7 @@ impl Component for RepositoryRow {
 
 pub(crate) fn open_output(
     operation: impl Into<SharedString>,
+    header: String,
     workspace: &mut Workspace,
     output: &str,
     window: &mut Window,
@@ -5263,9 +5277,10 @@ pub(crate) fn open_output(
     let mut handler = GitOutputHandler::default();
     let mut processor = ansi::Processor::<ansi::StdSyncHandler>::default();
     processor.advance(&mut handler, output.as_bytes());
-    let plain_text = handler.output;
+    let text = format!("{header}\n\n{}", handler.output);
+    let highlights = remote_output::output_highlights(&text);
 
-    let buffer = cx.new(|cx| Buffer::local(plain_text.as_str(), cx));
+    let buffer = cx.new(|cx| Buffer::local(text.as_str(), cx));
     buffer.update(cx, |buffer, cx| {
         buffer.set_capability(language::Capability::ReadOnly, cx);
     });
@@ -5275,6 +5290,50 @@ pub(crate) fn open_output(
             buffer.set_title(format!("Output from git {operation}"), cx);
         });
         editor.set_read_only(true);
+
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let colors = cx.theme().colors().clone();
+        let status = cx.theme().status().clone();
+        for (index, tone) in [
+            remote_output::OutputTone::Command,
+            remote_output::OutputTone::Muted,
+            remote_output::OutputTone::Success,
+            remote_output::OutputTone::Failure,
+            remote_output::OutputTone::Link,
+            remote_output::OutputTone::Hash,
+            remote_output::OutputTone::Ref,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let color = match tone {
+                remote_output::OutputTone::Command => colors.text,
+                remote_output::OutputTone::Muted => colors.text_muted,
+                remote_output::OutputTone::Success | remote_output::OutputTone::Ref => {
+                    status.success
+                }
+                remote_output::OutputTone::Failure => status.error,
+                remote_output::OutputTone::Link => colors.text_accent,
+                remote_output::OutputTone::Hash => status.warning,
+            };
+            let ranges = highlights
+                .iter()
+                .filter(|(_, highlight_tone)| *highlight_tone == tone)
+                .map(|(range, _)| {
+                    snapshot.anchor_after(multi_buffer::MultiBufferOffset(range.start))
+                        ..snapshot.anchor_before(multi_buffer::MultiBufferOffset(range.end))
+                })
+                .collect::<Vec<_>>();
+            editor.highlight_text(
+                editor::HighlightKey::ConsoleAnsiHighlight(index),
+                ranges,
+                gpui::HighlightStyle {
+                    color: Some(color),
+                    ..Default::default()
+                },
+                cx,
+            );
+        }
         editor
     });
 
@@ -5332,9 +5391,14 @@ pub(crate) fn show_error_toast(
                 .action("View Log", move |window, cx| {
                     let message = message.clone();
                     let action = action.clone();
+                    let header = remote_output::output_header(
+                        &action,
+                        None,
+                        &RemoteCommandOutput::default(),
+                    );
                     workspace_weak
                         .update(cx, move |workspace, cx| {
-                            open_output(action, workspace, &message, window, cx)
+                            open_output(action, header, workspace, &message, window, cx)
                         })
                         .ok();
                 })

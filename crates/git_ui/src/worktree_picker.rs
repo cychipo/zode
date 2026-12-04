@@ -486,15 +486,25 @@ impl WorktreePickerDelegate {
                     })
                     .unwrap_or_default();
 
+                // See `checkout_menu`: the worktree is already gone, and an
+                // agent outliving the wait keeps only its sessions.
+                let exited = cx.update(|_window, cx| {
+                    checkout_deletion::stop_agents_and_wait(&tabs, &plan.targets, cx)
+                })?;
                 let close =
                     cx.update(|window, cx| checkout_deletion::close_agent_tabs(tabs, window, cx))?;
                 close.await;
+                let exited = exited.await;
 
                 if let Some(ws) = workspace.upgrade() {
-                    let delete = cx.update(|_window, cx| {
-                        agent_ui::execute_session_deletion(&ws, plan.targets, cx)
-                    })?;
-                    delete.await;
+                    if exited {
+                        let delete = cx.update(|_window, cx| {
+                            agent_ui::execute_session_deletion(&ws, plan.targets, cx)
+                        })?;
+                        delete.await;
+                    } else {
+                        cx.update(|_window, cx| agent_ui::notify_checkout_sessions_kept(&ws, cx))?;
+                    }
                 }
 
                 if let Some(store) = session_store {
@@ -1732,6 +1742,7 @@ mod tests {
                 sha: "deadbeef".into(),
                 is_main: false,
                 is_bare: false,
+                is_prunable: false,
             },
         )
         .await;

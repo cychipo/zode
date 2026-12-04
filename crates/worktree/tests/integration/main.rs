@@ -3268,6 +3268,7 @@ async fn test_root_repo_common_dir(executor: BackgroundExecutor, cx: &mut TestAp
             sha: "abc123".into(),
             is_main: false,
             is_bare: false,
+            is_prunable: false,
         },
     )
     .await;
@@ -3371,6 +3372,7 @@ async fn test_linked_worktree_git_file_event_does_not_panic(
             sha: "abc123".into(),
             is_main: false,
             is_bare: false,
+            is_prunable: false,
         },
     )
     .await;
@@ -3442,6 +3444,7 @@ async fn test_linked_worktree_event_in_unregistered_common_git_dir_does_not_pani
             sha: "abc123".into(),
             is_main: false,
             is_bare: false,
+            is_prunable: false,
         },
     )
     .await;

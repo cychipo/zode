@@ -2225,6 +2225,44 @@ fn test_tracking_status_label_covers_every_case() {
     );
 }
 
+#[test]
+fn test_tracking_status_color_follows_what_needs_doing() {
+    use crate::git_panel::commits_section::tracking_status_color;
+
+    let tracked = |ahead, behind| upstream(UpstreamTrackingStatus { ahead, behind }.into());
+
+    assert_eq!(tracking_status_color(Some(&tracked(0, 0))), Color::Success);
+    assert_eq!(tracking_status_color(Some(&tracked(2, 0))), Color::Accent);
+    assert_eq!(tracking_status_color(Some(&tracked(0, 3))), Color::Warning);
+    assert_eq!(
+        tracking_status_color(Some(&tracked(2, 3))),
+        Color::Warning,
+        "a branch that has diverged must not read as merely ahead"
+    );
+    assert_eq!(tracking_status_color(None), Color::Muted);
+    assert_eq!(
+        tracking_status_color(Some(&upstream(UpstreamTracking::Gone))),
+        Color::Warning
+    );
+}
+
+#[test]
+fn test_commit_age_label_is_compact_and_changes_unit_at_each_boundary() {
+    use crate::git_panel::commits_section::commit_age_label;
+
+    assert_eq!(commit_age_label(-30), "now", "a clock that moved backwards");
+    assert_eq!(commit_age_label(59), "now");
+    assert_eq!(commit_age_label(60), "1m ago");
+    assert_eq!(commit_age_label(3_599), "59m ago");
+    assert_eq!(commit_age_label(3_600), "1h ago");
+    assert_eq!(commit_age_label(86_399), "23h ago");
+    assert_eq!(commit_age_label(86_400), "1d ago");
+    assert_eq!(commit_age_label(5 * 86_400), "5d ago");
+    assert_eq!(commit_age_label(7 * 86_400), "1w ago");
+    assert_eq!(commit_age_label(30 * 86_400), "1mo ago");
+    assert_eq!(commit_age_label(365 * 86_400), "1y ago");
+}
+
 async fn init_commits_panel(
     cx: &mut TestAppContext,
 ) -> (Entity<GitPanel>, Entity<Repository>, VisualTestContext) {
@@ -3719,9 +3757,14 @@ fn repository_rows_height(cx: &mut VisualTestContext) -> Pixels {
 
 /// Presses the boundary between `Repositories` and `Changes` and moves it by `delta`.
 fn drag_repositories_boundary(cx: &mut VisualTestContext, delta: Pixels) {
+    drag_section_boundary(cx, "repositories-section-resize-handle", delta);
+}
+
+/// Presses the section handle `selector` names and moves it by `delta`.
+fn drag_section_boundary(cx: &mut VisualTestContext, selector: &'static str, delta: Pixels) {
     let handle = cx
-        .debug_bounds("repositories-section-resize-handle")
-        .expect("an expanded Repositories section has a handle on its boundary with Changes");
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("an expanded section draws its {selector}"));
     let start = handle.center();
     let modifiers = gpui::Modifiers::default();
     // Hit-testing reads the hover state the last mouse move left behind.
@@ -3975,4 +4018,94 @@ async fn a_changed_file_row_is_25_high_under_a_commit_box_of_38_and_a_36_high_bu
         .debug_bounds("commit-button-group")
         .expect("the commit button is drawn");
     assert_eq!(button.size.height, px(36.));
+}
+
+/// Folds `Changes` and expands `section`, the arrangement where nothing above a top-edge handle
+/// stretches to take up the panel's spare height.
+fn fold_changes_and_expand(
+    panel: &Entity<GitPanel>,
+    section: PanelSectionKind,
+    cx: &mut VisualTestContext,
+) {
+    panel.update_in(cx, |panel, _, cx| {
+        if panel.section_expanded(PanelSectionKind::Changes) {
+            panel.toggle_section(PanelSectionKind::Changes, cx);
+        }
+        if !panel.section_expanded(section) {
+            panel.toggle_section(section, cx);
+        }
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+/// Drags `selector` down by 40 and checks the seam moved with the pointer while the section under
+/// it gave up the same 40.
+fn assert_handle_follows_a_drag_down(
+    panel: &Entity<GitPanel>,
+    selector: &'static str,
+    height: impl Fn(&GitPanel) -> Pixels,
+    cx: &mut VisualTestContext,
+) {
+    let handle_before = cx
+        .debug_bounds(selector)
+        .expect("the expanded section draws its handle")
+        .center()
+        .y;
+    let height_before = panel.read_with(cx, |panel, _| height(panel));
+
+    drag_section_boundary(cx, selector, px(40.));
+
+    let handle_after = cx
+        .debug_bounds(selector)
+        .expect("the expanded section draws its handle")
+        .center()
+        .y;
+    assert_eq!(
+        handle_after,
+        handle_before + px(40.),
+        "the seam follows the pointer down, as every other split does"
+    );
+    assert_eq!(
+        panel.read_with(cx, |panel, _| height(panel)),
+        height_before - px(40.),
+        "and the section under it gives up the same height"
+    );
+}
+
+#[gpui::test]
+async fn test_with_changes_folded_the_commits_seam_follows_a_drag(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(path!("/root"), json!({ ".git": {} })).await;
+    let (_project, _workspace, panel, mut cx) =
+        init_reload_repositories_panel_in_open_dock(&fs, Path::new(path!("/root")), cx).await;
+    let cx = &mut cx;
+
+    fold_changes_and_expand(&panel, PanelSectionKind::Commits, cx);
+    assert_handle_follows_a_drag_down(
+        &panel,
+        "commits-section-resize-handle",
+        |panel| panel.commits_section_height,
+        cx,
+    );
+}
+
+#[gpui::test]
+async fn test_with_changes_folded_the_graph_seam_follows_a_drag(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(path!("/root"), json!({ ".git": {} })).await;
+    let (_project, _workspace, panel, mut cx) =
+        init_reload_repositories_panel_in_open_dock(&fs, Path::new(path!("/root")), cx).await;
+    let cx = &mut cx;
+
+    fold_changes_and_expand(&panel, PanelSectionKind::Graph, cx);
+    assert_handle_follows_a_drag_down(
+        &panel,
+        "graph-section-resize-handle",
+        |panel| panel.graph_section_height,
+        cx,
+    );
 }

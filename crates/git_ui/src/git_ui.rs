@@ -916,23 +916,38 @@ mod remote_button {
             )
             .menu(move |window, cx| {
                 Some(ContextMenu::build(window, cx, |context_menu, _, _| {
-                    context_menu
-                        .when_some(keybinding_target.clone(), |el, keybinding_target| {
-                            el.context(keybinding_target)
-                        })
-                        .action("Fetch", git::Fetch.boxed_clone())
-                        .action("Fetch From", git::FetchFrom.boxed_clone())
-                        .separator()
-                        .action("Pull", git::Pull.boxed_clone())
-                        .action("Pull (Rebase)", git::PullRebase.boxed_clone())
-                        .separator()
-                        .action("Push", git::Push.boxed_clone())
-                        .action("Push To", git::PushTo.boxed_clone())
-                        .action("Force Push", git::ForcePush.boxed_clone())
-                        .destructive_entry()
+                    sync_menu_entries(
+                        context_menu
+                            .when_some(keybinding_target.clone(), |el, keybinding_target| {
+                                el.context(keybinding_target)
+                            }),
+                    )
                 }))
             })
             .anchor(Anchor::TopRight)
+    }
+
+    /// The sync menu's rows: each action with the glyph for what it does to the branch.
+    fn sync_menu_entries(menu: ContextMenu) -> ContextMenu {
+        menu.min_width(px(290.).into())
+            .row_height(29.)
+            .action("Fetch", git::Fetch.boxed_clone())
+            .entry_icon(IconName::RotateCw)
+            .action("Fetch From…", git::FetchFrom.boxed_clone())
+            .entry_icon(IconName::RotateCw)
+            .separator()
+            .action("Pull", git::Pull.boxed_clone())
+            .entry_icon(IconName::ArrowDown)
+            .action("Pull (Rebase)", git::PullRebase.boxed_clone())
+            .entry_icon(IconName::ArrowDown)
+            .separator()
+            .action("Push", git::Push.boxed_clone())
+            .entry_icon(IconName::ArrowUp)
+            .action("Push To…", git::PushTo.boxed_clone())
+            .entry_icon(IconName::ArrowUp)
+            .action("Force Push", git::ForcePush.boxed_clone())
+            .entry_icon(IconName::Warning)
+            .destructive_entry()
     }
 
     /// How far the branch is from its remote, as the design's tag: an accent arrow and a
@@ -983,6 +998,65 @@ mod remote_button {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[gpui::test]
+        fn the_sync_menu_names_every_action_in_the_designs_words(cx: &mut gpui::TestAppContext) {
+            let cx = cx.add_empty_window();
+            let menu = cx.update(|window, cx| {
+                ContextMenu::build(window, cx, |menu, _, _| sync_menu_entries(menu))
+            });
+
+            menu.read_with(cx, |menu, _| {
+                assert_eq!(
+                    menu.entry_labels(),
+                    [
+                        "Fetch",
+                        "Fetch From…",
+                        "Pull",
+                        "Pull (Rebase)",
+                        "Push",
+                        "Push To…",
+                        "Force Push"
+                    ]
+                );
+                assert_eq!(menu.entry_destructive("Force Push"), Some(true));
+                assert_eq!(menu.entry_destructive("Push"), Some(false));
+            });
+        }
+
+        #[gpui::test]
+        fn confirming_a_sync_entry_dispatches_its_action(cx: &mut gpui::TestAppContext) {
+            let dispatched = std::rc::Rc::new(std::cell::RefCell::new(Vec::<&'static str>::new()));
+            cx.update(|cx| {
+                cx.on_action({
+                    let dispatched = dispatched.clone();
+                    move |_: &git::Fetch, _| dispatched.borrow_mut().push("fetch")
+                });
+                cx.on_action({
+                    let dispatched = dispatched.clone();
+                    move |_: &git::ForcePush, _| dispatched.borrow_mut().push("force push")
+                });
+            });
+            let cx = cx.add_empty_window();
+            let menu = cx.update(|window, cx| {
+                ContextMenu::build(window, cx, |menu, _, _| sync_menu_entries(menu))
+            });
+
+            menu.update_in(cx, |menu, window, cx| {
+                menu.select_first(&menu::SelectFirst, window, cx);
+                menu.confirm(&menu::Confirm, window, cx);
+            });
+            assert_eq!(*dispatched.borrow(), ["fetch"]);
+
+            let menu = cx.update(|window, cx| {
+                ContextMenu::build(window, cx, |menu, _, _| sync_menu_entries(menu))
+            });
+            menu.update_in(cx, |menu, window, cx| {
+                menu.select_last(window, cx);
+                menu.confirm(&menu::Confirm, window, cx);
+            });
+            assert_eq!(*dispatched.borrow(), ["fetch", "force push"]);
+        }
 
         #[test]
         fn only_a_button_with_something_to_do_is_primary() {

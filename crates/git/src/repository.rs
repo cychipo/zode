@@ -30,6 +30,7 @@ use std::{
     future,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 use sum_tree::MapSeekTarget;
 use thiserror::Error;
@@ -274,6 +275,8 @@ pub struct Worktree {
     pub sha: SharedString,
     pub is_main: bool,
     pub is_bare: bool,
+    /// The checkout directory is gone, so `git worktree prune` would drop the entry.
+    pub is_prunable: bool,
 }
 
 /// Describes how a new worktree should choose or create its checked-out HEAD.
@@ -369,6 +372,7 @@ pub fn parse_worktrees_from_str<T: AsRef<str>>(raw_worktrees: T) -> Vec<Worktree
         let mut ref_name = None;
 
         let mut is_bare = false;
+        let mut is_prunable = false;
 
         for line in entry.lines() {
             let line = line.trim();
@@ -383,8 +387,10 @@ pub fn parse_worktrees_from_str<T: AsRef<str>>(raw_worktrees: T) -> Vec<Worktree
                 ref_name = Some(rest.to_string());
             } else if line == "bare" {
                 is_bare = true;
+            } else if line == "prunable" || line.starts_with("prunable ") {
+                is_prunable = true;
             }
-            // Ignore other lines: detached, locked, prunable, etc.
+            // Ignore other lines: detached, locked, etc.
         }
 
         if let (Some(path), Some(sha)) = (path, sha) {
@@ -394,6 +400,7 @@ pub fn parse_worktrees_from_str<T: AsRef<str>>(raw_worktrees: T) -> Vec<Worktree
                 sha: sha.into(),
                 is_main: is_first,
                 is_bare,
+                is_prunable,
             });
             is_first = false;
         }
@@ -464,15 +471,44 @@ impl UpstreamTracking {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemoteCommandOutput {
     pub stdout: String,
     pub stderr: String,
+    /// `None` when the command was killed by a signal, or when the peer that ran it predates the
+    /// field.
+    pub exit_status: Option<i32>,
+    /// How long the command ran. `None` when the peer that ran it predates the field.
+    pub duration: Option<Duration>,
 }
 
 impl RemoteCommandOutput {
     pub fn is_empty(&self) -> bool {
         self.stdout.is_empty() && self.stderr.is_empty()
+    }
+
+    /// The run's exit status and duration in the shape the remote protocol carries them.
+    pub fn run_to_proto(&self) -> (Option<i32>, Option<u64>) {
+        let duration_ms = self
+            .duration
+            .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
+        (self.exit_status, duration_ms)
+    }
+
+    /// Rebuilds an output from a protocol response. Fields an older peer did not send stay
+    /// `None`.
+    pub fn from_proto(
+        stdout: String,
+        stderr: String,
+        exit_status: Option<i32>,
+        duration_ms: Option<u64>,
+    ) -> Self {
+        Self {
+            stdout,
+            stderr,
+            exit_status,
+            duration: duration_ms.map(Duration::from_millis),
+        }
     }
 }
 
@@ -3877,6 +3913,7 @@ async fn run_git_command(
     mut command: util::command::Command,
     executor: BackgroundExecutor,
 ) -> Result<RemoteCommandOutput> {
+    let started = Instant::now();
     if env.contains_key("GIT_ASKPASS") {
         let git_process = command.spawn()?;
         let output = git_process.output().await?;
@@ -3888,6 +3925,8 @@ async fn run_git_command(
         Ok(RemoteCommandOutput {
             stdout: String::from_utf8_lossy(&output.stdout).to_string(),
             stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+            exit_status: output.status.code(),
+            duration: Some(started.elapsed()),
         })
     } else {
         let ask_pass = AskPassSession::new(executor, ask_pass).await?;
@@ -3897,13 +3936,14 @@ async fn run_git_command(
             .env("SSH_ASKPASS_REQUIRE", "force");
         let git_process = command.spawn()?;
 
-        run_askpass_command(ask_pass, git_process).await
+        run_askpass_command(ask_pass, git_process, started).await
     }
 }
 
 async fn run_askpass_command(
     mut ask_pass: AskPassSession,
     git_process: util::command::Child,
+    started: Instant,
 ) -> anyhow::Result<RemoteCommandOutput> {
     select_biased! {
         result = ask_pass.run().fuse() => {
@@ -3926,6 +3966,8 @@ async fn run_askpass_command(
             Ok(RemoteCommandOutput {
                 stdout: String::from_utf8_lossy(&output.stdout).to_string(),
                 stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+                exit_status: output.status.code(),
+                duration: Some(started.elapsed()),
             })
         }
     }
@@ -5374,6 +5416,16 @@ mod tests {
             Some("refs/heads/prunable-branch".into())
         );
         assert!(!result[2].is_main);
+        assert!(!result[0].is_prunable);
+        assert!(!result[1].is_prunable);
+        assert!(result[2].is_prunable);
+
+        // Newer git appends the reason to the `prunable` line.
+        let input = "worktree /home/user/gone\nHEAD 789aaa\nbranch refs/heads/gone\n\
+                     prunable gitdir file points to non-existent location\n\n";
+        let result = parse_worktrees_from_str(input);
+        assert_eq!(result.len(), 1);
+        assert!(result[0].is_prunable);
 
         // Leading/trailing whitespace on lines should be tolerated
         let input =

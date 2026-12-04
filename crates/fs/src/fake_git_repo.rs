@@ -611,6 +611,7 @@ impl GitRepository for FakeGitRepository {
                     sha: head_sha.into(),
                     is_main: true,
                     is_bare: false,
+                    is_prunable: false,
                 };
                 (main_wt, state.refs.clone())
             })?;
@@ -644,12 +645,15 @@ impl GitRepository for FakeGitRepository {
                         .map(PathBuf::from)
                         .unwrap_or_default();
 
+                    // Real git marks an entry prunable when its checkout directory is gone.
+                    let is_prunable = !fs.is_dir(&worktree_path).await;
                     all.push(Worktree {
                         path: worktree_path,
                         ref_name: ref_name.map(Into::into),
                         sha: sha.into(),
                         is_main: false,
                         is_bare: false,
+                        is_prunable,
                     });
                 }
             }
@@ -1197,10 +1201,7 @@ impl GitRepository for FakeGitRepository {
                     state.refs.insert(destination.to_string(), commit);
                 }
             }
-            Ok(git::repository::RemoteCommandOutput {
-                stdout: String::new(),
-                stderr: String::new(),
-            })
+            Ok(git::repository::RemoteCommandOutput::default())
         })
     }
 

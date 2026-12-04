@@ -154,7 +154,7 @@ impl GitPanel {
                     .line_clamp(1)
                     .hover(|s| s.bg(cx.theme().colors().element_hover))
                     .child(
-                        Label::new(commit.subject.clone())
+                        Label::new(format!("Last: {}", commit.subject))
                             .size(LabelSize::Small)
                             .color(Color::Muted)
                             .truncate(),

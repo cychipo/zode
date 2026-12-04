@@ -162,7 +162,14 @@ impl BranchPanel {
             let output = repo
                 .update(cx, |repo, cx| repo.fetch(FetchOptions::All, askpass, cx))
                 .await??;
-            report_success(panel, workspace, RemoteAction::Fetch(None), output, cx);
+            report_success(
+                panel,
+                workspace,
+                &repo,
+                RemoteAction::Fetch(None),
+                output,
+                cx,
+            );
             Ok(())
         })
     }
@@ -250,6 +257,7 @@ impl BranchPanel {
                     report_success(
                         panel,
                         workspace,
+                        &repo,
                         RemoteAction::Push(
                             branch_name.into(),
                             git::repository::Remote {
@@ -282,6 +290,7 @@ impl BranchPanel {
             report_success(
                 panel,
                 workspace,
+                &repo,
                 RemoteAction::Push(
                     branch_name.into(),
                     git::repository::Remote {
@@ -336,6 +345,7 @@ impl BranchPanel {
 fn report_success(
     panel: gpui::WeakEntity<BranchPanel>,
     workspace: gpui::WeakEntity<workspace::Workspace>,
+    repository: &Entity<Repository>,
     action: RemoteAction,
     output: git::repository::RemoteCommandOutput,
     cx: &mut gpui::AsyncApp,
@@ -345,7 +355,8 @@ fn report_success(
     };
     panel
         .update(cx, |_, cx| {
-            show_remote_output(workspace, action, output, cx);
+            let repository_name = repository.read(cx).display_name();
+            show_remote_output(workspace, action, output, Some(repository_name), cx);
         })
         .ok();
 }

@@ -23,6 +23,41 @@ pub(super) fn tracking_status_label(upstream: Option<&Upstream>) -> SharedString
     }
 }
 
+/// How the tracking label is coloured: calm when in step, a warning when the remote has commits
+/// this branch lacks, the accent when only local commits are waiting to be pushed.
+pub(super) fn tracking_status_color(upstream: Option<&Upstream>) -> Color {
+    let Some(upstream) = upstream else {
+        return Color::Muted;
+    };
+    match &upstream.tracking {
+        UpstreamTracking::Gone => Color::Warning,
+        UpstreamTracking::Tracked(status) => match (status.ahead, status.behind) {
+            (0, 0) => Color::Success,
+            (_, 0) => Color::Accent,
+            _ => Color::Warning,
+        },
+    }
+}
+
+/// A commit's age in the space a panel row has: `5d ago`, not `5 days ago`.
+pub(super) fn commit_age_label(elapsed_seconds: i64) -> String {
+    const MINUTE: i64 = 60;
+    const HOUR: i64 = 60 * MINUTE;
+    const DAY: i64 = 24 * HOUR;
+    const WEEK: i64 = 7 * DAY;
+    const MONTH: i64 = 30 * DAY;
+    const YEAR: i64 = 365 * DAY;
+    match elapsed_seconds {
+        ..MINUTE => "now".to_string(),
+        ..HOUR => format!("{}m ago", elapsed_seconds / MINUTE),
+        ..DAY => format!("{}h ago", elapsed_seconds / HOUR),
+        ..WEEK => format!("{}d ago", elapsed_seconds / DAY),
+        ..MONTH => format!("{}w ago", elapsed_seconds / WEEK),
+        ..YEAR => format!("{}mo ago", elapsed_seconds / MONTH),
+        _ => format!("{}y ago", elapsed_seconds / YEAR),
+    }
+}
+
 /// A ref name beside a commit: a neutral raised tag with the strong border, the checked-out ref
 /// marked by a check. The graph tab tints its own tags with the colour of the branch's lane, which
 /// this list does not draw, so it has nothing to be tinted by.
@@ -35,6 +70,7 @@ fn render_ref_chip(ref_name: &SharedString, cx: &App) -> impl IntoElement {
     Chip::new(ref_name.clone())
         .label_size(LabelSize::XSmall)
         .truncate()
+        .label_color(Color::Default)
         .bg_color(colors.element_background)
         .border_color(colors.border_focused)
         .when(is_head, |chip| chip.icon(IconName::Check))
@@ -85,12 +121,35 @@ impl GitPanel {
             .active_repository
             .as_ref()
             .and_then(|repo| repo.read(cx).branch.as_ref().map(|b| b.name().to_owned()));
-        let label = match &branch_name {
-            Some(branch) => format!("Commits ({branch})"),
-            None => "Commits".to_string(),
-        };
+        let upstream = self.active_repository.as_ref().and_then(|repo| {
+            repo.read(cx)
+                .branch
+                .as_ref()
+                .and_then(|b| b.upstream.clone())
+        });
+        let tracking_color = tracking_status_color(upstream.as_ref());
 
-        PanelSection::new("git-panel-commits-section", label, expanded)
+        PanelSection::new("git-panel-commits-section", "Commits", expanded)
+            .detail(branch_name.map(|branch| format!("({branch})")))
+            .trailing(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Icon::new(if tracking_color == Color::Success {
+                            IconName::Check
+                        } else {
+                            IconName::CloudDownload
+                        })
+                        .size(IconSize::XSmall)
+                        .color(tracking_color),
+                    )
+                    .child(
+                        Label::new(self.commits_tracking_status_label(cx))
+                            .size(LabelSize::XSmall)
+                            .color(tracking_color)
+                            .single_line(),
+                    ),
+            )
             .on_toggle(cx.listener(|this, _, _, cx| {
                 this.toggle_section(PanelSectionKind::Commits, cx);
             }))
@@ -99,28 +158,7 @@ impl GitPanel {
                 self.render_commits_resize_handle(cx),
             )
             .when(expanded, |section| {
-                section
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .flex_none()
-                            .px_2()
-                            .py_1()
-                            .gap_1()
-                            .child(
-                                Icon::new(IconName::CloudDownload)
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Muted),
-                            )
-                            .child(
-                                Label::new(self.commits_tracking_status_label(cx))
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted)
-                                    .single_line(),
-                            )
-                            .into_any_element(),
-                    )
-                    .child(self.render_commit_rows(cx))
+                section.child(self.render_commit_rows(cx))
             })
             .into_any_element()
     }
@@ -238,14 +276,7 @@ impl GitPanel {
         };
 
         let relative_time = timestamp.map(|timestamp| {
-            let commit_time = OffsetDateTime::from_unix_timestamp(timestamp)
-                .unwrap_or(OffsetDateTime::UNIX_EPOCH);
-            time_format::format_localized_timestamp(
-                commit_time,
-                OffsetDateTime::now_utc(),
-                time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC),
-                time_format::TimestampFormat::Relative,
-            )
+            commit_age_label(OffsetDateTime::now_utc().unix_timestamp() - timestamp)
         });
 
         let workspace = self.workspace.clone();
@@ -318,7 +349,7 @@ impl GitPanel {
                             })
                             .child(
                                 Label::new(subject)
-                                    .size(LabelSize::Small)
+                                    .size(LabelSize::Default)
                                     .color(subject_color)
                                     .single_line()
                                     .truncate(),
@@ -338,29 +369,13 @@ impl GitPanel {
             .into_any_element()
     }
 
-    /// The section's top rule, with a hit area straddling it so the boundary itself is grabbable.
-    fn render_commits_resize_handle(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("commits-section-resize-container")
-            .relative()
-            .w_full()
-            .flex_none()
-            .h(px(1.))
-            .bg(cx.theme().colors().border)
-            .child(
-                div()
-                    .id("commits-section-resize-handle")
-                    .absolute()
-                    .top(px(-3.))
-                    .w_full()
-                    .h(px(7.))
-                    .cursor_row_resize()
-                    .block_mouse_except_scroll()
-                    .on_drag(DraggedCommitsSectionHandle, |_, _, _, cx| {
-                        cx.new(|_| gpui::Empty)
-                    }),
-            )
-            .into_any_element()
+    /// The seam above the section, grabbable along its whole strip.
+    fn render_commits_resize_handle(&self, _cx: &mut Context<Self>) -> AnyElement {
+        section_resize_handle(
+            "commits-section-resize-handle",
+            self.commits_resize_drag_start.is_some(),
+            DraggedCommitsSectionHandle,
+        )
     }
 
     pub(super) fn resize_commits_section(

@@ -17,6 +17,7 @@ mod bracket_colorization;
 mod clangd_ext;
 pub mod code_context_menus;
 mod diff_style;
+mod diff_view_style_toggle;
 pub mod display_map;
 mod document_colors;
 mod document_symbols;
@@ -58,6 +59,7 @@ mod signature_help;
 pub mod test;
 
 pub(crate) use actions::*;
+pub use diff_view_style_toggle::diff_view_style_toggle;
 pub use display_map::{
     ChunkRenderer, ChunkRendererContext, DisplayPoint, FoldPlaceholder, HighlightKey,
     SemanticTokenHighlight,
@@ -75,7 +77,6 @@ pub use element::{
 pub use git::blame::BlameRenderer;
 pub use hover_popover::hover_markdown_style;
 pub use inlays::Inlay;
-pub use items::MAX_TAB_TITLE_LEN;
 pub use linked_editing_ranges::LinkedEdits;
 pub use lsp::CompletionContext;
 pub use lsp_ext::lsp_tasks;

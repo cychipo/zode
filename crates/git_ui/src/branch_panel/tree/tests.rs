@@ -35,6 +35,7 @@ fn worktree(path: &str, branch: Option<&str>, is_main: bool) -> GitWorktree {
         sha: "abc123".into(),
         is_main,
         is_bare: false,
+        is_prunable: false,
     }
 }
 
@@ -657,6 +658,7 @@ mod stable_across_checkouts {
             sha: "sha".into(),
             is_main,
             is_bare: false,
+            is_prunable: false,
         }
     }
 

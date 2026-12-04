@@ -771,6 +771,7 @@ mod tests {
                 sha: Default::default(),
                 is_main,
                 is_bare: false,
+                is_prunable: false,
             }
         }
 
