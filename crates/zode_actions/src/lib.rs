@@ -526,25 +526,21 @@ pub mod agent {
     use schemars::JsonSchema;
     use serde::{Deserialize, Serialize};
 
-    /// Which face of an agent to show.
+    /// Which face of an agent to open.
     ///
-    /// Both faces show the same running CLI: the agent always runs in its
-    /// terminal, and switching between them never restarts it.
-    ///
-    /// Serialized into the workspace database by name. An earlier build stored
-    /// a `"chat"` mode for an interface that no longer exists; such a row
-    /// restores as `Terminal`, never as `Ui`, because the two are unrelated.
+    /// One variant, kept as an enum because it is part of the agent actions'
+    /// arguments, which keymaps name with serde. The workspace database does not
+    /// go through serde: it stores the mode's name, and `agent_ui` maps any name
+    /// it no longer knows, from a build that had a second mode, back to
+    /// `Terminal`.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(rename_all = "snake_case")]
     pub enum AgentViewMode {
-        /// The agent's own CLI, in its terminal.
+        /// A terminal session running the CLI the user installed. The agent's
+        /// interface is that CLI's, and this editor does not draw a second one
+        /// over it.
         #[default]
         Terminal,
-        /// A chat view drawn from the transcript the CLI writes, with an input
-        /// box that types into the same terminal. Falls back to the terminal
-        /// whenever the CLI is waiting on something only the terminal shows,
-        /// and is available only where that transcript can be read.
-        Ui,
     }
 
     /// Whether a launch was asked to skip the agent's permission prompts,
@@ -634,12 +630,6 @@ pub mod agent {
             /// another face of the same feature, and a namespace exists to group
             /// what a user would look for together.
             ToggleHistory,
-            /// Switches the agent tab between its terminal and its chat view.
-            ///
-            /// The agent keeps running in its terminal either way; only what is
-            /// drawn changes. Available for Claude Code sessions on this
-            /// machine.
-            ToggleViewMode,
         ]
     );
 }

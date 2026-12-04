@@ -255,6 +255,11 @@ impl LabelCommon for Label {
         self
     }
 
+    fn data_font(mut self, cx: &App) -> Self {
+        self.base = self.base.data_font(cx);
+        self
+    }
+
     /// Styles the label to look like inline code.
     fn inline_code(mut self, cx: &App) -> Self {
         self.base = self.base.inline_code(cx);

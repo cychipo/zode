@@ -11,8 +11,7 @@ use crate::{
 use anyhow::Context as _;
 use collections::HashMap;
 use editor::{
-    Anchor, Editor, EditorEvent, EditorSettings, MAX_TAB_TITLE_LEN, MultiBuffer, PathKey,
-    SelectionEffects,
+    Anchor, Editor, EditorEvent, EditorSettings, MultiBuffer, PathKey, SelectionEffects,
     actions::{Backtab, FoldAll, SelectAll, Tab, UnfoldAll},
     items::active_match_index,
     multibuffer_context_lines,
@@ -43,8 +42,8 @@ use std::{
 };
 use ui::design_metrics::search as metrics;
 use ui::{
-    CommonAnimationExt, IconButtonShape, KeyBinding, Toggleable, Tooltip, prelude::*,
-    utils::SearchInputWidth,
+    CommonAnimationExt, IconButtonShape, KeyBinding, Toggleable, Tooltip, brand_text_secondary,
+    prelude::*, utils::SearchInputWidth,
 };
 use util::{ResultExt as _, paths::PathMatcher, rel_path::RelPath};
 use workspace::{
@@ -95,6 +94,10 @@ fn split_glob_patterns(text: &str) -> Vec<&str> {
     patterns.push(&text[pattern_start..]);
     patterns
 }
+
+/// The tab title also feeds the tooltip, the tab switcher and workspace titles,
+/// none of which clip by width, so the text itself is bounded.
+const MAX_TAB_TITLE_CHARS: usize = 256;
 
 #[derive(Default)]
 struct ActiveSettings(HashMap<WeakEntity<Project>, ProjectSearchSettings>);
@@ -621,8 +624,7 @@ impl Item for ProjectSearchView {
             .as_ref()
             .map(|query| {
                 let query = query.replace('\n', "");
-                let query_text = util::truncate_and_trailoff(&query, MAX_TAB_TITLE_LEN);
-                query_text.into()
+                SharedString::from(util::truncate_and_trailoff(&query, MAX_TAB_TITLE_CHARS))
             });
 
         last_query
@@ -1686,18 +1688,43 @@ impl ProjectSearchView {
 
     fn landing_text_minor(&self, cx: &App) -> impl IntoElement {
         let focus_handle = self.focus_handle.clone();
+        let colors = cx.theme().colors();
+        let (border, fill, hover_fill) = (
+            colors.border,
+            colors.panel_background,
+            colors.ghost_element_hover,
+        );
+        let label_color = Color::Custom(brand_text_secondary(cx));
         let option = |id: &'static str,
                       label: &'static str,
                       icon: IconName,
                       action: &dyn Action,
                       on_click: fn(&mut Window, &mut App)| {
-            Button::new(id, label)
-                .style(ButtonStyle::Outlined)
-                .size(ButtonSize::Medium)
-                .label_size(LabelSize::Small)
-                .full_width()
-                .start_icon(Icon::new(icon).size(IconSize::Small))
-                .key_binding(KeyBinding::for_action_in(action, &focus_handle, cx))
+            h_flex()
+                .id(id)
+                .debug_selector(|| format!("search-landing-option-{id}"))
+                .w_full()
+                .justify_between()
+                .gap(rems_from_px(8.))
+                .px(rems_from_px(10.))
+                .py(rems_from_px(6.))
+                .rounded(rems_from_px(8.))
+                .border_1()
+                .border_color(border)
+                .bg(fill)
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover_fill))
+                .child(
+                    h_flex()
+                        .gap(rems_from_px(8.))
+                        .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+                        .child(Label::new(label).size(LabelSize::Small).color(label_color)),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| format!("search-landing-shortcut-{id}"))
+                        .child(KeyBinding::for_action_in(action, &focus_handle, cx)),
+                )
                 .on_click(move |_event, window, cx| on_click(window, cx))
         };
         v_flex()
@@ -1750,12 +1777,10 @@ impl ProjectSearchView {
             )
     }
 
-    fn border_color_for(&self, panel: InputPanel, cx: &App) -> Hsla {
-        if self.panels_with_errors.contains_key(&panel) {
-            Color::Error.color(cx)
-        } else {
-            cx.theme().colors().border
-        }
+    fn error_border_for(&self, panel: InputPanel, cx: &App) -> Option<Hsla> {
+        self.panels_with_errors
+            .contains_key(&panel)
+            .then(|| Color::Error.color(cx))
     }
 
     fn move_focus_to_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2163,10 +2188,22 @@ impl Render for ProjectSearchBar {
         let input_width = SearchInputWidth::calc_width(container_width);
 
         let input_base_styles = |panel: InputPanel| {
-            input_base_styles(search.border_color_for(panel, cx), |div| match panel {
-                InputPanel::Query | InputPanel::Replacement => div.w(input_width),
-                InputPanel::Include | InputPanel::Exclude => div.flex_grow(),
-            })
+            let editor = match panel {
+                InputPanel::Query => &search.query_editor,
+                InputPanel::Replacement => &search.replacement_editor,
+                InputPanel::Include => &search.included_files_editor,
+                InputPanel::Exclude => &search.excluded_files_editor,
+            };
+            let focused = editor.focus_handle(cx).is_focused(window);
+            input_base_styles(
+                search.error_border_for(panel, cx),
+                focused,
+                cx,
+                |div| match panel {
+                    InputPanel::Query | InputPanel::Replacement => div.w(input_width),
+                    InputPanel::Include | InputPanel::Exclude => div.flex_grow(),
+                },
+            )
         };
         let theme_colors = cx.theme().colors();
         let project_search = search.entity.read(cx);
@@ -5451,6 +5488,110 @@ pub mod tests {
             );
             let query_text = search_view.query_editor.read(cx).text(cx);
             assert_eq!(query_text, "Uppercase_Query");
+        });
+    }
+
+    /// The landing page lists the search options as rows with the shortcut at the
+    /// right end, not as centred buttons with the shortcut after the label.
+    #[gpui::test]
+    async fn the_landing_options_are_rows_with_their_shortcut_at_the_right(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(path!("/dir"), json!({ "one.rs": "" })).await;
+        let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+        let window =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window
+            .read_with(cx, |mw, _| mw.workspace().clone())
+            .unwrap();
+        let search = cx.new(|cx| ProjectSearch::new(project.clone(), cx));
+        let search_view = cx.add_window(|window, cx| {
+            ProjectSearchView::new(workspace.downgrade(), search.clone(), window, cx, None)
+        });
+        let cx = &mut VisualTestContext::from_window(search_view.into(), cx);
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(16.0.into());
+                });
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        for id in ["filter-paths", "regex", "match-case"] {
+            let row = cx
+                .debug_bounds(Box::leak(
+                    format!("search-landing-option-{id}").into_boxed_str(),
+                ))
+                .unwrap_or_else(|| panic!("option {id} is drawn as a row"));
+            let shortcut = cx
+                .debug_bounds(Box::leak(
+                    format!("search-landing-shortcut-{id}").into_boxed_str(),
+                ))
+                .unwrap_or_else(|| panic!("option {id} has a shortcut slot"));
+            // 1px border plus 10px of padding.
+            assert_eq!(row.right() - shortcut.right(), px(11.), "{id}");
+        }
+    }
+
+    #[gpui::test]
+    async fn test_tab_title_is_capped_by_characters_and_not_by_width(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(path!("/dir"), json!({ "one.rs": "const ONE: usize = 1;" }))
+            .await;
+        let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |mw, _| mw.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            ProjectSearchView::new_search(workspace, &workspace::NewSearch, window, cx)
+        });
+        let Some(search_view) = cx.read(|cx| {
+            workspace
+                .read(cx)
+                .active_pane()
+                .read(cx)
+                .active_item()
+                .and_then(|item| item.downcast::<ProjectSearchView>())
+        }) else {
+            panic!("Search view expected to appear after new search event trigger")
+        };
+
+        let query = "a query that is a good deal longer than twenty-four characters";
+        search_view.update(cx, |search_view, cx| {
+            search_view.entity.update(cx, |model, _| {
+                model.last_search_query_text = Some(format!("{query}\n"));
+            });
+        });
+        cx.read(|cx| {
+            assert_eq!(
+                Item::tab_content_text(search_view.read(cx), 0, cx).as_ref(),
+                query,
+                "the tab names the whole query; the strip does the shortening"
+            );
+        });
+
+        let long_query = "q".repeat(300);
+        search_view.update(cx, |search_view, cx| {
+            search_view.entity.update(cx, |model, _| {
+                model.last_search_query_text = Some(long_query.clone());
+            });
+        });
+        cx.read(|cx| {
+            let title = Item::tab_content_text(search_view.read(cx), 0, cx);
+            assert_eq!(
+                title.as_ref(),
+                format!("{}…", "q".repeat(MAX_TAB_TITLE_CHARS)),
+                "the title text also feeds the tooltip and tab switcher, so it is capped"
+            );
         });
     }
 

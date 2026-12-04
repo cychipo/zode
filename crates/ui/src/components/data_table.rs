@@ -4,11 +4,12 @@ use crate::{
     AnyElement, App, Button, ButtonCommon as _, ButtonStyle, Color, Component, ComponentScope,
     Context, Div, DraggedColumn, ElementId, FixedWidth as _, FluentBuilder as _, HeaderResizeInfo,
     Indicator, InteractiveElement, IntoElement, ParentElement, Pixels, RESIZE_DIVIDER_WIDTH,
-    RedistributableColumnsState, RegisterComponent, RenderOnce, ScrollAxes, ScrollableHandle,
-    Scrollbars, SharedString, StatefulInteractiveElement, Styled, StyledExt as _, StyledTypography,
-    TableResizeBehavior, Window, WithScrollbar, bind_redistributable_columns, div,
-    example_group_with_title, h_flex, px, rems_from_px, render_column_resize_divider,
-    render_redistributable_columns_resize_handles, single_example,
+    RedistributableColumnsState, RegisterComponent, RenderOnce, ResizeDividerVisibility,
+    ScrollAxes, ScrollableHandle, Scrollbars, SharedString, StatefulInteractiveElement, Styled,
+    StyledExt as _, StyledTypography, TableResizeBehavior, Window, WithScrollbar,
+    bind_redistributable_columns, div, example_group_with_title, h_flex, px, rems_from_px,
+    render_column_resize_divider, render_redistributable_columns_resize_handles_with,
+    single_example,
     table_row::{IntoTableRow as _, TableRow},
     v_flex,
 };
@@ -341,6 +342,7 @@ pub struct Table {
     show_row_hover: bool,
     cell_borders: bool,
     flush_cells: bool,
+    fill_last_column: bool,
     row_height: Option<f32>,
     headers: Option<TableRow<AnyElement>>,
     rows: TableContents,
@@ -364,6 +366,7 @@ impl Table {
             show_row_hover: true,
             cell_borders: false,
             flush_cells: false,
+            fill_last_column: false,
             row_height: None,
             headers: None,
             rows: TableContents::Vec(Vec::new()),
@@ -454,6 +457,13 @@ impl Table {
         self
     }
 
+    /// Lets the last column take whatever width the columns leave, so a table with
+    /// fixed or resizable column widths still reaches the right edge of its container.
+    pub fn fill_last_column(mut self) -> Self {
+        self.fill_last_column = true;
+        self
+    }
+
     /// The least height of a row, in design pixels, so that every row of a list
     /// sits on the same beat. Left unset, a row is as tall as its content.
     pub fn row_height(mut self, height: f32) -> Self {
@@ -518,6 +528,11 @@ impl Table {
         self
     }
 
+    /// Wraps each body row, to attach a click handler or mark the cursor row.
+    ///
+    /// Mark the cursor row with [`inset_ring`](crate::inset_ring) rather than a
+    /// border: a border takes room, so the row's cells would be 2px narrower than
+    /// their header's.
     pub fn map_row(
         mut self,
         callback: impl Fn((usize, Stateful<Div>), &mut Window, &mut App) -> AnyElement + 'static,
@@ -610,14 +625,17 @@ pub fn render_table_row(
             .zip(column_widths.into_vec())
             .enumerate()
             .map(|(column_index, (cell, width))| {
+                let fills_row = table_context.fill_last_column && column_index + 1 == cols;
                 if table_context.disable_base_cell_style {
                     div()
                         .when_some(width, |this, width| this.w(width))
                         .when(width.is_none(), |this| this.flex_1())
+                        .when(fills_row, |this| this.flex_grow())
                         .overflow_hidden()
                         .child(cell)
                 } else {
                     base_cell_style_text(width, table_context.use_ui_font, cx)
+                        .when(fills_row, |this| this.flex_grow())
                         .py_0p5()
                         .when(table_context.flush_cells, |cell| cell.px_0())
                         .when(cell_borders, |cell| {
@@ -680,6 +698,10 @@ pub fn render_table_header(
                 .zip(column_widths.into_vec())
                 .map(|((header_idx, h), width)| {
                     base_cell_style(width)
+                        .when(
+                            table_context.fill_last_column && header_idx + 1 == cols,
+                            |cell| cell.flex_grow(),
+                        )
                         .when(table_context.use_ui_font, |cell| cell.text_ui_xs(cx))
                         .py_0p5()
                         .when(cell_borders && header_idx + 1 < cols, |cell| {
@@ -712,6 +734,7 @@ pub struct TableRenderContext {
     pub show_row_hover: bool,
     pub cell_borders: bool,
     pub flush_cells: bool,
+    pub fill_last_column: bool,
     pub row_height: Option<f32>,
     pub total_row_count: usize,
     pub column_widths: Option<TableRow<Length>>,
@@ -728,6 +751,7 @@ impl TableRenderContext {
             show_row_hover: table.show_row_hover,
             cell_borders: table.cell_borders,
             flush_cells: table.flush_cells,
+            fill_last_column: table.fill_last_column,
             row_height: table.row_height,
             total_row_count: table.rows.len(),
             column_widths: table.column_width_config.widths_to_render(cx),
@@ -744,6 +768,7 @@ impl TableRenderContext {
             show_row_hover: true,
             cell_borders: false,
             flush_cells: false,
+            fill_last_column: false,
             row_height: None,
             total_row_count: 0,
             column_widths,
@@ -756,6 +781,8 @@ impl TableRenderContext {
 
 fn render_resize_handles_resizable(
     columns_state: &Entity<ResizableColumnsState>,
+    visibility: ResizeDividerVisibility,
+    fill_last_column: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -770,7 +797,13 @@ fn render_resize_handles_resizable(
     let mut dividers: Vec<AnyElement> = Vec::with_capacity(n_cols);
     let mut accumulated_px = px(0.);
 
-    for col_idx in 0..n_cols {
+    // A last column that fills the container has no edge of its own to drag.
+    let dividers_to_draw = if fill_last_column {
+        n_cols.saturating_sub(1)
+    } else {
+        n_cols
+    };
+    for col_idx in 0..dividers_to_draw {
         let col_width_px = widths[col_idx].to_pixels(rem_size);
         accumulated_px = accumulated_px + col_width_px;
 
@@ -798,6 +831,7 @@ fn render_resize_handles_resizable(
                 divider,
                 col_idx,
                 resize_behavior[col_idx].is_resizable(),
+                visibility,
                 entity_id,
                 on_reset,
                 None,
@@ -843,14 +877,20 @@ impl RenderOnce for Table {
             None
         };
 
+        let divider_visibility = if self.cell_borders {
+            ResizeDividerVisibility::Always
+        } else {
+            ResizeDividerVisibility::OnHover
+        };
         let (redistributable_entity, resizable_entity, resize_handles) =
             if let Some(_) = interaction_state.as_ref() {
                 match &self.column_width_config {
                     ColumnWidthConfig::Redistributable { columns_state, .. } => (
                         Some(columns_state.clone()),
                         None,
-                        Some(render_redistributable_columns_resize_handles(
+                        Some(render_redistributable_columns_resize_handles_with(
                             columns_state,
+                            divider_visibility,
                             window,
                             cx,
                         )),
@@ -858,7 +898,13 @@ impl RenderOnce for Table {
                     ColumnWidthConfig::Resizable(entity) => (
                         None,
                         Some(entity.clone()),
-                        Some(render_resize_handles_resizable(entity, window, cx)),
+                        Some(render_resize_handles_resizable(
+                            entity,
+                            divider_visibility,
+                            self.fill_last_column,
+                            window,
+                            cx,
+                        )),
                     ),
                     _ => (None, None, None),
                 }
@@ -870,6 +916,8 @@ impl RenderOnce for Table {
 
         let table = div()
             .when_some(table_width, |this, width| this.w(width))
+            .when(self.fill_last_column, |this| this.min_w_full())
+            .relative()
             .h_full()
             .v_flex()
             .when_some(self.headers.take(), |this, headers| {
@@ -893,12 +941,8 @@ impl RenderOnce for Table {
                 })
             })
             .child({
-                let content = div()
-                    .flex_grow()
-                    .w_full()
-                    .relative()
-                    .overflow_hidden()
-                    .map(|parent| match self.rows {
+                let content = div().flex_grow().w_full().relative().overflow_hidden().map(
+                    |parent| match self.rows {
                         TableContents::Vec(items) => {
                             parent.children(items.into_iter().enumerate().map(|(index, row)| {
                                 div().child(render_table_row(
@@ -969,11 +1013,14 @@ impl RenderOnce for Table {
                             .flex_grow()
                             .with_sizing_behavior(ListSizingBehavior::Auto),
                         ),
-                    })
-                    .when_some(resize_handles, |parent, handles| parent.child(handles));
+                    },
+                );
 
                 content.into_any_element()
             })
+            // Over the header as well as the body, so a column edge can be grabbed
+            // from either.
+            .when_some(resize_handles, |this, handles| this.child(handles))
             .when_some(
                 no_rows_rendered
                     .then_some(self.empty_table_callback)

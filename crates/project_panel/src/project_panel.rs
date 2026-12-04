@@ -1215,6 +1215,7 @@ impl ProjectPanel {
             let entity = cx.entity();
             let context_menu = ContextMenu::build(window, cx, |menu, _, cx| {
                 menu.context(self.focus_handle.clone()).map(|menu| {
+                    let menu = style_explorer_menu(menu);
                     if is_read_only {
                         menu.when(is_dir, |menu| {
                             menu.action("Search Inside", Box::new(NewSearchInDirectory))
@@ -7682,6 +7683,14 @@ fn git_status_indicator(git_status: GitSummary) -> Option<(&'static str, Color)>
         return Some(("A", Color::Created));
     }
     None
+}
+
+/// The Explorer menu as the ContextMenus board draws it: 28px rows whose text
+/// starts after a check column every row keeps, at least 280px wide.
+fn style_explorer_menu(menu: ContextMenu) -> ContextMenu {
+    menu.min_width(rems_from_px(280.).into())
+        .row_height(28.)
+        .reserve_check_column(true)
 }
 
 #[cfg(test)]

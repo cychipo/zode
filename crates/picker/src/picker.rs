@@ -2,6 +2,7 @@ mod footer_bar;
 mod head;
 pub mod highlighted_match_with_paths;
 pub mod popover_menu;
+mod search_input_row;
 
 use anyhow::Result;
 
@@ -14,6 +15,7 @@ use gpui::{
 };
 use head::Head;
 use schemars::JsonSchema;
+pub use search_input_row::SearchInputRow;
 use serde::Deserialize;
 use std::{
     cell::Cell, cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc, time::Duration,
@@ -23,7 +25,8 @@ use ui::{
     Color, Divider, DocumentationAside, DocumentationSide, ElevationIndex, Label, ListItem,
     ListItemSpacing, ScrollAxes, Scrollbars, WithScrollbar, prelude::*, utils::WithRemSize, v_flex,
 };
-use ui_input::{ErasedEditor, ErasedEditorEvent};
+pub use ui_input::ErasedEditor;
+use ui_input::ErasedEditorEvent;
 use workspace::{ModalView, item::Settings};
 use zode_actions::editor::{MoveDown, MoveUp};
 
@@ -200,6 +203,11 @@ pub trait PickerDelegate: Sized + 'static {
     /// UI font; the row grows with the UI font from there.
     fn editor_row_height(&self) -> Pixels {
         px(36.)
+    }
+
+    /// Space above the first row and below the last, in design pixels.
+    fn list_padding(&self) -> Pixels {
+        px(4.)
     }
 
     /// The corner radius of the modal the picker is drawn in.
@@ -852,7 +860,7 @@ impl<D: PickerDelegate> Picker<D> {
                 el.with_width_from_item(Some(widest_item))
             })
             .flex_grow()
-            .py_1()
+            .py(rems_from_px(self.delegate.list_padding().as_f32()))
             .track_scroll(&scroll_handle)
             .into_any_element(),
             ElementContainer::List(state) => list(

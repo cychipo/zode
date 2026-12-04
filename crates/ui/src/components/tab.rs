@@ -43,6 +43,7 @@ pub struct Tab {
     close_side: TabCloseSide,
     start_slot: Option<AnyElement>,
     end_slot: Option<AnyElement>,
+    compact: bool,
     children: SmallVec<[AnyElement; 2]>,
 }
 
@@ -58,8 +59,15 @@ impl Tab {
             close_side: TabCloseSide::End,
             start_slot: None,
             end_slot: None,
+            compact: false,
             children: SmallVec::new(),
         }
+    }
+
+    /// A 26-high pill for a [`TabBar::compact`](crate::TabBar::compact).
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
     }
 
     pub fn position(mut self, position: TabPosition) -> Self {
@@ -188,13 +196,36 @@ impl RenderOnce for Tab {
         // Half the gap between tabs on each side, so neighbours sit `GAP` apart and
         // the first one still clears the bar's edge.
         let inset = px(metrics::GAP / 2.);
+        let compact = self.compact;
+        let (pill_height, pill_radius, pill_gap) = if compact {
+            (
+                px(metrics::COMPACT_HEIGHT),
+                px(metrics::COMPACT_RADIUS),
+                px(metrics::CONTENT_GAP),
+            )
+        } else {
+            (px(metrics::HEIGHT), TAB_CORNER_RADIUS, px(metrics::GAP))
+        };
+        let (leading_padding, trailing_padding) = if compact {
+            (
+                px(metrics::COMPACT_PADDING),
+                px(metrics::COMPACT_PADDING - if has_end_slot { 4. } else { 0. }),
+            )
+        } else {
+            (px(leading_padding), px(trailing_padding))
+        };
         self.div
-            .h(Tab::container_height(cx))
+            .h(if compact {
+                px(metrics::COMPACT_BAR_HEIGHT)
+            } else {
+                Tab::container_height(cx)
+            })
             .flex()
             .items_center()
             .flex_none()
-            .px(inset)
-            .when(self.position == TabPosition::First, |this| {
+            // A compact bar spaces its tabs itself.
+            .when(!compact, |this| this.px(inset))
+            .when(self.position == TabPosition::First && !compact, |this| {
                 this.pl(inset * 2.)
             })
             .cursor_pointer()
@@ -202,11 +233,16 @@ impl RenderOnce for Tab {
                 h_flex()
                     .group("")
                     .relative()
-                    .h(px(metrics::HEIGHT))
-                    .pl(px(leading_padding))
-                    .pr(px(trailing_padding))
-                    .gap(px(metrics::GAP))
-                    .rounded(TAB_CORNER_RADIUS)
+                    .h(pill_height)
+                    .pl(leading_padding)
+                    .pr(trailing_padding)
+                    .gap(pill_gap)
+                    .rounded(pill_radius)
+                    .when(compact, |content| {
+                        content
+                            .text_size(rems_from_px(metrics::COMPACT_TEXT_SIZE))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                    })
                     .border_1()
                     .border_color(colors.border)
                     .bg(colors.fill)
@@ -227,10 +263,7 @@ impl RenderOnce for Tab {
                     .children(self.children)
                     .children(trailing_slot)
                     .when_some(colors.highlight, |content, highlight| {
-                        content.child(crate::inset_top_highlight(
-                            highlight,
-                            TAB_CORNER_RADIUS - px(1.),
-                        ))
+                        content.child(crate::inset_top_highlight(highlight, pill_radius - px(1.)))
                     }),
             )
     }

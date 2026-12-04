@@ -1,4 +1,4 @@
-use crate::design_metrics::overlay;
+use crate::design_metrics::overlay::{self, MENU_MAX_WIDTH};
 use crate::{
     ButtonCommon, ButtonStyle, IconButtonShape, KeyBinding, ListItem, ListSeparator, ListSubHeader,
     Tooltip, brand_text_secondary, prelude::*, utils::WithRemSize,
@@ -49,6 +49,10 @@ pub enum ContextMenuItem {
     /// title, link_label, link_url
     HeaderWithLink(SharedString, SharedString, SharedString), // This could be folded into header
     Label(SharedString),
+    /// A muted line of text between rows; not a row, so it is never selected.
+    Caption(SharedString),
+    /// A line of status text under a rule, drawn in `Color` after a dot.
+    Note(SharedString, Color),
     Entry(ContextMenuEntry),
     CustomEntry {
         entry_render: Box<dyn Fn(&mut Window, &mut App) -> AnyElement>,
@@ -239,6 +243,8 @@ pub struct ContextMenu {
     _on_blur_subscription: Subscription,
     keep_open_on_confirm: bool,
     fixed_width: Option<DefiniteLength>,
+    min_width: Option<DefiniteLength>,
+    reserve_check_column: bool,
     row_height: Option<f32>,
     main_menu: Option<Entity<ContextMenu>>,
     main_menu_observed_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -329,6 +335,8 @@ impl ContextMenu {
                 _on_blur_subscription,
                 keep_open_on_confirm: false,
                 fixed_width: None,
+                min_width: None,
+                reserve_check_column: false,
                 row_height: None,
                 main_menu: None,
                 main_menu_observed_bounds: Rc::new(Cell::new(None)),
@@ -407,6 +415,8 @@ impl ContextMenu {
                     _on_blur_subscription,
                     keep_open_on_confirm: true,
                     fixed_width: None,
+                    min_width: None,
+                    reserve_check_column: false,
                     row_height: None,
                     main_menu: None,
                     main_menu_observed_bounds: Rc::new(Cell::new(None)),
@@ -477,6 +487,8 @@ impl ContextMenu {
                 ),
                 keep_open_on_confirm: false,
                 fixed_width: None,
+                min_width: None,
+                reserve_check_column: false,
                 row_height: None,
                 main_menu: None,
                 main_menu_observed_bounds: Rc::new(Cell::new(None)),
@@ -595,6 +607,15 @@ impl ContextMenu {
     pub fn destructive_entry(mut self) -> Self {
         if let Some(ContextMenuItem::Entry(entry)) = self.items.last_mut() {
             entry.destructive = true;
+        }
+        self
+    }
+
+    /// Puts a leading glyph on the entry added last.
+    pub fn entry_icon(mut self, icon: IconName) -> Self {
+        if let Some(ContextMenuItem::Entry(entry)) = self.items.last_mut() {
+            entry.icon = Some(icon);
+            entry.icon_position = IconPosition::Start;
         }
         self
     }
@@ -1001,8 +1022,40 @@ impl ContextMenu {
         self
     }
 
+    /// Pins the menu to exactly this width and cuts what does not fit. Only for a
+    /// menu whose columns are a fixed grid; anything else wants [`min_width`].
+    ///
+    /// [`min_width`]: Self::min_width
     pub fn fixed_width(mut self, width: DefiniteLength) -> Self {
         self.fixed_width = Some(width);
+        self
+    }
+
+    /// The menu is at least this wide and grows with its longest label, up to
+    /// `MENU_MAX_WIDTH`. Use it for a design width that is a floor; labels are
+    /// cut with `…` only once the cap is reached.
+    pub fn min_width(mut self, width: DefiniteLength) -> Self {
+        self.min_width = Some(width);
+        self
+    }
+
+    /// Reserves a 14px column at the left of every plain row, so rows with and
+    /// without a check mark start their text at the same place.
+    pub fn reserve_check_column(mut self, reserve: bool) -> Self {
+        self.reserve_check_column = reserve;
+        self
+    }
+
+    /// A status line at the foot of the menu under a rule, drawn in `color` after a
+    /// dot. It is text, not a row: it cannot be selected or clicked.
+    pub fn note(mut self, text: impl Into<SharedString>, color: Color) -> Self {
+        self.items.push(ContextMenuItem::Note(text.into(), color));
+        self
+    }
+
+    /// A small muted line between rows that explains what follows. Not a row.
+    pub fn caption(mut self, text: impl Into<SharedString>) -> Self {
+        self.items.push(ContextMenuItem::Caption(text.into()));
         self
     }
 
@@ -1374,6 +1427,8 @@ impl ContextMenu {
                 _on_blur_subscription,
                 keep_open_on_confirm: false,
                 fixed_width: None,
+                min_width: None,
+                reserve_check_column: false,
                 row_height: None,
                 documentation_aside: None,
                 aside_trigger_bounds: Rc::new(RefCell::new(HashMap::default())),
@@ -1539,7 +1594,37 @@ impl ContextMenu {
                     overlay::MENU_ITEM_RADIUS,
                 )
                 .disabled(true)
-                .child(Label::new(label.clone()))
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .debug_selector(|| format!("MENU_LABEL-{}", label))
+                        .child(Label::new(label.clone()).truncate()),
+                )
+                .into_any_element(),
+            ContextMenuItem::Caption(text) => div()
+                .debug_selector(|| format!("MENU_CAPTION-{}", text))
+                .px(rems_from_px(overlay::MENU_ITEM_PADDING_X))
+                .py(rems_from_px(overlay::MENU_CAPTION_PADDING_Y))
+                .child(
+                    Label::new(text.clone())
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted)
+                        .truncate(),
+                )
+                .into_any_element(),
+            ContextMenuItem::Note(text, color) => div()
+                .debug_selector(|| format!("MENU_NOTE-{}", text))
+                .mt(rems_from_px(overlay::MENU_NOTE_MARGIN_TOP))
+                .px(rems_from_px(overlay::MENU_ITEM_PADDING_X))
+                .py(rems_from_px(overlay::MENU_NOTE_PADDING_Y))
+                .border_t_1()
+                .border_color(cx.theme().colors().border)
+                .child(
+                    Label::new(format!("\u{25CF} {text}"))
+                        .size(LabelSize::Small)
+                        .color(*color)
+                        .truncate(),
+                )
                 .into_any_element(),
             ContextMenuItem::Entry(entry) => {
                 self.render_menu_entry(ix, entry, cx).into_any_element()
@@ -1886,6 +1971,7 @@ impl ContextMenu {
         };
 
         let label_color = tone.label(cx);
+        let hover_color = tone.hover_label();
 
         let label_element = if let Some(custom_path) = custom_icon_path {
             h_flex()
@@ -1900,7 +1986,7 @@ impl ContextMenu {
                         )
                     },
                 )
-                .child(Label::new(label.clone()).color(label_color).truncate())
+                .child(menu_label(label, label_color, hover_color, cx))
                 .when(*icon_position == IconPosition::End, |flex| {
                     flex.child(
                         Icon::from_path(custom_path.clone())
@@ -1922,7 +2008,7 @@ impl ContextMenu {
                         )
                     },
                 )
-                .child(Label::new(label.clone()).color(label_color).truncate())
+                .child(menu_label(label, label_color, hover_color, cx))
                 .when(*icon_position == IconPosition::End, |flex| {
                     flex.child(
                         Icon::from_external_svg(custom_icon_svg.clone())
@@ -1956,17 +2042,21 @@ impl ContextMenu {
                         })
                     },
                 )
-                .child(Label::new(label.clone()).color(label_color).truncate())
+                .child(menu_label(label, label_color, hover_color, cx))
                 .when(*icon_position == IconPosition::End, |flex| {
                     flex.child(Icon::new(*icon_name).size(*icon_size).color(icon_color))
                 })
                 .into_any_element()
         } else {
-            Label::new(label.clone())
-                .color(label_color)
-                .truncate()
-                .into_any_element()
+            menu_label(label, label_color, hover_color, cx).into_any_element()
         };
+
+        let check_column = self.reserve_check_column
+            && match toggle {
+                Some((IconPosition::Start, _)) => true,
+                Some((IconPosition::End, _)) => false,
+                None => icon.is_none() && custom_icon_path.is_none() && custom_icon_svg.is_none(),
+            };
 
         let aside_trigger_bounds = self.aside_trigger_bounds.clone();
 
@@ -2087,26 +2177,62 @@ impl ContextMenu {
                             },
                         ))
                     })
-                    .when_some(*toggle, |list_item, (position, toggled)| {
-                        let contents = div()
-                            .flex_none()
-                            .child(
-                                Icon::new(icon.unwrap_or(IconName::Check))
-                                    .color(icon_color)
-                                    .size(*icon_size),
-                            )
-                            .when(!toggled, |contents| contents.invisible());
+                    .when_some(
+                        toggle.filter(|_| !check_column),
+                        |list_item, (position, toggled)| {
+                            let contents = div()
+                                .flex_none()
+                                .child(
+                                    Icon::new(icon.unwrap_or(IconName::Check))
+                                        .color(icon_color)
+                                        .size(*icon_size),
+                                )
+                                .when(!toggled, |contents| contents.invisible());
 
-                        match position {
-                            IconPosition::Start => list_item.start_slot(contents),
-                            IconPosition::End => list_item.end_slot(contents),
-                        }
-                    })
+                            match position {
+                                IconPosition::Start => list_item.start_slot(contents),
+                                IconPosition::End => list_item.end_slot(contents),
+                            }
+                        },
+                    )
                     .child(
                         h_flex()
-                            .w_full()
+                            .when(!check_column, |this| this.w_full())
+                            .when(check_column, |this| {
+                                this.flex_1()
+                                    .min_w_0()
+                                    .ml(px(overlay::MENU_CHECK_ROW_PADDING_LEFT
+                                        - overlay::MENU_ITEM_PADDING_X))
+                            })
                             .justify_between()
-                            .child(label_element)
+                            .child(if check_column {
+                                h_flex()
+                                    .min_w_0()
+                                    .gap(px(overlay::MENU_CHECK_GAP))
+                                    .child(
+                                        h_flex()
+                                            .debug_selector(|| format!("MENU_CHECK-{}", label))
+                                            .w(rems_from_px(overlay::MENU_CHECK_COLUMN))
+                                            .flex_none()
+                                            .justify_center()
+                                            .when(matches!(toggle, Some((_, true))), |this| {
+                                                this.child(
+                                                    Icon::new(icon.unwrap_or(IconName::Check))
+                                                        .color(icon_color)
+                                                        .size(*icon_size),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .min_w_0()
+                                            .debug_selector(|| format!("MENU_LABEL-{}", label))
+                                            .child(label_element),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                label_element
+                            })
                             .debug_selector(|| format!("MENU_ITEM-{}", label))
                             .children(action.as_ref().map(|action| {
                                 let binding = self
@@ -2238,12 +2364,48 @@ impl MenuItemTone {
         }
     }
 
+    /// What an idle label turns into while the pointer is over its row.
+    fn hover_label(self) -> Option<Color> {
+        match self {
+            MenuItemTone::Idle => Some(Color::Default),
+            MenuItemTone::Selected | MenuItemTone::Disabled | MenuItemTone::Destructive => None,
+        }
+    }
+
     fn icon(self) -> Color {
         match self {
             MenuItemTone::Idle => Color::Muted,
             MenuItemTone::Selected => Color::Default,
             MenuItemTone::Disabled => Color::Disabled,
             MenuItemTone::Destructive => Color::Error,
+        }
+    }
+}
+
+/// A menu row's text. An idle one takes `hover` while its row is under the pointer.
+fn menu_label(
+    label: &SharedString,
+    color: Color,
+    hover: Option<Color>,
+    cx: &App,
+) -> impl IntoElement {
+    match hover {
+        None => Label::new(label.clone())
+            .color(color)
+            .truncate()
+            .into_any_element(),
+        Some(hover) => {
+            let hover = hover.color(cx);
+            div()
+                .text_ui(cx)
+                .text_color(color.color(cx))
+                .group_hover("label_container", move |style| style.text_color(hover))
+                .min_w_0()
+                .overflow_x_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label.clone())
+                .into_any_element()
         }
     }
 }
@@ -2262,6 +2424,8 @@ impl ContextMenuItem {
             ContextMenuItem::Header(_)
             | ContextMenuItem::HeaderWithLink(_, _, _)
             | ContextMenuItem::Separator
+            | ContextMenuItem::Caption(_)
+            | ContextMenuItem::Note(..)
             | ContextMenuItem::Label { .. } => false,
             ContextMenuItem::Entry(ContextMenuEntry { disabled, .. }) => !disabled,
             ContextMenuItem::CustomEntry { selectable, .. } => *selectable,
@@ -2358,7 +2522,10 @@ impl Render for ContextMenu {
                             this.w(width).overflow_x_hidden()
                         })
                         .when(self.fixed_width.is_none(), |this| {
-                            this.min_w(px(200.)).flex_1()
+                            this.min_w(self.min_width.unwrap_or(px(200.).into()))
+                                .max_w(px(MENU_MAX_WIDTH))
+                                .overflow_x_hidden()
+                                .flex_1()
                         })
                         .overflow_y_scroll()
                         .track_focus(&self.focus_handle(cx))
@@ -2682,6 +2849,14 @@ mod tests {
         build: impl FnOnce(ContextMenu) -> ContextMenu + 'static,
         cx: &mut TestAppContext,
     ) -> &mut gpui::VisualTestContext {
+        drawn_menu_in(600., build, cx)
+    }
+
+    fn drawn_menu_in(
+        available_width: f32,
+        build: impl FnOnce(ContextMenu) -> ContextMenu + 'static,
+        cx: &mut TestAppContext,
+    ) -> &mut gpui::VisualTestContext {
         use_appearance_for(cx);
         let cx = cx.add_empty_window();
         let menu =
@@ -2689,12 +2864,18 @@ mod tests {
         cx.draw(
             point(px(0.), px(0.)),
             size(
-                AvailableSpace::Definite(px(600.)),
+                AvailableSpace::Definite(px(available_width)),
                 AvailableSpace::Definite(px(600.)),
             ),
-            |_, _| div().child(menu),
+            |_, _| h_flex().child(menu),
         );
         cx
+    }
+
+    fn bounds_of(cx: &mut gpui::VisualTestContext, selector: String) -> Bounds<Pixels> {
+        let selector: &'static str = Box::leak(selector.into_boxed_str());
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} was not drawn"))
     }
 
     #[gpui::test]
@@ -2785,5 +2966,127 @@ mod tests {
         );
         assert_eq!(MenuItemTone::of(false, false, true), MenuItemTone::Selected);
         assert_eq!(MenuItemTone::of(false, false, false), MenuItemTone::Idle);
+    }
+
+    const LONG_LABEL: &str = "Open the project in a brand new window next to this one, keeping the current layout and every open tab exactly as they are right now";
+
+    #[gpui::test]
+    fn a_menu_with_no_width_set_stops_growing_at_the_cap(cx: &mut TestAppContext) {
+        let cx = drawn_menu_in(1600., |menu| menu.entry(LONG_LABEL, None, |_, _| {}), cx);
+        let row = bounds_of(cx, format!("MENU_ROW-{LONG_LABEL}"));
+        assert!(
+            row.size.width <= px(MENU_MAX_WIDTH),
+            "the row is {:?} wide",
+            row.size.width
+        );
+        assert!(row.size.width > px(300.), "it still uses the room it may");
+    }
+
+    #[gpui::test]
+    fn a_menu_min_width_is_a_floor_not_the_width(cx: &mut TestAppContext) {
+        let cx = drawn_menu_in(
+            1600.,
+            |menu| menu.min_width(px(300.).into()).entry("Hi", None, |_, _| {}),
+            cx,
+        );
+        let short = bounds_of(cx, "MENU_ROW-Hi".to_string());
+        assert_eq!(
+            short.size.width,
+            px(300. - 2. * overlay::MENU_PADDING),
+            "a short label leaves the menu at its floor"
+        );
+
+        let label = "Reveal in the file manager of the operating system";
+        let cx = drawn_menu_in(
+            1600.,
+            move |menu| {
+                menu.min_width(px(200.).into())
+                    .entry(label, None, |_, _| {})
+            },
+            cx,
+        );
+        let wide = bounds_of(cx, format!("MENU_ROW-{label}"));
+        assert!(
+            wide.size.width > px(200. - 2. * overlay::MENU_PADDING),
+            "a long label grows the menu past its floor instead of being cut: {:?}",
+            wide.size.width
+        );
+    }
+
+    #[gpui::test]
+    fn a_fixed_width_menu_still_holds_its_width(cx: &mut TestAppContext) {
+        let cx = drawn_menu_in(
+            1600.,
+            |menu| {
+                menu.fixed_width(px(240.).into())
+                    .entry(LONG_LABEL, None, |_, _| {})
+            },
+            cx,
+        );
+        let row = bounds_of(cx, format!("MENU_ROW-{LONG_LABEL}"));
+        assert_eq!(row.size.width, px(240. - 2. * overlay::MENU_PADDING));
+    }
+
+    #[gpui::test]
+    fn a_label_row_is_cut_at_the_cap_rather_than_widening_the_menu(cx: &mut TestAppContext) {
+        let cx = drawn_menu_in(1600., |menu| menu.label(LONG_LABEL), cx);
+        let label = bounds_of(cx, format!("MENU_LABEL-{LONG_LABEL}"));
+        assert!(
+            label.size.width <= px(MENU_MAX_WIDTH),
+            "the label row is {:?} wide",
+            label.size.width
+        );
+    }
+
+    #[gpui::test]
+    fn a_caption_is_shorter_than_a_row_and_a_note_adds_a_rule(cx: &mut TestAppContext) {
+        let cx = drawn_menu(
+            |menu| {
+                menu.caption("Only for this session")
+                    .note("Display is being kept awake", Color::Success)
+            },
+            cx,
+        );
+        let caption = bounds_of(cx, "MENU_CAPTION-Only for this session".to_string());
+        let note = bounds_of(cx, "MENU_NOTE-Display is being kept awake".to_string());
+        assert!(caption.size.height < px(overlay::MENU_ITEM_HEIGHT));
+        assert!(note.size.height > caption.size.height);
+    }
+
+    #[gpui::test]
+    fn a_reserved_check_column_lines_up_checked_and_plain_rows(cx: &mut TestAppContext) {
+        let cx = drawn_menu(
+            |menu| {
+                menu.reserve_check_column(true)
+                    .toggleable_entry("Checked", true, IconPosition::Start, None, |_, _| {})
+                    .entry("Plain", None, |_, _| {})
+            },
+            cx,
+        );
+        for label in ["Checked", "Plain"] {
+            let row = bounds_of(cx, format!("MENU_ROW-{label}"));
+            let check = bounds_of(cx, format!("MENU_CHECK-{label}"));
+            let text = bounds_of(cx, format!("MENU_LABEL-{label}"));
+            assert_eq!(check.size.width, px(overlay::MENU_CHECK_COLUMN), "{label}");
+            assert_eq!(
+                text.origin.x - row.origin.x,
+                px(overlay::MENU_CHECK_LABEL_OFFSET),
+                "{label} starts its text at the design offset"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_menu_without_a_reserved_column_keeps_plain_rows_flush(cx: &mut TestAppContext) {
+        let cx = drawn_menu(|menu| menu.entry("Plain", None, |_, _| {}), cx);
+        assert!(cx.debug_bounds("MENU_CHECK-Plain").is_none());
+    }
+
+    #[test]
+    fn only_an_idle_label_brightens_on_hover() {
+        assert!(MenuItemTone::Idle.hover_label().is_some());
+        assert!(MenuItemTone::Selected.hover_label().is_none());
+        assert!(MenuItemTone::Disabled.hover_label().is_none());
+        assert!(MenuItemTone::Destructive.hover_label().is_none());
     }
 }

@@ -7,6 +7,25 @@ use theme::ActiveTheme;
 
 use crate::{Color, rems_from_px};
 
+/// The text style that makes an embedded editor draw in the data font (see
+/// [`StyledTypography::font_data`]) at `font_size` and `line_height`.
+pub fn data_font_text_style(
+    font_size: gpui::Pixels,
+    line_height: f32,
+    cx: &App,
+) -> gpui::TextStyleRefinement {
+    let font = theme::theme_settings(cx).data_font(cx);
+    gpui::TextStyleRefinement {
+        font_family: Some(font.family.clone()),
+        font_features: Some(font.features.clone()),
+        font_fallbacks: font.fallbacks.clone(),
+        font_weight: Some(font.weight),
+        font_size: Some(font_size.into()),
+        line_height: Some(gpui::relative(line_height)),
+        ..Default::default()
+    }
+}
+
 /// Extends [`gpui::Styled`] with typography-related styling methods.
 pub trait StyledTypography: Styled + Sized {
     /// Sets the font family to the buffer font.
@@ -15,6 +34,13 @@ pub trait StyledTypography: Styled + Sized {
         let buffer_font_family = settings.buffer_font(cx).family.clone();
 
         self.font_family(buffer_font_family)
+    }
+
+    /// Sets the font family to the one the Docker and Database views use for
+    /// their monospace text.
+    fn font_data(self, cx: &App) -> Self {
+        let data_font_family = theme::theme_settings(cx).data_font(cx).family.clone();
+        self.font_family(data_font_family)
     }
 
     /// Sets the font family to the UI font.

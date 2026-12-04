@@ -141,6 +141,7 @@ pub mod markdown {
     pub const TABLE_RADIUS: f32 = 10.;
     pub const TABLE_CELL_PADDING_X: f32 = 14.;
     pub const TABLE_CELL_PADDING_Y: f32 = 9.;
+    pub const TABLE_HEADER_SIZE: f32 = 12.;
     pub const ARTICLE_MAX_WIDTH: f32 = 880.;
     pub const ARTICLE_PADDING: f32 = 28.;
 }
@@ -157,6 +158,14 @@ pub mod tab {
     pub const PADDING: f32 = 14.;
     pub const PADDING_WITH_CLOSE: f32 = 8.;
     pub const BAR_HEIGHT: f32 = 40.;
+    /// The floating window's strip: a shorter bar of smaller, ringed pills.
+    pub const COMPACT_BAR_HEIGHT: f32 = 36.;
+    pub const COMPACT_HEIGHT: f32 = 26.;
+    pub const COMPACT_RADIUS: f32 = 7.;
+    pub const COMPACT_BAR_PADDING_X: f32 = 8.;
+    pub const COMPACT_GAP: f32 = 6.;
+    pub const COMPACT_PADDING: f32 = 10.;
+    pub const COMPACT_TEXT_SIZE: f32 = 12.;
     /// The space between a tab's file icon and its name.
     pub const CONTENT_GAP: f32 = 8.;
     pub const SEGMENT_TRACK_PADDING: f32 = 3.;
@@ -280,7 +289,47 @@ pub mod github {
     pub const ISSUE_ROW_PADDING_X: f32 = 14.;
     pub const ISSUE_ROW_GAP: f32 = 12.;
     pub const PULL_REQUEST_ROW_HEIGHT: f32 = 40.;
+    pub const PULL_REQUEST_COLUMN_GAP: f32 = 8.;
+    pub const PULL_REQUEST_NUMBER_WIDTH: f32 = 56.;
+    pub const PULL_REQUEST_BRANCHES_WIDTH: f32 = 280.;
+    pub const PULL_REQUEST_CHECKS_WIDTH: f32 = 110.;
+    pub const PULL_REQUEST_STATE_WIDTH: f32 = 90.;
+    pub const PULL_REQUEST_AUTHOR_WIDTH: f32 = 130.;
+    pub const PULL_REQUEST_DATE_WIDTH: f32 = 90.;
     pub const PILL_RADIUS: f32 = 10.;
+
+    /// An issue's or pull request's own tab.
+    pub const DETAIL_PADDING_TOP: f32 = 22.;
+    pub const DETAIL_PADDING_X: f32 = 32.;
+    pub const DETAIL_GAP: f32 = 16.;
+    pub const DETAIL_TITLE_SIZE: f32 = 20.;
+    pub const DETAIL_TITLE_LINE_HEIGHT: f32 = 27.;
+    pub const STATE_PILL_RADIUS: f32 = 12.;
+    pub const ACTION_BUTTON_HEIGHT: f32 = 26.;
+    pub const ACTION_BUTTON_RADIUS: f32 = 7.;
+    pub const CARD_RADIUS: f32 = 12.;
+    pub const CARD_BODY_PADDING_X: f32 = 18.;
+    pub const CARD_BODY_PADDING_Y: f32 = 16.;
+    pub const CARD_BODY_TEXT_SIZE: f32 = 13.5;
+    pub const CARD_HEADER_PADDING_X: f32 = 14.;
+    pub const CARD_HEADER_PADDING_Y: f32 = 8.;
+    pub const COMMENT_AVATAR: f32 = 30.;
+    pub const COMMENT_GAP: f32 = 12.;
+    pub const COMMENT_TEXT_SIZE: f32 = 13.;
+    pub const BADGE_RADIUS: f32 = 5.;
+    pub const COMPOSER_RADIUS: f32 = 12.;
+    pub const COMPOSER_SEGMENT_HEIGHT: f32 = 24.;
+    pub const COMPOSER_FOOTER_BUTTON_HEIGHT: f32 = 30.;
+    pub const COMPOSER_MIN_BODY_HEIGHT: f32 = 84.;
+
+    /// A pull request's tab.
+    pub const PR_HEADER_PADDING_X: f32 = 28.;
+    pub const PR_TAB_HEIGHT: f32 = 36.;
+    pub const PR_SIDEBAR_WIDTH: f32 = 280.;
+    pub const PR_COLUMN_GAP: f32 = 24.;
+    pub const SIDEBAR_CARD_PADDING_X: f32 = 14.;
+    pub const SIDEBAR_CARD_PADDING_Y: f32 = 12.;
+    pub const BRANCH_PILL_RADIUS: f32 = 6.;
 }
 
 /// The space around the cells of a terminal pane.
@@ -372,6 +421,18 @@ pub mod overlay {
     pub const REMOTE_MENU_DOT: f32 = 8.;
     pub const MENU_ITEM_PADDING_X: f32 = 10.;
     pub const MENU_CHECK_COLUMN: f32 = 14.;
+    /// Where a row's text starts, from the row's left edge, once the menu reserves
+    /// a check column: 6 of padding, the 14px column, a 4px gap.
+    pub const MENU_CHECK_LABEL_OFFSET: f32 = 24.;
+    pub const MENU_CHECK_GAP: f32 = 4.;
+    /// A check-column row pads 6px on the left where other rows pad
+    /// `MENU_ITEM_PADDING_X`.
+    pub const MENU_CHECK_ROW_PADDING_LEFT: f32 = 6.;
+    pub const MENU_NOTE_MARGIN_TOP: f32 = 6.;
+    pub const MENU_NOTE_PADDING_Y: f32 = 8.;
+    pub const MENU_CAPTION_PADDING_Y: f32 = 4.;
+    /// Past this the menu cuts a label with `…` instead of widening further.
+    pub const MENU_MAX_WIDTH: f32 = 480.;
     pub const MENU_SEPARATOR_MARGIN_Y: f32 = 5.;
     pub const MENU_SEPARATOR_MARGIN_X: f32 = 4.;
     pub const MODAL_HEADER_PADDING_X: f32 = 18.;
@@ -400,7 +461,7 @@ pub mod overlay {
     pub const SEARCH_PILL_RADIUS: f32 = 8.;
     pub const STATUS_BAR_HEIGHT: f32 = 28.;
     pub const STATUS_BAR_PADDING_X: f32 = 14.;
-    pub const STATUS_BAR_GAP: f32 = 18.;
+    pub const STATUS_BAR_GAP: f32 = 8.;
     /// The space between a status item's own parts, such as a bar and its words.
     pub const STATUS_BAR_ITEM_GAP: f32 = 6.;
     pub const USAGE_BAR_WIDTH: f32 = 28.;
@@ -435,6 +496,10 @@ pub fn inset_top_highlight(color: Hsla, radius: Pixels) -> Div {
 /// The cards, wells and banners inside a dialog body.
 pub mod dialog {
     pub const CARD_RADIUS: f32 = 10.;
+    /// The colour dialog's preset grid.
+    pub const SWATCH_COLUMNS: u16 = 8;
+    pub const SWATCH_GAP: f32 = 8.;
+    pub const SWATCH_RADIUS: f32 = 8.;
     pub const BANNER_PADDING_X: f32 = 12.;
     pub const BANNER_PADDING_Y: f32 = 10.;
     pub const BANNER_GAP: f32 = 10.;

@@ -69,6 +69,10 @@ pub trait LabelCommon {
     /// Sets the font to the buffer's
     fn buffer_font(self, cx: &App) -> Self;
 
+    /// Sets the font to the one the Docker and Database views use for their
+    /// monospace text: the `data_tools` font setting, else the terminal's.
+    fn data_font(self, cx: &App) -> Self;
+
     /// Styles the label to look like inline code.
     fn inline_code(self, cx: &App) -> Self;
 }
@@ -194,6 +198,13 @@ impl LabelCommon for LabelLike {
 
     fn buffer_font(mut self, cx: &App) -> Self {
         let font = theme::theme_settings(cx).buffer_font(cx).clone();
+        self.weight = Some(font.weight);
+        self.base = self.base.font(font);
+        self
+    }
+
+    fn data_font(mut self, cx: &App) -> Self {
+        let font = theme::theme_settings(cx).data_font(cx).clone();
         self.weight = Some(font.weight);
         self.base = self.base.font(font);
         self

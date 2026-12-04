@@ -4407,3 +4407,52 @@ fn quick_open_is_500_wide_at_its_default_width_and_never_narrower(cx: &mut TestA
         }
     });
 }
+
+#[gpui::test]
+async fn quick_open_draws_the_design_search_row_list_and_footer(cx: &mut TestAppContext) {
+    use gpui::UpdateGlobal as _;
+
+    let app_state = init_test(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/root"), json!({ "one.rs": "", "two.rs": "" }))
+        .await;
+    let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+    let (_picker, _workspace, cx) = build_find_picker(project, cx);
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(16.0.into());
+            });
+        })
+    });
+    cx.simulate_input("rs");
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+
+    let input = cx.debug_bounds("picker-editor-row").expect("query row");
+    assert_eq!(input.size.height, px(44.));
+    let icon = cx
+        .debug_bounds("picker-search-icon")
+        .expect("the query row opens with a search icon");
+    assert_eq!(icon.origin.x - input.origin.x, px(14.));
+    assert!(
+        cx.debug_bounds("picker-escape-hint").is_none(),
+        "Quick Open has no Esc hint"
+    );
+
+    let first = cx.debug_bounds("file-finder-row-0").expect("first row");
+    let second = cx.debug_bounds("file-finder-row-1").expect("second row");
+    assert_eq!(first.origin.y - input.origin.y, px(44. + 1. + 6.));
+    assert_eq!(first.size.height, px(34.));
+    assert_eq!(second.origin.y - first.bottom(), px(1.));
+
+    let footer = cx.debug_bounds("file-finder-footer").expect("footer");
+    let actions = cx
+        .debug_bounds("file-finder-footer-actions")
+        .expect("with its split and open buttons");
+    assert_eq!(footer.size.height - actions.size.height, px(8. + 8. + 1.));
+    assert_eq!(footer.right() - actions.right(), px(10.));
+}

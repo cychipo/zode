@@ -1833,7 +1833,8 @@ impl Render for DebugPanel {
                                 .justify_center()
                                 .child(
                                     Button::new("edit-debug-settings", "Edit debug.json")
-                                        .style(ButtonStyle::Outlined)
+                                        .style(ButtonStyle::Filled)
+                                        .label_size(LabelSize::Small)
                                         .start_icon(
                                             Icon::new(IconName::Code)
                                                 .size(IconSize::Small)
@@ -1848,7 +1849,8 @@ impl Render for DebugPanel {
                                 )
                                 .child(
                                     Button::new("open-debugger-docs", "Debugger Docs")
-                                        .style(ButtonStyle::Outlined)
+                                        .style(ButtonStyle::Filled)
+                                        .label_size(LabelSize::Small)
                                         .start_icon(
                                             Icon::new(IconName::Book)
                                                 .size(IconSize::Small)
@@ -1863,7 +1865,8 @@ impl Render for DebugPanel {
                                         "spawn-new-session-install-extensions",
                                         "Debugger Extensions",
                                     )
-                                    .style(ButtonStyle::Outlined)
+                                    .style(ButtonStyle::Filled)
+                                    .label_size(LabelSize::Small)
                                     .start_icon(
                                         Icon::new(IconName::Blocks)
                                             .size(IconSize::Small)
@@ -1899,23 +1902,29 @@ impl Render for DebugPanel {
                         .group("base-breakpoint-list")
                         .when_else(
                             docked_to_bottom,
-                            |this| this.min_w_1_3().h_full(),
+                            |this| this.w(rems_from_px(300.)).flex_none().h_full(),
                             |this| this.size_full().h_2_3(),
                         )
+                        .debug_selector(|| "debug-breakpoints-pane".into())
                         .child(
                             h_flex()
                                 .track_focus(&self.breakpoint_list.focus_handle(cx))
+                                .debug_selector(|| "debug-breakpoints-header".into())
                                 .h(Tab::container_height(cx))
-                                .p_1p5()
+                                .px(rems_from_px(14.))
                                 .w_full()
                                 .justify_between()
                                 .border_b_1()
                                 .border_color(cx.theme().colors().border)
                                 .child(
-                                    Label::new("BREAKPOINTS")
-                                        .size(LabelSize::XSmall)
-                                        .weight(gpui::FontWeight::SEMIBOLD)
-                                        .color(Color::Muted),
+                                    div()
+                                        .debug_selector(|| "debug-breakpoints-title".into())
+                                        .child(
+                                            Label::new("BREAKPOINTS")
+                                                .size(LabelSize::XSmall)
+                                                .weight(gpui::FontWeight::SEMIBOLD)
+                                                .color(Color::Muted),
+                                        ),
                                 )
                                 .child(
                                     h_flex().visible_on_hover("base-breakpoint-list").child(
@@ -1929,7 +1938,7 @@ impl Render for DebugPanel {
                         .when(!has_breakpoints, |this| {
                             this.child(
                                 v_flex().size_full().items_center().justify_center().child(
-                                    Label::new("No Breakpoints Set")
+                                    Label::new("No breakpoints set")
                                         .size(LabelSize::Small)
                                         .color(Color::Muted),
                                 ),

@@ -164,7 +164,8 @@ impl Button {
         self
     }
 
-    /// Display the keybinding that triggers the button action.
+    /// Display the keybinding that triggers the button action. A button always draws
+    /// it at 11px, whatever size the binding itself was given.
     pub fn key_binding(mut self, key_binding: impl Into<Option<KeyBinding>>) -> Self {
         self.key_binding = key_binding.into();
         self
@@ -469,9 +470,12 @@ impl RenderOnce for Button {
                                 .when_some(self.alpha, |this, alpha| this.alpha(alpha))
                                 .when(self.truncate, |this| this.truncate()),
                         )
-                        .children(self.key_binding.map(|key_binding| match brand_foreground {
-                            Some(foreground) if !is_disabled => key_binding.color(foreground),
-                            _ => key_binding,
+                        .children(self.key_binding.map(|key_binding| {
+                            let key_binding = key_binding.size(TextSize::XSmall.rems(cx));
+                            match brand_foreground {
+                                Some(foreground) if !is_disabled => key_binding.color(foreground),
+                                _ => key_binding,
+                            }
                         })),
                 )
                 .when_some(self.end_icon, |this, icon| {
@@ -713,5 +717,51 @@ impl Component for Button {
                 ])
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::KeyBinding;
+    use crate::styles::test_support::use_appearance;
+    use gpui::{KeybindingKeystroke, Keystroke, TestAppContext};
+    use std::rc::Rc;
+
+    struct ButtonWithKeyBinding {
+        asked_size: Option<Pixels>,
+    }
+
+    impl Render for ButtonWithKeyBinding {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let keystroke = KeybindingKeystroke::from_keystroke(
+                Keystroke::parse("k").expect("`k` is a valid keystroke"),
+            );
+            let mut key_binding = KeyBinding::from_keystrokes(Rc::from([keystroke]), false);
+            if let Some(asked_size) = self.asked_size {
+                key_binding = key_binding.size(asked_size);
+            }
+            h_flex().child(Button::new("confirm", "Confirm").key_binding(key_binding))
+        }
+    }
+
+    fn key_binding_height(asked_size: Option<Pixels>, cx: &mut TestAppContext) -> Pixels {
+        cx.update(|cx| use_appearance(cx, theme::Appearance::Dark));
+        let (_, cx) = cx.add_window_view(|_, _| ButtonWithKeyBinding { asked_size });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.debug_bounds("KEY_BINDING-k")
+            .expect("the key binding is drawn")
+            .size
+            .height
+    }
+
+    #[gpui::test]
+    fn a_button_draws_its_key_binding_at_11px_whatever_size_the_caller_asked_for(
+        cx: &mut TestAppContext,
+    ) {
+        let default = key_binding_height(None, cx);
+        let asked_for_12 = key_binding_height(Some(px(12.)), cx);
+        assert_eq!(asked_for_12, default);
     }
 }

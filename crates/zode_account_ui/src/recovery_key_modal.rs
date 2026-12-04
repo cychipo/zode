@@ -317,8 +317,7 @@ fn classify(typed: &str) -> TypedState {
 impl Render for RecoveryKeyModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let copied = self.copied_reset.is_some();
-        let confirm_binding = KeyBinding::for_action_in(&menu::Confirm, &self.focus_handle(cx), cx)
-            .map(|binding| binding.size(rems_from_px(12.)));
+        let confirm_binding = KeyBinding::for_action_in(&menu::Confirm, &self.focus_handle(cx), cx);
 
         // `elevation_3` carries the background, border, radius and shadow.
         // Without it the modal is transparent and whatever is behind it reads

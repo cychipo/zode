@@ -11131,3 +11131,39 @@ async fn deleting_and_trashing_are_drawn_as_destructive_in_the_context_menu(
         assert_eq!(menu.entry_destructive("Copy"), Some(false));
     });
 }
+
+#[gpui::test]
+async fn the_explorer_menu_is_28_high_rows_with_a_check_column_and_a_280_floor(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{AvailableSpace, UpdateGlobal as _, point, px, size};
+
+    init_test_with_editor(cx);
+    cx.update(|cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(16.0.into());
+            });
+        })
+    });
+    let cx = cx.add_empty_window();
+    let menu = cx.update(|window, cx| {
+        ContextMenu::build(window, cx, |menu, _, _| {
+            style_explorer_menu(menu).action("New File", Box::new(NewFile))
+        })
+    });
+    cx.draw(
+        point(px(0.), px(0.)),
+        size(
+            AvailableSpace::Definite(px(900.)),
+            AvailableSpace::Definite(px(900.)),
+        ),
+        |_, _| div().flex().child(menu),
+    );
+
+    let row = cx.debug_bounds("MENU_ROW-New File").expect("first row");
+    assert_eq!(row.size.height, px(28.));
+    assert!(row.size.width >= px(280. - 12.), "{:?}", row.size.width);
+    let label = cx.debug_bounds("MENU_LABEL-New File").expect("its label");
+    assert_eq!(label.origin.x - row.origin.x, px(24.));
+}

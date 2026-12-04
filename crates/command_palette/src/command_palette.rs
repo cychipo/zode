@@ -16,16 +16,19 @@ use command_palette_hooks::{
 
 use fuzzy_nucleo::{StringMatch, StringMatchCandidate};
 use gpui::{
-    Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    ParentElement, Render, Styled, Task, WeakEntity, Window,
+    Action, App, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    ParentElement, Pixels, Render, Styled, Task, WeakEntity, Window,
 };
 use persistence::CommandPaletteDB;
 use picker::Direction;
-use picker::{Picker, PickerDelegate, footer_bar};
+use picker::{ErasedEditor, Picker, PickerDelegate, SearchInputRow, footer_bar};
 use postage::{sink::Sink, stream::Stream};
 use settings::Settings;
 use ui::design_metrics::overlay;
-use ui::{HighlightedLabel, Icon, IconSize, KeyBinding, ListItem, prelude::*};
+use ui::{
+    Divider, HighlightedLabel, Icon, IconSize, KeyBinding, ListItem, brand_text_secondary,
+    prelude::*,
+};
 use util::ResultExt;
 use workspace::{ModalView, Workspace, WorkspaceSettings};
 use zode_actions::{OpenZodeUrl, command_palette::Toggle};
@@ -388,6 +391,29 @@ impl PickerDelegate for CommandPaletteDelegate {
         px(overlay::COMMAND_PALETTE_INPUT_HEIGHT)
     }
 
+    fn render_editor(
+        &self,
+        editor: &Arc<dyn ErasedEditor>,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Div {
+        v_flex()
+            .child(
+                SearchInputRow {
+                    height: self.editor_row_height(),
+                    side_padding: px(16.),
+                    icon_size: px(15.),
+                    escape_hint: true,
+                }
+                .render(editor, window, cx),
+            )
+            .child(Divider::horizontal())
+    }
+
+    fn list_padding(&self) -> Pixels {
+        px(overlay::MENU_PADDING)
+    }
+
     fn select_history(
         &mut self,
         direction: Direction,
@@ -621,10 +647,18 @@ impl PickerDelegate for CommandPaletteDelegate {
     ) -> Option<Self::ListItem> {
         let matching_command = self.matches.get(ix)?;
         let command = self.commands.get(matching_command.candidate_id)?;
+        let parts = label_parts(&command.name, &matching_command.positions);
+        let name_color = if selected {
+            Color::Default
+        } else {
+            Color::Custom(brand_text_secondary(cx))
+        };
+        let is_last = ix + 1 >= self.matches.len();
 
         Some(
             div()
                 .px(rems_from_px(overlay::MENU_PADDING))
+                .when(!is_last, |row| row.mb(px(1.)))
                 .debug_selector(|| format!("command-palette-row-{ix}"))
                 .child(
                     ListItem::new(ix)
@@ -640,16 +674,32 @@ impl PickerDelegate for CommandPaletteDelegate {
                                 .justify_between()
                                 .child(
                                     h_flex()
-                                        .gap_2()
+                                        .gap(rems_from_px(10.))
                                         .child(
                                             Icon::new(command_icons::command_icon(&command.name))
-                                                .size(IconSize::Small)
+                                                .size(IconSize::Custom(rems_from_px(15.)))
                                                 .color(Color::Muted),
                                         )
-                                        .child(HighlightedLabel::new(
-                                            command.name.clone(),
-                                            matching_command.positions.clone(),
-                                        )),
+                                        .child(
+                                            h_flex()
+                                                .gap_1()
+                                                .when(!parts.scope.is_empty(), |label| {
+                                                    label.child(
+                                                        HighlightedLabel::new(
+                                                            parts.scope.to_string(),
+                                                            parts.scope_positions.clone(),
+                                                        )
+                                                        .color(Color::Muted),
+                                                    )
+                                                })
+                                                .child(
+                                                    HighlightedLabel::new(
+                                                        parts.name.to_string(),
+                                                        parts.name_positions,
+                                                    )
+                                                    .color(name_color),
+                                                ),
+                                        ),
                                 )
                                 .child(KeyBinding::for_action_in(
                                     &*command.action,
@@ -671,41 +721,49 @@ impl PickerDelegate for CommandPaletteDelegate {
             KeyBinding::for_action_in(&*selected_command.action, &self.previous_focus_handle, cx);
 
         let focus_handle = &self.previous_focus_handle;
-        let keybinding_buttons = if keybind.has_binding(window) {
-            Button::new("change", "Change Keybinding…")
-                .key_binding(
-                    KeyBinding::for_action_in(&menu::SecondaryConfirm, focus_handle, cx)
-                        .map(|kb| kb.size(rems_from_px(12.))),
-                )
-                .on_click(move |_, window, cx| {
-                    window.dispatch_action(menu::SecondaryConfirm.boxed_clone(), cx);
-                })
+        let (keybinding_id, keybinding_label) = if keybind.has_binding(window) {
+            ("change", "Change Keybinding…")
         } else {
-            Button::new("add", "Add Keybinding…")
-                .key_binding(
-                    KeyBinding::for_action_in(&menu::SecondaryConfirm, focus_handle, cx)
-                        .map(|kb| kb.size(rems_from_px(12.))),
-                )
-                .on_click(move |_, window, cx| {
-                    window.dispatch_action(menu::SecondaryConfirm.boxed_clone(), cx);
-                })
+            ("add", "Add Keybinding…")
         };
 
         Some(
             footer_bar(self.modal_corner_radius(), cx)
-                .p_1p5()
-                .gap_1()
+                .debug_selector(|| "command-palette-footer".into())
+                .px(rems_from_px(12.))
+                .py(rems_from_px(10.))
                 .justify_end()
-                .child(keybinding_buttons)
                 .child(
-                    Button::new("run-action", "Run")
-                        .key_binding(
-                            KeyBinding::for_action_in(&menu::Confirm, &focus_handle, cx)
-                                .map(|kb| kb.size(rems_from_px(12.))),
+                    h_flex()
+                        .gap(rems_from_px(8.))
+                        .debug_selector(|| "command-palette-footer-buttons".into())
+                        .child(
+                            Button::new(keybinding_id, keybinding_label)
+                                .style(ButtonStyle::Filled)
+                                .size(ButtonSize::Medium)
+                                .key_binding(KeyBinding::for_action_in(
+                                    &menu::SecondaryConfirm,
+                                    focus_handle,
+                                    cx,
+                                ))
+                                .on_click(move |_, window, cx| {
+                                    window
+                                        .dispatch_action(menu::SecondaryConfirm.boxed_clone(), cx);
+                                }),
                         )
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(menu::Confirm.boxed_clone(), cx)
-                        }),
+                        .child(
+                            Button::new("run-action", "Run")
+                                .style(ButtonStyle::Brand)
+                                .size(ButtonSize::Medium)
+                                .key_binding(KeyBinding::for_action_in(
+                                    &menu::Confirm,
+                                    focus_handle,
+                                    cx,
+                                ))
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(menu::Confirm.boxed_clone(), cx)
+                                }),
+                        ),
                 )
                 .into_any(),
         )
@@ -734,6 +792,41 @@ pub fn humanize_action_name(name: &str) -> String {
         }
     }
     result
+}
+
+struct LabelParts<'a> {
+    scope: &'a str,
+    scope_positions: Vec<usize>,
+    name: &'a str,
+    name_positions: Vec<usize>,
+}
+
+/// Splits a command name at its `scope:` prefix so the prefix can be drawn muted.
+/// The space after the colon is dropped (the row draws its own gap) and fuzzy-match
+/// positions follow the text they point into.
+fn label_parts<'a>(name: &'a str, positions: &[usize]) -> LabelParts<'a> {
+    let Some(colon) = name.find(": ") else {
+        return LabelParts {
+            scope: "",
+            scope_positions: Vec::new(),
+            name,
+            name_positions: positions.to_vec(),
+        };
+    };
+    let name_start = colon + 2;
+    LabelParts {
+        scope: &name[..=colon],
+        scope_positions: positions
+            .iter()
+            .copied()
+            .filter(|&at| at <= colon)
+            .collect(),
+        name: &name[name_start..],
+        name_positions: positions
+            .iter()
+            .filter_map(|&at| at.checked_sub(name_start))
+            .collect(),
+    }
 }
 
 impl std::fmt::Debug for Command {
@@ -954,6 +1047,72 @@ mod tests {
             .debug_bounds("command-palette-row-0")
             .expect("and lists at least one command");
         assert_eq!(row.size.height, px(32.));
+    }
+
+    #[gpui::test]
+    async fn the_palette_draws_the_design_search_row_list_and_footer(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let _workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.update(|_, cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(16.0.into());
+                });
+            })
+        });
+        cx.simulate_keystrokes("cmd-shift-p");
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let input = cx.debug_bounds("picker-editor-row").expect("query row");
+        let icon = cx
+            .debug_bounds("picker-search-icon")
+            .expect("the query row opens with a search icon");
+        assert_eq!(icon.origin.x - input.origin.x, px(16.));
+        let hint = cx
+            .debug_bounds("picker-escape-hint")
+            .expect("and ends with an Esc hint");
+        assert_eq!(input.right() - hint.right(), px(16.));
+
+        let first = cx.debug_bounds("command-palette-row-0").expect("first row");
+        let second = cx
+            .debug_bounds("command-palette-row-1")
+            .expect("second row");
+        // 48px query row, a 1px rule, then 6px of list padding.
+        assert_eq!(first.origin.y - input.origin.y, px(48. + 1. + 6.));
+        assert_eq!(second.origin.y - first.bottom(), px(1.));
+
+        let footer = cx
+            .debug_bounds("command-palette-footer")
+            .expect("the palette has a footer");
+        let buttons = cx
+            .debug_bounds("command-palette-footer-buttons")
+            .expect("with its buttons");
+        assert_eq!(footer.size.height - buttons.size.height, px(10. + 10. + 1.));
+        assert_eq!(footer.right() - buttons.right(), px(12.));
+    }
+
+    #[test]
+    fn the_scope_before_the_colon_is_split_from_the_command_name() {
+        let parts = label_parts("editor: select all", &[0, 3, 7, 8, 15]);
+        assert_eq!(parts.scope, "editor:");
+        assert_eq!(parts.scope_positions, vec![0, 3]);
+        assert_eq!(parts.name, "select all");
+        // 7 is the space the split drops; 8 and 15 land at 0 and 7 in the name.
+        assert_eq!(parts.name_positions, vec![0, 7]);
+
+        let plain = label_parts("go to line 5", &[1]);
+        assert_eq!(plain.scope, "");
+        assert_eq!(plain.name, "go to line 5");
+        assert_eq!(plain.name_positions, vec![1]);
+
+        let link = label_parts("zode://project/open", &[2]);
+        assert_eq!(link.scope, "");
+        assert_eq!(link.name_positions, vec![2]);
     }
 
     #[gpui::test]

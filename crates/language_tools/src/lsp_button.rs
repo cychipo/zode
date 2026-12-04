@@ -213,7 +213,11 @@ impl LanguageServerHealthStatus {
 }
 
 impl LanguageServerState {
-    fn fill_menu(&self, mut menu: ContextMenu, cx: &mut Context<Self>) -> ContextMenu {
+    fn fill_menu(&self, menu: ContextMenu, cx: &mut Context<Self>) -> ContextMenu {
+        let mut menu = menu
+            .min_width(rems_from_px(230.).into())
+            .row_height(28.)
+            .reserve_check_column(true);
         let lsp_logs = cx
             .try_global::<GlobalLogStore>()
             .map(|lsp_logs| lsp_logs.0.clone());
@@ -353,7 +357,10 @@ impl LanguageServerState {
                     let process_memory_cache = process_memory_cache.clone();
 
                     move |menu, _window, _cx| {
-                        let mut submenu = menu;
+                        let mut submenu = menu
+                            .min_width(rems_from_px(180.).into())
+                            .row_height(28.)
+                            .reserve_check_column(true);
 
                         if let Some(ref message) = message {
                             let workspace_for_message = workspace.clone();

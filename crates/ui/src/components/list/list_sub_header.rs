@@ -56,7 +56,6 @@ impl RenderOnce for ListSubHeader {
             .px(DynamicSpacing::Base02.rems(cx))
             .child(
                 div()
-                    .h_5()
                     .when(self.inset, |this| this.px_2())
                     .when(self.selected, |this| {
                         this.bg(cx.theme().colors().ghost_element_selected)
@@ -70,6 +69,7 @@ impl RenderOnce for ListSubHeader {
                     .child(
                         div()
                             .flex()
+                            .min_w_0()
                             .gap_1()
                             .items_center()
                             .children(
@@ -81,7 +81,8 @@ impl RenderOnce for ListSubHeader {
                                 Label::new(section_header_text(&self.label))
                                     .color(Color::Muted)
                                     .weight(gpui::FontWeight::SEMIBOLD)
-                                    .size(LabelSize::XSmall),
+                                    .size(LabelSize::XSmall)
+                                    .truncate(),
                             ),
                     )
                     .children(self.end_slot),
@@ -148,5 +149,39 @@ impl Component for ListSubHeader {
                 ])
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::styles::test_support::use_appearance;
+    use gpui::{AvailableSpace, TestAppContext, point, px, size};
+
+    #[gpui::test]
+    fn an_inset_header_is_as_tall_as_its_text_and_padding(cx: &mut TestAppContext) {
+        cx.update(|cx| use_appearance(cx, theme::Appearance::Dark));
+        let cx = cx.add_empty_window();
+        cx.draw(
+            point(px(0.), px(0.)),
+            size(
+                AvailableSpace::Definite(px(300.)),
+                AvailableSpace::Definite(px(300.)),
+            ),
+            |_, _| {
+                div()
+                    .debug_selector(|| "HEADER".to_string())
+                    .child(ListSubHeader::new("Recent").inset(true))
+            },
+        );
+        let height = cx
+            .debug_bounds("HEADER")
+            .expect("the header is drawn")
+            .size
+            .height;
+        assert!(
+            height < px(30.),
+            "6 above, 4 below and a 20px box would be 30; the text alone is shorter, got {height:?}"
+        );
     }
 }
