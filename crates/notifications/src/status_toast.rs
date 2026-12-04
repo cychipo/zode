@@ -10,6 +10,7 @@ use zode_actions::toast;
 pub struct StatusToast {
     icon: Option<Icon>,
     text: SharedString,
+    subtitle: Option<SharedString>,
     action: Option<ToastAction>,
     show_dismiss: bool,
     auto_dismiss: bool,
@@ -29,6 +30,7 @@ impl StatusToast {
             f(
                 Self {
                     text: text.into(),
+                    subtitle: None,
                     icon: None,
                     action: None,
                     show_dismiss: false,
@@ -43,6 +45,12 @@ impl StatusToast {
 
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// A second, quieter line under the message.
+    pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
+        self.subtitle = Some(subtitle.into());
         self
     }
 
@@ -102,7 +110,26 @@ impl Render for StatusToast {
                         .child(icon),
                 )
             })
-            .child(Label::new(self.text.clone()).color(Color::Default))
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .debug_selector(|| "status-toast-title".into())
+                            .child(Label::new(self.text.clone()).color(Color::Default)),
+                    )
+                    .when_some(self.subtitle.clone(), |this, subtitle| {
+                        this.child(
+                            div()
+                                .debug_selector(|| "status-toast-subtitle".into())
+                                .child(
+                                    Label::new(subtitle)
+                                        .size(LabelSize::Custom(rems_from_px(11.5)))
+                                        .color(Color::Muted),
+                                ),
+                        )
+                    }),
+            )
             .when_some(self.action.as_ref(), |this, action| {
                 this.child(
                     Button::new(action.id.clone(), action.label.clone())
@@ -311,6 +338,50 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[gpui::test]
+    fn a_subtitle_sits_under_the_message_and_makes_the_toast_taller(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let cx = cx.add_empty_window();
+        let plain =
+            cx.update(|_, cx| StatusToast::new("Synchronized with remotes", cx, |this, _| this));
+        let detailed = cx.update(|_, cx| {
+            StatusToast::new("Synchronized with remotes", cx, |this, _| {
+                this.subtitle("main <- origin/main - 2 new branches")
+            })
+        });
+        let available = size(
+            AvailableSpace::Definite(px(600.)),
+            AvailableSpace::Definite(px(200.)),
+        );
+
+        cx.draw(point(px(0.), px(0.)), available, |_, _| div().child(plain));
+        let plain_height = cx.debug_bounds("status-toast").expect("drawn").size.height;
+        assert!(
+            cx.debug_bounds("status-toast-subtitle").is_none(),
+            "a toast without a subtitle draws no second line"
+        );
+
+        cx.draw(point(px(0.), px(0.)), available, |_, _| {
+            div().child(detailed)
+        });
+        let title = cx
+            .debug_bounds("status-toast-title")
+            .expect("the message is drawn");
+        let subtitle = cx
+            .debug_bounds("status-toast-subtitle")
+            .expect("the subtitle is drawn");
+        assert!(
+            subtitle.origin.y >= title.origin.y + title.size.height,
+            "subtitle {subtitle:?} must start below the message {title:?}"
+        );
+        let detailed_height = cx.debug_bounds("status-toast").expect("drawn").size.height;
+        assert!(detailed_height > plain_height);
     }
 
     #[gpui::test]

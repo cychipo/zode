@@ -15,8 +15,8 @@ use util::ResultExt;
 
 /// The button a status bar item is built from: Caption text in the muted colour
 /// on the tightest button the design system has. The bar already spaces its
-/// items 18 apart, so a button that carried its own horizontal padding would
-/// make that gap look twice as wide.
+/// items apart, so a button that carried its own horizontal padding would make
+/// that gap look wider than it is.
 pub fn status_bar_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id, label)
         .size(ButtonSize::None)

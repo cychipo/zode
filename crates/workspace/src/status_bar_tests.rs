@@ -87,6 +87,65 @@ async fn the_status_bar_is_28_high(cx: &mut gpui::TestAppContext) {
     assert_eq!(bar.size.height, gpui::px(28.));
 }
 
+struct FixedStatusItem(&'static str);
+
+impl Render for FixedStatusItem {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let selector = self.0;
+        div()
+            .debug_selector(move || selector.into())
+            .w(gpui::px(20.))
+            .h(gpui::px(16.))
+    }
+}
+
+impl crate::StatusItemView for FixedStatusItem {
+    fn set_active_pane_item(
+        &mut self,
+        _active_pane_item: Option<&dyn crate::ItemHandle>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
+}
+
+/// Neighbouring items sit 8 apart, in either group.
+#[gpui::test]
+async fn status_bar_items_sit_eight_apart(cx: &mut gpui::TestAppContext) {
+    use gpui::UpdateGlobal as _;
+
+    crate::tests::init_test(cx);
+    let fs = fs::FakeFs::new(cx.executor());
+    let project = project::Project::test(fs, [], cx).await;
+    let (workspace, cx) =
+        cx.add_window_view(|window, cx| crate::Workspace::test_new(project, window, cx));
+    // Pixel sizes are written for the app's 16px UI size; the test store starts at 14.
+    cx.update(|_, cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(16.0.into());
+            });
+        })
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.status_bar().update(cx, |status_bar, cx| {
+            status_bar.add_left_item(cx.new(|_| FixedStatusItem("left-one")), window, cx);
+            status_bar.add_left_item(cx.new(|_| FixedStatusItem("left-two")), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+
+    let one = cx
+        .debug_bounds("left-one")
+        .expect("the first item is drawn");
+    let two = cx
+        .debug_bounds("left-two")
+        .expect("the second item is drawn");
+    assert_eq!(two.left() - one.right(), gpui::px(8.));
+}
+
 struct StatusButtonRow;
 
 impl Render for StatusButtonRow {

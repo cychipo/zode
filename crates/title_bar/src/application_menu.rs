@@ -5,9 +5,17 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use smallvec::SmallVec;
-use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
+use ui::{
+    ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, design_metrics::overlay, prelude::*,
+};
 
 use crate::title_bar_settings::TitleBarSettings;
+
+/// Height of one line of the 12px menu label; the button adds
+/// `TITLE_BAR_MENU_PADDING_Y` above and below it. The compact button already
+/// supplies `TITLE_BAR_MENU_PADDING_X` (8) and `TITLE_BAR_MENU_RADIUS` (6), so
+/// only the height is set here.
+const MENU_LABEL_HEIGHT: f32 = 16.;
 
 actions!(
     app_menu,
@@ -190,6 +198,10 @@ impl ApplicationMenu {
 
         div()
             .id(format!("{}-menu-item", menu_name))
+            .debug_selector({
+                let selector = format!("{menu_name}-menu-item");
+                move || selector
+            })
             .occlude()
             .child(
                 PopoverMenu::new(format!("{}-menu-popover", menu_name))
@@ -203,6 +215,12 @@ impl ApplicationMenu {
                         )
                         .style(ButtonStyle::Subtle)
                         .size(ButtonSize::Compact)
+                        .height(
+                            rems_from_px(
+                                MENU_LABEL_HEIGHT + 2. * overlay::TITLE_BAR_MENU_PADDING_Y,
+                            )
+                            .into(),
+                        )
                         .color(Color::Muted)
                         .label_size(LabelSize::Small),
                     )
@@ -348,7 +366,8 @@ impl Render for ApplicationMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, UpdateGlobal as _};
+    use settings::SettingsStore;
     use workspace::AppState;
 
     fn push_entries(menu: &mut ApplicationMenu) {
@@ -410,6 +429,31 @@ mod tests {
             menu.pending_menu_open = Some("File".into());
             assert!(menu.hides_project_items(cx));
         });
+    }
+
+    /// The trigger is the design's menu button: the label's line plus the vertical
+    /// padding of `TITLE_BAR_MENU_PADDING_Y` on each side.
+    #[gpui::test]
+    async fn a_menu_trigger_is_padded_by_the_design_constant(cx: &mut TestAppContext) {
+        let (_menu, cx) = menu_window(true, cx);
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(16.0.into());
+                });
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let trigger = cx
+            .debug_bounds("File-menu-item")
+            .expect("the File menu draws its trigger");
+        assert_eq!(
+            trigger.size.height,
+            px(MENU_LABEL_HEIGHT + 2. * overlay::TITLE_BAR_MENU_PADDING_Y)
+        );
     }
 
     #[test]

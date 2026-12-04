@@ -1017,37 +1017,46 @@ impl KeepAwake {
             // The fourth argument is an action, drawn only as its key binding;
             // the tick comes from `toggled`. The automatic switch has no action,
             // so it passes `None`.
-            menu.toggleable_entry(
-                "Keep Display Awake While a Tab Is Producing Output",
-                enabled,
-                IconPosition::Start,
-                None,
-                move |_window, cx| {
-                    // Re-read rather than invert the value captured when the menu
-                    // was built: that reading is as old as the menu, and a handler
-                    // flipping it would write the state from two changes ago.
-                    let now_enabled = KeepDisplayAwakeSetting::is_enabled(cx);
-                    settings::update_settings_file(
-                        <dyn fs::Fs>::global(cx),
-                        cx,
-                        move |content, _| {
-                            content.keep_display_awake = Some(!now_enabled);
-                        },
-                    );
-                },
-            )
-            .toggleable_entry(
-                "Always Keep Display Awake",
-                always,
-                IconPosition::Start,
-                Some(ToggleAlwaysOn.boxed_clone()),
-                |_window, cx| toggle_always_on(cx),
-            )
-            .separator()
-            // A label, not an entry: there is nothing to click. It exists because
-            // four of the five states are the same dimmed glyph on the bar, and
-            // have to be told apart somewhere.
-            .label(status.explanation())
+            menu.min_width(rems_from_px(320.).into())
+                .row_height(28.)
+                .reserve_check_column(true)
+                .toggleable_entry(
+                    "Keep Display Awake While a Tab Is Producing Output",
+                    enabled,
+                    IconPosition::Start,
+                    None,
+                    move |_window, cx| {
+                        // Re-read rather than invert the value captured when the menu
+                        // was built: that reading is as old as the menu, and a handler
+                        // flipping it would write the state from two changes ago.
+                        let now_enabled = KeepDisplayAwakeSetting::is_enabled(cx);
+                        settings::update_settings_file(
+                            <dyn fs::Fs>::global(cx),
+                            cx,
+                            move |content, _| {
+                                content.keep_display_awake = Some(!now_enabled);
+                            },
+                        );
+                    },
+                )
+                .toggleable_entry(
+                    "Always Keep Display Awake",
+                    always,
+                    IconPosition::Start,
+                    Some(ToggleAlwaysOn.boxed_clone()),
+                    |_window, cx| toggle_always_on(cx),
+                )
+                // A note, not an entry: there is nothing to click. It exists because
+                // four of the five states are the same dimmed glyph on the bar, and
+                // have to be told apart somewhere. Only holding gets the green.
+                .note(
+                    status.explanation(),
+                    if status == Status::Holding {
+                        Color::Success
+                    } else {
+                        Color::Muted
+                    },
+                )
         })
     }
 }

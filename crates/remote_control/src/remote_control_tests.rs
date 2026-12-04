@@ -2326,7 +2326,7 @@ mod with_a_window {
     async fn the_status_bar_menu_is_300_wide_with_30px_rows_and_a_destructive_turn_off(
         cx: &mut TestAppContext,
     ) {
-        use gpui::{AvailableSpace, div, point, px, size};
+        use gpui::{AvailableSpace, Styled as _, div, point, px, size};
         let rig = rig(cx, true).await;
         let (workspace, cx) = window(cx, &rig).await;
         use_design_font_size(cx);
@@ -2351,7 +2351,8 @@ mod with_a_window {
                 AvailableSpace::Definite(px(800.)),
                 AvailableSpace::Definite(px(800.)),
             ),
-            |_, _| div().child(menu),
+            // A popover sizes the menu to its content; a block div would stretch it to the cap.
+            |_, _| div().flex().child(menu),
         );
         let row = cx
             .debug_bounds("MENU_ROW-Turn Off Remote Control")

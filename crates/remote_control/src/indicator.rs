@@ -431,7 +431,7 @@ impl RemoteControlIndicator {
             let pair_host = host.clone();
             let pair_workspace = workspace.clone();
             menu.row_height(overlay::MENU_ITEM_HEIGHT_REMOTE)
-                .fixed_width(rems_from_px(overlay::REMOTE_MENU_WIDTH).into())
+                .min_width(rems_from_px(overlay::REMOTE_MENU_WIDTH).into())
                 .custom_row(move |_window, _cx| {
                     h_flex()
                         .gap(px(overlay::REMOTE_MENU_HEADER_GAP))

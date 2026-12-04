@@ -157,12 +157,17 @@ fn every_agent_has_one_wire_name_the_other_end_can_read_back() {
             AgentKind::Claude,
             AgentKind::Codex,
             AgentKind::Copilot,
-            AgentKind::OpenCode
+            AgentKind::OpenCode,
+            AgentKind::Antigravity
         ]
         .map(wire_agent),
-        ["claude", "codex", "copilot", "opencode"]
+        ["claude", "codex", "copilot", "opencode", "antigravity"]
     );
-    for kind in [AgentKind::Claude, AgentKind::OpenCode] {
+    for kind in [
+        AgentKind::Claude,
+        AgentKind::OpenCode,
+        AgentKind::Antigravity,
+    ] {
         assert_eq!(
             AgentKind::from_builtin_agent_id(kind.builtin_agent_id()).map(wire_agent),
             Some(wire_agent(kind))
@@ -524,6 +529,7 @@ fn which_agents_can_fork_is_asked_of_the_agent() {
         AgentKind::Codex,
         AgentKind::Copilot,
         AgentKind::OpenCode,
+        AgentKind::Antigravity,
     ]
     .into_iter()
     .map(|agent| SessionSummary {
@@ -539,6 +545,7 @@ fn which_agents_can_fork_is_asked_of_the_agent() {
     assert_eq!(
         forks,
         [
+            ("antigravity", false),
             ("claude", true),
             ("codex", false),
             ("copilot", false),
