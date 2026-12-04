@@ -41,6 +41,14 @@ use crate::{
     format_countdown, most_constrained,
 };
 
+/// The design's panel metrics: card radius, card and panel padding, bar height.
+const CARD_RADIUS: f32 = 10.;
+const CARD_PADDING: f32 = 6.;
+const PANEL_PADDING: f32 = 10.;
+const PANEL_GAP: f32 = 10.;
+const METER_HEIGHT: f32 = 5.;
+const METER_RADIUS: f32 = 3.;
+
 /// The width of a window's progress bar.
 ///
 /// A fixed width rather than a flexible one: `flex_1` and `self_stretch` both
@@ -50,7 +58,7 @@ const BAR_WIDTH: Rems = rems(1.75);
 
 /// The panel's own width, so the rows line up with each other rather than with
 /// whatever the longest agent name happens to be.
-const PANEL_WIDTH: Rems = rems(21.);
+const PANEL_WIDTH_PX: f32 = 330.;
 
 pub struct UsagePanel {
     indicator: WeakEntity<AgentUsageIndicator>,
@@ -218,19 +226,28 @@ impl UsagePanel {
                 // flex rule to divide up. Not `ui::ProgressBar`: it never draws
                 // less than a 2% fill, so 0% would not read as empty.
                 div()
+                    .debug_selector(|| "usage-panel-meter".into())
                     .w(BAR_WIDTH)
-                    .h_1()
-                    .rounded_full()
+                    .h(px(METER_HEIGHT))
+                    .rounded(px(METER_RADIUS))
+                    .overflow_hidden()
                     .bg(cx.theme().colors().element_background)
                     .child(
                         div()
                             .h_full()
                             .w(relative(Self::meter_fraction(window.percent)))
-                            .rounded_full()
-                            .bg(cx.theme().colors().text_muted),
+                            .rounded(px(METER_RADIUS))
+                            .bg(
+                                crate::usage_bar_colors(crate::usage_level(window.percent), cx)
+                                    .fill,
+                            ),
                     ),
             )
-            .child(Label::new(format!("{}%", window.percent)).size(LabelSize::Small))
+            .child(
+                Label::new(format!("{}%", window.percent))
+                    .size(LabelSize::Small)
+                    .buffer_font(cx),
+            )
             .into_any_element()
     }
 
@@ -242,6 +259,7 @@ impl UsagePanel {
     ) -> AnyElement {
         let expanded = self.expanded.contains(&source.agent);
         let agent = source.agent.clone();
+        let card_selector = format!("usage-card-{}", agent.as_ref());
         let offset = *Local::now().offset();
 
         let summary = source
@@ -264,7 +282,13 @@ impl UsagePanel {
             .collect::<Vec<_>>();
 
         v_flex()
+            .debug_selector(move || card_selector)
             .w_full()
+            .p(rems_from_px(CARD_PADDING))
+            .rounded(px(CARD_RADIUS))
+            .border_1()
+            .border_color(cx.theme().colors().border)
+            .bg(cx.theme().colors().editor_background)
             .child(
                 // The mark, the name and the disclosure keep their size; the
                 // status is the one thing allowed to give way.
@@ -429,9 +453,9 @@ impl Render for UsagePanel {
             // washed-out text rather than like a missing background. `elevation_2`
             // is what `ContextMenu` uses for the same job.
             .elevation_2(cx)
-            .w(PANEL_WIDTH)
-            .p_2()
-            .gap_1p5()
+            .w(rems_from_px(PANEL_WIDTH_PX))
+            .p(rems_from_px(PANEL_PADDING))
+            .gap(px(PANEL_GAP))
             .child(
                 h_flex()
                     .w_full()
@@ -846,5 +870,43 @@ mod tests {
             UsagePanel::display_for_click(true),
             AgentUsageDisplay::Compact
         );
+    }
+
+    use gpui::UpdateGlobal as _;
+    use settings::SettingsStore;
+
+    struct MeterView(u8);
+
+    impl Render for MeterView {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let window = UsageWindow {
+                percent: self.0,
+                resets_at: None,
+                label: None,
+                kind: WindowKind::Session,
+            };
+            UsagePanel::render_window(&window, cx)
+        }
+    }
+
+    #[gpui::test]
+    fn the_meter_is_five_high_on_a_28_wide_track(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(settings::FontSize(16.));
+                });
+            });
+        });
+        let (_view, cx) = cx.add_window_view(|_, _| MeterView(53));
+        cx.run_until_parked();
+        let meter = cx
+            .debug_bounds("usage-panel-meter")
+            .expect("the meter is drawn");
+        assert_eq!(meter.size.height, px(5.));
+        assert_eq!(meter.size.width, px(28.));
     }
 }

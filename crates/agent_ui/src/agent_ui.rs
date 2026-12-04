@@ -1,22 +1,27 @@
 //! The agent, as a tab in the editor's panes.
 //!
-//! An agent here is a **terminal session and nothing else**. There is no chat
-//! view, no message editor, no model or mode selector, no diff review pane — that
-//! whole surface, and the Agent Client Protocol stack underneath it, is gone. The
-//! agent's own CLI already has an interface; this crate's job is to give it a tab,
-//! a name, and a way back to it.
+//! An agent here is a **terminal session**: the agent's own CLI, in a pty. There
+//! is no model or mode selector, no diff review pane, and no Agent Client
+//! Protocol stack. The one other face a tab has is a chat view drawn from the
+//! transcript that same CLI writes, which types into the same terminal; it never
+//! talks to the agent any other way. This crate's job is to give the CLI a tab, a
+//! name, and a way back to it.
 
 mod actions;
 mod agent_attention;
+mod agent_chat_items;
+mod agent_chat_view;
 mod agent_roster;
 mod agent_tabs;
 mod agent_view;
+mod chat_log;
 mod missing_binary;
 mod permission_bypass;
 mod session_history;
 mod session_names;
 mod session_store;
 pub mod subagents;
+mod transcript_tail;
 mod turn_tracker;
 
 pub use actions::*;

@@ -4,9 +4,10 @@ use crate::session_history::{
 };
 use agent_sessions::{AgentKind, SessionSummary};
 use collections::HashSet;
-use gpui::{Context, Window};
+use gpui::{Context, Focusable as _, Window};
 use std::path::{Path, PathBuf};
-use ui::{ScrollAxes, Scrollbars, Tab, Tooltip, WithScrollbar as _, prelude::*};
+use ui::design_metrics::panel;
+use ui::{FieldColors, ScrollAxes, Scrollbars, Tab, Tooltip, WithScrollbar as _, prelude::*};
 
 /// One line of the list. Three levels, outermost first.
 #[derive(Clone, Debug, PartialEq)]
@@ -220,7 +221,8 @@ impl Render for AgentHistoryPanel {
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(background)
-            .child(self.render_search(has_project_sessions, cx))
+            .child(self.render_header(cx))
+            .child(self.render_search(has_project_sessions, window, cx))
             .child(if rows.is_empty() {
                 self.render_empty(&roots, &query, cx).into_any_element()
             } else {
@@ -231,73 +233,104 @@ impl Render for AgentHistoryPanel {
                 // person who can fix it is the one reading this.
                 v_flex()
                     .flex_none()
-                    .p_2()
-                    .gap_0p5()
+                    .px(rems_from_px(panel::UNAVAILABLE_PADDING_X))
+                    .py(rems_from_px(panel::UNAVAILABLE_PADDING_Y))
+                    .line_height(relative(panel::UNAVAILABLE_LINE_HEIGHT))
                     .border_t_1()
                     .border_color(border)
                     .children(unavailable.into_iter().map(|(agent, reason)| {
                         Label::new(format!("{agent}: {reason}"))
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Caption)
                             .color(Color::Muted)
+                            .buffer_font(cx)
                     }))
             }))
     }
 }
 
 impl AgentHistoryPanel {
-    fn render_search(
-        &self,
-        has_project_sessions: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let colors = cx.theme().colors();
+    /// The strip that names the panel: its title, right aligned over a hairline.
+    fn render_header(&self, cx: &App) -> impl IntoElement {
         h_flex()
             .flex_none()
             .w_full()
             .h(Tab::container_height(cx))
-            .px_2()
-            .gap_1()
+            .px(rems_from_px(panel::HEADER_CAPTION_PADDING))
+            .justify_end()
             .border_b_1()
-            .border_color(colors.border)
-            .bg(colors.panel_background)
-            .child(
-                Icon::new(IconName::MagnifyingGlass)
-                    .size(IconSize::Small)
-                    .color(Color::Muted),
-            )
-            .child(div().flex_1().child(self.filter_editor.clone()))
+            .border_color(cx.theme().colors().border)
+            .child(Label::section_caption("Sessions"))
+    }
+
+    fn render_search(
+        &self,
+        has_project_sessions: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let border = cx.theme().colors().border;
+        let focused = self
+            .filter_editor
+            .focus_handle(cx)
+            .contains_focused(window, cx);
+        let field = FieldColors::resolve(focused, cx);
+        let button_size = px(panel::SEARCH_BUTTON);
+        let button_radius = px(panel::SEARCH_RADIUS);
+        h_flex()
+            .flex_none()
+            .w_full()
+            .p(rems_from_px(panel::SEARCH_PADDING))
+            .gap(rems_from_px(panel::SEARCH_GAP))
             .child(
                 h_flex()
-                    .gap_0p5()
+                    .flex_1()
+                    .min_w_0()
+                    .debug_selector(|| "agent-history-search".into())
+                    .h(rems_from_px(panel::SEARCH_HEIGHT))
+                    .px(rems_from_px(panel::SEARCH_PADDING_X))
+                    .gap_2()
+                    .rounded(px(panel::SEARCH_RADIUS))
+                    .border_1()
+                    .border_color(field.border)
+                    .bg(field.background)
+                    .shadow(field.ring_shadow())
                     .child(
-                        IconButton::new("agent-history-refresh", IconName::RotateCw)
-                            .icon_size(IconSize::Small)
-                            .loading(self.loading)
-                            .tooltip(|_window, cx| Tooltip::simple("Refresh", cx))
-                            .on_click(cx.listener(|this, _, _window, cx| this.refresh(cx))),
+                        Icon::new(IconName::MagnifyingGlass)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
                     )
+                    .child(div().flex_1().child(self.filter_editor.clone())),
+            )
+            .child(
+                IconButton::new("agent-history-refresh", IconName::RotateCw)
+                    .icon_size(IconSize::Small)
+                    .style(ButtonStyle::OutlinedCustom(border))
+                    .fixed_size(button_size, button_radius)
+                    .loading(self.loading)
+                    .tooltip(|_window, cx| Tooltip::simple("Refresh", cx))
+                    .on_click(cx.listener(|this, _, _window, cx| this.refresh(cx))),
+            )
+            .child(
+                // Wrapped because `IconButton` carries no
+                // `debug_selector` of its own, and a control that
+                // deletes everything should be reachable from a test.
+                div()
+                    .debug_selector(|| "agent-history-delete-all".into())
                     .child(
-                        // Wrapped because `IconButton` carries no
-                        // `debug_selector` of its own, and a control that
-                        // deletes everything should be reachable from a test.
-                        div()
-                            .debug_selector(|| "agent-history-delete-all".into())
-                            .child(
-                                IconButton::new("agent-history-delete-all", IconName::Trash)
-                                    .icon_size(IconSize::Small)
-                                    // Disabled rather than hidden: a control
-                                    // that vanishes sends people hunting for a
-                                    // feature they used yesterday.
-                                    .disabled(
-                                        self.loading || self.deleting || !has_project_sessions,
-                                    )
-                                    .loading(self.deleting)
-                                    .tooltip(|_window, cx| {
-                                        Tooltip::simple("Delete all sessions for this project", cx)
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.delete_all(window, cx)
-                                    })),
+                        IconButton::new("agent-history-delete-all", IconName::Trash)
+                            .icon_size(IconSize::Small)
+                            .style(ButtonStyle::OutlinedCustom(border))
+                            .fixed_size(button_size, button_radius)
+                            // Disabled rather than hidden: a control
+                            // that vanishes sends people hunting for a
+                            // feature they used yesterday.
+                            .disabled(self.loading || self.deleting || !has_project_sessions)
+                            .loading(self.deleting)
+                            .tooltip(|_window, cx| {
+                                Tooltip::simple("Delete all sessions for this project", cx)
+                            })
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.delete_all(window, cx)),
                             ),
                     ),
             )

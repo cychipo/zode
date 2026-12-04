@@ -25,8 +25,10 @@ collections.workspace = true
 db.workspace = true
 editor.workspace = true
 fs.workspace = true
+futures.workspace = true
 gpui.workspace = true
 log.workspace = true
+markdown.workspace = true
 menu.workspace = true
 notifications.workspace = true
 paths.workspace = true
@@ -49,12 +51,18 @@ zode_actions.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+agent_sessions = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
+terminal = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 db = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 release_channel.workspace = true
 remote = { workspace = true, features = ["test-support"] }
+# `terminal_view` reaches it through `execution_host`; `remote`'s test support
+# adds a connection kind it only matches with its own.
+remote_connection = { workspace = true, features = ["test-support"] }
 rpc = { workspace = true, features = ["test-support"] }
 semver.workspace = true
 settings = { workspace = true, features = ["test-support"] }

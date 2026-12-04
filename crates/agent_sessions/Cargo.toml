@@ -12,6 +12,10 @@ workspace = true
 path = "src/agent_sessions.rs"
 doctest = false
 
+[features]
+# Exposes `test_fixtures`, the anonymised transcripts other crates' tests read.
+test-support = []
+
 [dependencies]
 anyhow.workspace = true
 log.workspace = true

@@ -498,7 +498,6 @@
       "ctrl-shift-h": ["pane::DeploySearch", { "replace_enabled": true }],
       "ctrl-shift-t": "pane::ReopenClosedItem",
       "ctrl-k ctrl-s": "zode::OpenKeymap",
-      "ctrl-k ctrl-t": "theme_selector::Toggle",
       "ctrl-k ctrl-shift-t": "theme::ToggleMode",
       "ctrl-alt-super-p": "settings_profile_selector::Toggle",
       "ctrl-t": "project_symbols::Toggle",
@@ -1421,6 +1420,13 @@
     "context": "FloatingPane",
     "bindings": {
       "alt-ctrl-\\": "floating_pane::SplitRight",
+    },
+  },
+  {
+    // Anywhere in an agent tab, including its terminal and its chat input.
+    "context": "AgentView",
+    "bindings": {
+      "ctrl-alt-u": "agent::ToggleViewMode",
     },
   }
 ]

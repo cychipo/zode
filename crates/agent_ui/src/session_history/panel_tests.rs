@@ -2468,3 +2468,60 @@ async fn deleting_all_closes_the_tabs_of_the_sessions_it_takes(cx: &mut TestAppC
 
     assert!(!open_item_ids(&workspace, &mut cx).contains(&target.entity_id()));
 }
+
+/// The panel's rhythm is the design's, at the design's 16px UI size: a 32px
+/// search field, 30px group rows, and session cards set 10px in from each edge.
+#[gpui::test]
+async fn the_panel_has_the_design_rhythm(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.update(|cx| {
+        use gpui::UpdateGlobal as _;
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(settings::FontSize(16.));
+            });
+        });
+    });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "a.txt": "" })).await;
+    let project = Project::test(fs.clone(), ["/root".as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |mw, _| mw.workspace().clone())
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let panel: Entity<AgentHistoryPanel> = workspace.update_in(cx, |workspace, window, cx| {
+        cx.new(|cx| AgentHistoryPanel::new(workspace, window, cx))
+    });
+    panel.update(cx, |panel, _| panel.providers.clear());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_panel(panel.clone(), window, cx);
+        workspace.right_dock().update(cx, |dock, cx| {
+            dock.set_open(true, window, cx);
+        });
+        workspace.toggle_panel_focus::<AgentHistoryPanel>(window, cx);
+    });
+    cx.run_until_parked();
+    panel.update(cx, |panel, cx| {
+        panel.store.update(cx, |store, cx| {
+            store.set_index_for_test(vec![session("one", "/root", "Newest here", 300)], cx)
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let search = cx
+        .debug_bounds("agent-history-search")
+        .expect("the search field is drawn");
+    assert_eq!(search.size.height, px(32.));
+
+    for row in ["agent-history-group-row:0", "agent-history-group-row:1"] {
+        let bounds = cx.debug_bounds(row).expect("the group row is drawn");
+        assert_eq!(bounds.size.height, px(30.), "{row}");
+    }
+
+    let list = cx.debug_bounds("agent-history-list").expect("the list");
+    let card = cx.debug_bounds("agent-history-row:2").expect("the card");
+    assert_eq!(card.origin.x - list.origin.x, px(10.));
+    assert_eq!(list.right() - card.right(), px(10.));
+}

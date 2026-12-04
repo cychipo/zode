@@ -7,11 +7,12 @@
 //! - [`panel`] holds the state and the `Panel` impl.
 //! - [`list`] turns sessions into rows: which project's, which order, which group.
 //!   Its rules are pure functions with tests that need no window.
-//! - [`row`] draws one row, and [`actions`] is what its controls do.
+//! - [`row`] draws one row (with [`panel_style`] for the pieces it shares), and [`actions`] is what its controls do.
 
 mod actions;
 mod list;
 mod panel;
+mod panel_style;
 #[cfg(test)]
 mod panel_tests;
 mod row;

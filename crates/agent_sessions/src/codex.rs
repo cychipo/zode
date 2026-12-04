@@ -82,7 +82,7 @@ impl CodexProvider {
     ///
     /// A path that cannot be canonicalised — it is gone, or a dangling symlink —
     /// answers `false`: there is nothing there to trash anyway.
-    fn contains(&self, path: &Path) -> bool {
+    pub(crate) fn contains(&self, path: &Path) -> bool {
         let Ok(root) = std::fs::canonicalize(&self.codex_dir) else {
             return false;
         };

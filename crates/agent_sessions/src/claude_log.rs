@@ -150,7 +150,7 @@ impl ChunkScan {
 /// degrades one field at a time. Declaring only the fields a scan needs keeps
 /// the rest -- a base64 image, a file a tool returned -- from being allocated
 /// at all, and this keeps a field the CLI reshapes from costing the line.
-struct Lenient<T>(Option<T>);
+pub(crate) struct Lenient<T>(pub(crate) Option<T>);
 
 impl<T> Default for Lenient<T> {
     fn default() -> Self {
@@ -172,7 +172,7 @@ impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Lenient<T> {
 /// order, so `["x"]` would otherwise come out as a struct whose first field is
 /// `"x"`. The transcript never writes an object that way, and the reading this
 /// replaced found nothing in a list.
-struct Object<T>(Option<T>);
+pub(crate) struct Object<T>(pub(crate) Option<T>);
 
 impl<T> Default for Object<T> {
     fn default() -> Self {
@@ -188,7 +188,7 @@ impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Object<T> {
 }
 
 /// `text` as a `T`, when it is a JSON object that reads as one.
-fn parse_object<'a, T: Deserialize<'a>>(text: &'a str) -> Option<T> {
+pub(crate) fn parse_object<'a, T: Deserialize<'a>>(text: &'a str) -> Option<T> {
     if !text.trim_start().starts_with('{') {
         return None;
     }
@@ -196,7 +196,7 @@ fn parse_object<'a, T: Deserialize<'a>>(text: &'a str) -> Option<T> {
 }
 
 /// `message.content`: a bare string, or a list of blocks.
-enum Content {
+pub(crate) enum Content {
     Text(String),
     Blocks(Vec<Object<Block>>),
 }
@@ -234,58 +234,106 @@ impl<'de> Deserialize<'de> for Content {
 }
 
 #[derive(Deserialize, Default)]
-struct Block {
+pub(crate) struct Block {
     #[serde(rename = "type", default)]
-    kind: Lenient<String>,
+    pub(crate) kind: Lenient<String>,
     #[serde(default)]
-    tool_use_id: Lenient<String>,
+    pub(crate) tool_use_id: Lenient<String>,
     #[serde(default)]
-    id: Lenient<String>,
+    pub(crate) id: Lenient<String>,
     #[serde(default)]
-    text: Lenient<String>,
+    pub(crate) text: Lenient<String>,
+    /// The tool a `tool_use` block calls.
+    #[serde(default)]
+    pub(crate) name: Lenient<String>,
+    /// The few arguments of a `tool_use` that say what it was about. Only those
+    /// fields are declared, so a `Write` carrying a whole file allocates none
+    /// of it.
+    #[serde(default)]
+    pub(crate) input: Lenient<ToolInput>,
+    /// Set on a `tool_result` the tool reported as a failure.
+    #[serde(default)]
+    pub(crate) is_error: Lenient<bool>,
+}
+
+/// The arguments of a tool call that name what it worked on.
+#[derive(Deserialize, Default)]
+pub(crate) struct ToolInput {
+    #[serde(default)]
+    pub(crate) command: Lenient<String>,
+    #[serde(default)]
+    pub(crate) file_path: Lenient<String>,
+    #[serde(default)]
+    pub(crate) notebook_path: Lenient<String>,
+    #[serde(default)]
+    pub(crate) path: Lenient<String>,
+    #[serde(default)]
+    pub(crate) pattern: Lenient<String>,
+    #[serde(default)]
+    pub(crate) url: Lenient<String>,
+    #[serde(default)]
+    pub(crate) query: Lenient<String>,
+    #[serde(default)]
+    pub(crate) description: Lenient<String>,
+}
+
+/// What a request cost, as the API reported it on the assistant line.
+#[derive(Deserialize, Default)]
+pub(crate) struct Usage {
+    #[serde(default)]
+    pub(crate) input_tokens: Lenient<u64>,
+    #[serde(default)]
+    pub(crate) cache_creation_input_tokens: Lenient<u64>,
+    #[serde(default)]
+    pub(crate) cache_read_input_tokens: Lenient<u64>,
 }
 
 #[derive(Deserialize, Default)]
-struct Message {
+pub(crate) struct Message {
     #[serde(default)]
-    content: Lenient<Content>,
+    pub(crate) content: Lenient<Content>,
     #[serde(default)]
-    stop_reason: Lenient<String>,
+    pub(crate) stop_reason: Lenient<String>,
     #[serde(default)]
-    id: Lenient<String>,
+    pub(crate) id: Lenient<String>,
     #[serde(default)]
-    model: Lenient<String>,
+    pub(crate) model: Lenient<String>,
+    #[serde(default)]
+    pub(crate) usage: Object<Usage>,
 }
 
 /// The fields of a transcript line a scan reads, and nothing else.
 #[derive(Deserialize)]
-struct Line<'a> {
+pub(crate) struct Line<'a> {
     #[serde(rename = "type", default)]
-    kind: Lenient<String>,
+    pub(crate) kind: Lenient<String>,
     #[serde(default)]
-    message: Object<Message>,
+    pub(crate) message: Object<Message>,
     #[serde(rename = "isSidechain", default)]
-    is_sidechain: Lenient<bool>,
+    pub(crate) is_sidechain: Lenient<bool>,
     #[serde(rename = "isMeta", default)]
-    is_meta: Lenient<bool>,
+    pub(crate) is_meta: Lenient<bool>,
     #[serde(rename = "isCompactSummary", default)]
-    is_compact_summary: Lenient<bool>,
+    pub(crate) is_compact_summary: Lenient<bool>,
     #[serde(rename = "isApiErrorMessage", default)]
-    is_api_error_message: Lenient<bool>,
+    pub(crate) is_api_error_message: Lenient<bool>,
     #[serde(default)]
-    subtype: Lenient<String>,
+    pub(crate) subtype: Lenient<String>,
     #[serde(rename = "pendingBackgroundAgentCount", default)]
-    pending_background_agents: Lenient<u64>,
+    pub(crate) pending_background_agents: Lenient<u64>,
+    #[serde(rename = "durationMs", default)]
+    pub(crate) duration_ms: Lenient<u64>,
     #[serde(default)]
-    operation: Lenient<String>,
-    /// A queued operation carries its text here, outside `message`.
+    pub(crate) operation: Lenient<String>,
+    /// A queued operation carries its text here, outside `message`, and so
+    /// does a system line such as the recap written while the user was away.
     #[serde(rename = "content", default)]
-    queued: Lenient<String>,
+    pub(crate) queued: Lenient<String>,
     /// Kept as raw text: it is a string, an object or a list depending on the
     /// tool, can be as large as a file, and only a tool-result line ever needs
     /// to look inside it.
     #[serde(rename = "toolUseResult", borrow, default)]
-    tool_use_result: Option<&'a RawValue>,
+    pub(crate) tool_use_result: Option<&'a RawValue>,
 }
 
 /// The tool calls this stretch of transcript reports a result for, and the
@@ -445,7 +493,7 @@ pub(crate) fn scan_chunk(chunk: &str) -> ChunkScan {
 }
 
 /// The blocks of a list-shaped `content`, skipping any that could not be read.
-fn blocks_of(content: Option<&Content>) -> impl Iterator<Item = &Block> {
+pub(crate) fn blocks_of(content: Option<&Content>) -> impl Iterator<Item = &Block> {
     match content {
         Some(Content::Blocks(blocks)) => blocks.as_slice(),
         Some(Content::Text(_)) | None => &[],
@@ -500,7 +548,7 @@ fn notified_task_ids<'a>(operation: Option<&str>, content: Option<&'a str>) -> V
         .collect()
 }
 
-const INTERRUPT_MARKER: &str = "[Request interrupted by user";
+pub(crate) const INTERRUPT_MARKER: &str = "[Request interrupted by user";
 
 fn is_scan_candidate(line: &str) -> bool {
     [
@@ -711,7 +759,7 @@ fn is_bookkeeping(text: &str) -> bool {
 /// that reads the role alone, and 25 of the 32 transcripts this was written
 /// against opened on one of them -- which is how a list of sessions comes to be
 /// titled `<local-command-caveat>Caveat: The messages below...`.
-fn spoken_by_the_user(text: String, is_meta: Option<bool>) -> Option<String> {
+pub(crate) fn spoken_by_the_user(text: String, is_meta: Option<bool>) -> Option<String> {
     // `isMeta` is the CLI's own mark for a line it wrote in the user's place.
     // It covers the caveat and the expanded skill body; it does not cover the
     // command itself or its output, which are marked by nothing at all.
