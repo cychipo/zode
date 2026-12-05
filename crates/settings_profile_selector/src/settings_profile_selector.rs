@@ -646,9 +646,9 @@ mod tests {
         let (workspace, cx) = init_test(user_settings_json, cx).await;
 
         // The factory default is whatever `assets/settings/default.json` says, which this
-        // fork lowered to 10.5. That file wins over the `#[default]` in the settings
-        // types, so read the value there rather than from the Rust definitions.
-        const FACTORY_BUFFER_FONT_SIZE: f32 = 10.5;
+        // fork sets to 13. That file wins over the `#[default]` in the settings types,
+        // so read the value there rather than from the Rust definitions.
+        const FACTORY_BUFFER_FONT_SIZE: f32 = 13.0;
 
         // User has buffer_font_size: 10.
         cx.update(|_, cx| {

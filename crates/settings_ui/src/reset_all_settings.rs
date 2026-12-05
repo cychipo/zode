@@ -305,8 +305,9 @@ mod tests {
             .into_iter()
             .filter_map(|path| {
                 let name = path.file_name()?.to_str()?.to_string();
-                (path.parent()? == Path::new("/config") && name.starts_with("settings.backup-"))
-                    .then_some(name)
+                (path.parent()? == Path::new(util::path!("/config"))
+                    && name.starts_with("settings.backup-"))
+                .then_some(name)
             })
             .collect::<Vec<_>>();
         names.sort();
