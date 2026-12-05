@@ -1,13 +1,14 @@
 use crate::browser_downloads::DownloadNames;
 use crate::page_view::{DevToolsLevel, PageEvent, PageEvents, PageView, PageViewFactory};
 use anyhow::{Context as _, Result};
-use gpui::{Bounds, Pixels, Window};
+use gpui::{AnyWindowHandle, AppContext as _, AsyncApp, Bounds, Pixels};
 use std::sync::Arc;
 use util::ResultExt as _;
 use wry::{
     NewWindowResponse, PageLoadEvent, PermissionResponse, Rect, WebContext, WebView,
     WebViewBuilder,
     dpi::{LogicalPosition, LogicalSize},
+    raw_window_handle::{HasWindowHandle, WindowHandle},
 };
 
 const PAGE_CLICKED_MESSAGE: &str = "zode:page-clicked";
@@ -60,8 +61,9 @@ impl PageViewFactory for WryPageViewFactory {
         url: &str,
         bounds: Bounds<Pixels>,
         user_agent: Option<&str>,
-        window: &mut Window,
+        window: AnyWindowHandle,
         events: PageEvents,
+        cx: &mut AsyncApp,
     ) -> Result<Box<dyn PageView>> {
         // One data directory for every tab of every project: cookies and storage
         // are shared, and on Windows every webview joins one browser process.
@@ -131,8 +133,19 @@ impl PageViewFactory for WryPageViewFactory {
         if let Some(user_agent) = user_agent {
             builder = builder.with_user_agent(user_agent);
         }
+        let parent = cx
+            .update_window(window, |_, window, _| {
+                HasWindowHandle::window_handle(window).map(|handle| handle.as_raw())
+            })
+            .context("the browser's window closed")?
+            .context("reading the browser window's native handle")?;
+        // SAFETY: GPUI closes a native window from a later task, and none has
+        // run since the handle was read, so it is still open. WebView2's
+        // start-up loop runs tasks and may close it, but Windows checks the
+        // handle on every call made with it.
+        let parent = unsafe { WindowHandle::borrow_raw(parent) };
         let webview = builder
-            .build_as_child(&*window)
+            .build_as_child(&parent)
             .context("creating the in-IDE browser's webview")?;
         Ok(Box::new(WryPageView {
             webview,
