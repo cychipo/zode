@@ -656,6 +656,8 @@ pub fn execute_run(
     let app = gpui_platform::headless();
     let pid = std::process::id();
     let log_rx = init_logging_server(&log_file)?;
+    #[cfg(unix)]
+    server_log::note_fatal_signals_in(&log_file).log_err();
     log::info!(
         "starting up with PID {}:\npid_file: {:?}, log_file: {:?}, stdin_socket: {:?}, stdout_socket: {:?}, stderr_socket: {:?}",
         pid,
@@ -1048,6 +1050,17 @@ fn kill_running_server(pid: u32, paths: &ServerPaths) -> Result<(), ExecuteProxy
     );
 
     if let Some(process) = system.process(sysinfo::Pid::from_u32(pid)) {
+        // The server gets no chance to log its own end, so its log would stop
+        // without a reason.
+        append_to_server_log(
+            &paths.log_file,
+            log::Level::Warn,
+            &format!(
+                "killed by a new proxy (PID {}) that starts a replacement server",
+                std::process::id()
+            ),
+        )
+        .log_err();
         let killed = process.kill();
         if !killed {
             return Err(ExecuteProxyError::KillRunningServer { pid });
@@ -1064,6 +1077,27 @@ fn kill_running_server(pid: u32, paths: &ServerPaths) -> Result<(), ExecuteProxy
         std::fs::remove_file(file).ok();
     }
 
+    Ok(())
+}
+
+/// Adds a line to a server's log from outside the server, in the server's
+/// format.
+fn append_to_server_log(log_file: &Path, level: log::Level, message: &str) -> Result<()> {
+    let record = LogRecord {
+        level: level as usize,
+        module_path: Some(module_path!().into()),
+        file: None,
+        line: None,
+        message: format!("(remote proxy) {message}").into(),
+    };
+    let mut line = serde_json::to_vec(&record)?;
+    line.push(b'\n');
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(log_file)
+        .with_context(|| format!("opening the server log {log_file:?}"))?
+        .write_all(&line)
+        .with_context(|| format!("writing to the server log {log_file:?}"))?;
     Ok(())
 }
 
@@ -1463,6 +1497,29 @@ mod tests {
             "stdin ending is the client's side, not the server's"
         );
     }
+
+    #[test]
+    fn a_line_added_to_a_server_log_reads_like_the_servers_own() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let log_file = directory.path().join("server-workspace-3.log");
+        std::fs::write(&log_file, "{\"level\":3,\"module_path\":null,\"file\":null,\"line\":null,\"message\":\"(remote server) opening git repository\"}\n")
+            .expect("an earlier line");
+
+        append_to_server_log(&log_file, log::Level::Warn, "killed by a new proxy (PID 7)")
+            .expect("the line is added");
+
+        let contents = std::fs::read_to_string(&log_file).expect("the log reads");
+        let lines = contents.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 2, "the earlier line stays: {contents:?}");
+        let record: LogRecord =
+            serde_json::from_str(lines[1]).expect("the added line is a log record");
+        assert_eq!(record.level, log::Level::Warn as usize);
+        assert_eq!(
+            record.message,
+            "(remote proxy) killed by a new proxy (PID 7)"
+        );
+    }
+
     /// A folder under the system's temporary one, removed when this is dropped.
     struct ScratchDirectory(PathBuf);
 
