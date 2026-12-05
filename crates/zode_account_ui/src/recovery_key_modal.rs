@@ -52,6 +52,9 @@ pub struct RecoveryKeyModal {
     session: Entity<SyncSession>,
     mode: RecoveryKeyMode,
     phrase: Option<SharedString>,
+    /// Reveal is waiting on the keychain. Once it answers, no phrase and no
+    /// error means this machine holds no key for this account.
+    loading_key: bool,
     input: Entity<InputField>,
     /// Live read of what has been typed, so the window can say whether it is a
     /// well-formed key before the user commits to it.
@@ -141,9 +144,10 @@ impl RecoveryKeyModal {
         });
 
         let mut this = Self {
-            session: session.clone(),
+            session,
             mode,
             phrase: None,
+            loading_key: false,
             input,
             typed_state: TypedState::Empty,
             acknowledged: false,
@@ -155,7 +159,14 @@ impl RecoveryKeyModal {
             _subscriptions: vec![edited, released],
         };
 
-        match mode {
+        this.start(cx);
+        this
+    }
+
+    /// Does what the mode asks for on opening.
+    fn start(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        match self.mode {
             RecoveryKeyMode::Create => {
                 let creating = session.update(cx, |session, cx| session.create_key(cx));
                 cx.spawn(async move |this, cx| {
@@ -170,8 +181,33 @@ impl RecoveryKeyModal {
                 })
                 .detach();
             }
+            // Read from the keychain rather than from what the session
+            // happens to hold: nothing else may have loaded it this run.
             RecoveryKeyMode::Reveal => {
-                this.phrase = session.read(cx).reveal_recovery_key().map(Into::into);
+                self.loading_key = true;
+                let loading = session.update(cx, |session, cx| session.load_key(cx));
+                cx.spawn(async move |this, cx| {
+                    let loaded = loading.await;
+                    _ = this.update(cx, |this, cx| {
+                        this.loading_key = false;
+                        match loaded {
+                            Ok(()) => {
+                                this.phrase = this
+                                    .session
+                                    .read(cx)
+                                    .reveal_recovery_key(cx)
+                                    .map(Into::into);
+                            }
+                            Err(error) => {
+                                this.error = Some(
+                                    format!("The recovery key could not be read: {error:#}").into(),
+                                );
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             RecoveryKeyMode::Rotate => {
                 let rotating = session.update(cx, |session, cx| session.rotate_key(cx));
@@ -188,8 +224,35 @@ impl RecoveryKeyModal {
             }
             RecoveryKeyMode::Enter => {}
         }
+    }
 
-        this
+    /// Turns a window that found no key into the one that makes or takes one.
+    fn switch_to(&mut self, mode: RecoveryKeyMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode = mode;
+        self.phrase = None;
+        self.error = None;
+        self.acknowledged = false;
+        self.start(cx);
+        let focus = self.focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Reveal found nothing to show and nothing went wrong finding it.
+    fn has_no_key(&self) -> bool {
+        self.mode == RecoveryKeyMode::Reveal
+            && !self.loading_key
+            && self.phrase.is_none()
+            && self.error.is_none()
+    }
+
+    fn placeholder(&self) -> &'static str {
+        match self.mode {
+            RecoveryKeyMode::Reveal if self.loading_key => "Reading the keychain…",
+            RecoveryKeyMode::Reveal if self.error.is_some() => "No key to show",
+            RecoveryKeyMode::Reveal => "No recovery key on this machine",
+            _ => "Generating…",
+        }
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) {
@@ -406,34 +469,58 @@ impl Render for RecoveryKeyModal {
                                 .size(LabelSize::Custom(rems_from_px(dialog::KEY_SIZE)))
                                 .buffer_font(cx)
                                 .into_any_element(),
-                            None => Label::new("Generating…")
+                            None => Label::new(self.placeholder())
                                 .size(LabelSize::Small)
                                 .color(Color::Muted)
                                 .into_any_element(),
                         })
-                        .child(
-                            Button::new(
-                                "recovery-key-copy",
-                                if copied { "Copied" } else { "Copy" },
+                        .when(self.has_no_key(), |well| {
+                            well.child(
+                                h_flex()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("recovery-key-enter", "Enter Recovery Key")
+                                            .style(ButtonStyle::Filled)
+                                            .label_size(LabelSize::Small)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.switch_to(RecoveryKeyMode::Enter, window, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("recovery-key-create", "Create Recovery Key")
+                                            .style(ButtonStyle::Filled)
+                                            .label_size(LabelSize::Small)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.switch_to(RecoveryKeyMode::Create, window, cx)
+                                            })),
+                                    ),
                             )
-                            .style(ButtonStyle::Filled)
-                            .label_size(LabelSize::Small)
-                            .color(if copied {
-                                Color::Success
-                            } else {
-                                Color::Default
-                            })
-                            .start_icon(
-                                Icon::new(if copied {
-                                    IconName::Check
+                        })
+                        .when(!self.has_no_key(), |well| {
+                            well.child(
+                                Button::new(
+                                    "recovery-key-copy",
+                                    if copied { "Copied" } else { "Copy" },
+                                )
+                                .style(ButtonStyle::Filled)
+                                .label_size(LabelSize::Small)
+                                .color(if copied {
+                                    Color::Success
                                 } else {
-                                    IconName::Copy
+                                    Color::Default
                                 })
-                                .size(IconSize::Small),
+                                .start_icon(
+                                    Icon::new(if copied {
+                                        IconName::Check
+                                    } else {
+                                        IconName::Copy
+                                    })
+                                    .size(IconSize::Small),
+                                )
+                                .disabled(self.phrase.is_none())
+                                .on_click(cx.listener(|this, _, _window, cx| this.copy(cx))),
                             )
-                            .disabled(self.phrase.is_none())
-                            .on_click(cx.listener(|this, _, _window, cx| this.copy(cx))),
-                        ),
+                        }),
                 ),
             ),
         };
@@ -590,6 +677,258 @@ mod tests {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         modal
+    }
+
+    /// A keychain holding one entry, or refusing to be read.
+    struct FakeKeychain {
+        entry: Option<(String, Vec<u8>)>,
+        locked: bool,
+    }
+
+    impl credentials_provider::CredentialsProvider for FakeKeychain {
+        fn read_credentials<'a>(
+            &'a self,
+            _url: &'a str,
+            _cx: &'a gpui::AsyncApp,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = anyhow::Result<Option<(String, Vec<u8>)>>> + 'a>,
+        > {
+            Box::pin(async move {
+                if self.locked {
+                    anyhow::bail!("the keychain is locked");
+                }
+                Ok(self.entry.clone())
+            })
+        }
+
+        fn write_credentials<'a>(
+            &'a self,
+            _url: &'a str,
+            _username: &'a str,
+            _password: &'a [u8],
+            _cx: &'a gpui::AsyncApp,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + 'a>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn delete_credentials<'a>(
+            &'a self,
+            _url: &'a str,
+            _cx: &'a gpui::AsyncApp,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + 'a>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    const FAKE_KEY: [u8; 32] = [0x42; 32];
+
+    /// Opens Reveal on a fresh session, as the account menu does, with the
+    /// keychain given. Nothing has loaded the key before it opens.
+    fn reveal_with(
+        keychain: FakeKeychain,
+        cx: &mut TestAppContext,
+    ) -> (Entity<RecoveryKeyModal>, &mut gpui::VisualTestContext) {
+        init_test(cx);
+        let account = cx.update(|cx| {
+            cx.new(|_| {
+                Account::for_test_with_keychain(
+                    AccountStatus::SignedIn(AccountUser {
+                        id: "1".into(),
+                        email: "ada@example.com".into(),
+                        name: None,
+                        avatar_url: None,
+                    }),
+                    std::sync::Arc::new(keychain),
+                )
+            })
+        });
+        let session = cx.update(|cx| cx.new(|_| SyncSession::new(account)));
+        let (modal, cx) = cx.add_window_view(|window, cx| {
+            RecoveryKeyModal::new(session, RecoveryKeyMode::Reveal, window, cx)
+        });
+        cx.run_until_parked();
+        (modal, cx)
+    }
+
+    /// The bug: Show Recovery Key read the session before anything had loaded
+    /// the key into it, and waited on "Generating…" for ever.
+    #[gpui::test]
+    fn revealing_reads_the_key_from_the_keychain(cx: &mut TestAppContext) {
+        let (modal, cx) = reveal_with(
+            FakeKeychain {
+                entry: Some(("1".into(), FAKE_KEY.to_vec())),
+                locked: false,
+            },
+            cx,
+        );
+
+        modal.read_with(cx, |modal, _| {
+            assert_eq!(
+                modal.phrase.as_ref().map(|phrase| phrase.to_string()),
+                Some(zode_sync::recovery_key::encode(
+                    &zode_sync::Dek::from_bytes(FAKE_KEY)
+                )),
+            );
+            assert!(!modal.loading_key);
+        });
+    }
+
+    #[gpui::test]
+    fn revealing_with_no_key_offers_to_make_or_take_one(cx: &mut TestAppContext) {
+        let (modal, cx) = reveal_with(
+            FakeKeychain {
+                entry: None,
+                locked: false,
+            },
+            cx,
+        );
+
+        modal.read_with(cx, |modal, _| {
+            assert!(modal.has_no_key(), "the window is still waiting");
+            assert_eq!(modal.placeholder(), "No recovery key on this machine");
+        });
+
+        modal.update_in(cx, |modal, window, cx| {
+            modal.switch_to(RecoveryKeyMode::Enter, window, cx)
+        });
+        modal.read_with(cx, |modal, _| {
+            assert!(modal.mode == RecoveryKeyMode::Enter);
+            assert!(!modal.has_no_key());
+        });
+    }
+
+    /// The one keychain entry holds whichever account last saved a key. Another
+    /// account's key is never this one's to show.
+    #[gpui::test]
+    fn revealing_never_shows_another_account_s_key(cx: &mut TestAppContext) {
+        let (modal, cx) = reveal_with(
+            FakeKeychain {
+                entry: Some(("someone-else".into(), FAKE_KEY.to_vec())),
+                locked: false,
+            },
+            cx,
+        );
+
+        modal.read_with(cx, |modal, _| {
+            assert_eq!(modal.phrase, None);
+            assert!(modal.has_no_key());
+        });
+    }
+
+    #[gpui::test]
+    fn a_keychain_that_cannot_be_read_says_so(cx: &mut TestAppContext) {
+        let (modal, cx) = reveal_with(
+            FakeKeychain {
+                entry: None,
+                locked: true,
+            },
+            cx,
+        );
+
+        modal.read_with(cx, |modal, _| {
+            assert!(!modal.loading_key, "the window is still waiting");
+            assert!(
+                modal
+                    .error
+                    .as_ref()
+                    .is_some_and(|error| error.contains("locked")),
+                "{:?}",
+                modal.error
+            );
+            assert!(
+                !modal.has_no_key(),
+                "a failed read is not an empty keychain"
+            );
+        });
+    }
+
+    /// A keychain that answers a second after it is asked, so the account can
+    /// change while it thinks.
+    struct SlowKeychain;
+
+    impl credentials_provider::CredentialsProvider for SlowKeychain {
+        fn read_credentials<'a>(
+            &'a self,
+            _url: &'a str,
+            cx: &'a gpui::AsyncApp,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = anyhow::Result<Option<(String, Vec<u8>)>>> + 'a>,
+        > {
+            Box::pin(async move {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                Ok(Some(("1".into(), FAKE_KEY.to_vec())))
+            })
+        }
+
+        fn write_credentials<'a>(
+            &'a self,
+            _url: &'a str,
+            _username: &'a str,
+            _password: &'a [u8],
+            _cx: &'a gpui::AsyncApp,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + 'a>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn delete_credentials<'a>(
+            &'a self,
+            _url: &'a str,
+            _cx: &'a gpui::AsyncApp,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + 'a>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// Signing in as someone else while the key loads is said, not shown as
+    /// "no key on this machine" with an offer to create one.
+    #[gpui::test]
+    fn an_account_change_during_the_read_is_said(cx: &mut TestAppContext) {
+        init_test(cx);
+        let account = cx.update(|cx| {
+            cx.new(|_| {
+                Account::for_test_with_keychain(
+                    AccountStatus::SignedIn(AccountUser {
+                        id: "1".into(),
+                        email: "ada@example.com".into(),
+                        name: None,
+                        avatar_url: None,
+                    }),
+                    std::sync::Arc::new(SlowKeychain),
+                )
+            })
+        });
+        let session = cx.update(|cx| cx.new(|_| SyncSession::new(account.clone())));
+        let (modal, cx) = cx.add_window_view(|window, cx| {
+            RecoveryKeyModal::new(session, RecoveryKeyMode::Reveal, window, cx)
+        });
+        account.update(cx, |account, cx| {
+            account.set_status_for_test(
+                AccountStatus::SignedIn(AccountUser {
+                    id: "2".into(),
+                    email: "grace@example.com".into(),
+                    name: None,
+                    avatar_url: None,
+                }),
+                cx,
+            )
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+
+        modal.read_with(cx, |modal, _| {
+            assert!(
+                modal
+                    .error
+                    .as_ref()
+                    .is_some_and(|error| error.contains("account changed")),
+                "{:?}",
+                modal.error
+            );
+            assert!(!modal.has_no_key(), "the window offers to create a key");
+        });
     }
 
     #[gpui::test]

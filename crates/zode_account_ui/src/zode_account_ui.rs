@@ -145,11 +145,18 @@ fn sync_settings(
     let session_for_task = session.clone();
 
     cx.spawn_in(window, async move |_, cx| {
-        loading.await;
-        let needs_key = session_for_task.read_with(cx, |session, _| !session.has_key());
+        let loaded = loading.await;
+        let needs_key = session_for_task.read_with(cx, |session, cx| !session.has_key(cx));
 
         _ = handle.update_in(cx, |workspace, window, cx| {
-            if needs_key {
+            if loaded.is_err() {
+                // The keychain did not answer, which is not the same as having
+                // no key: offering to create one here could strand the data
+                // under a second key. The reveal window says what went wrong.
+                workspace.toggle_modal(window, cx, |window, cx| {
+                    RecoveryKeyModal::new(session_for_task, RecoveryKeyMode::Reveal, window, cx)
+                });
+            } else if needs_key {
                 // First time on this machine. Which question to ask is the
                 // user's to answer -- creating a key on a machine that should
                 // have adopted an existing one is how synced data gets

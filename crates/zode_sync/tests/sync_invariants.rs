@@ -124,7 +124,7 @@ async fn a_signed_in_session_transfers_nothing_until_asked(cx: &mut TestAppConte
 
     // What opening the sync window does.
     let loading = session.update(cx, |session, cx| session.load_key(cx));
-    loading.await;
+    loading.await.expect("an empty keychain is not an error");
 
     // And a long wait afterwards.
     cx.executor()
@@ -136,9 +136,9 @@ async fn a_signed_in_session_transfers_nothing_until_asked(cx: &mut TestAppConte
         0,
         "opening sync and then waiting must not send anything",
     );
-    session.update(cx, |session, _| {
+    session.update(cx, |session, cx| {
         assert!(
-            !session.has_key(),
+            !session.has_key(cx),
             "an empty keychain means no key, not an error"
         );
     });
@@ -193,15 +193,18 @@ async fn the_request_counter_is_wired_to_the_account(cx: &mut TestAppContext) {
     // that goes nowhere.
     let dek = zode_sync::Dek::from_bytes([0x33; 32]);
     let async_cx = cx.update(|cx| cx.to_async());
-    zode_sync::keystore::write(&credentials, "user", &dek, &async_cx)
+    zode_sync::keystore::write(&credentials, "68b1f0c2a4d3e5f60718293a", &dek, &async_cx)
         .await
         .unwrap();
     account.update(cx, |account, _| account.set_tokens_for_test());
 
-    session.update(cx, |session, cx| session.load_key(cx)).await;
+    session
+        .update(cx, |session, cx| session.load_key(cx))
+        .await
+        .expect("the test keychain answers");
     session.update(cx, |session, cx| {
         assert!(
-            session.has_key(),
+            session.has_key(cx),
             "the key must have been loaded from the keychain"
         );
         session.push_extensions(vec!["a/one".into()], cx);
@@ -212,4 +215,59 @@ async fn the_request_counter_is_wired_to_the_account(cx: &mut TestAppContext) {
         requests.load(Ordering::SeqCst) > 0,
         "a push must reach the counted client, or the no-request test proves nothing",
     );
+}
+
+/// One keychain entry and one session serve every account on the machine.
+/// A key loaded while one account was signed in is that account's, and the
+/// next account to sign in must neither see it nor sync with it.
+#[gpui::test]
+async fn a_key_loaded_for_one_account_is_never_another_s(cx: &mut TestAppContext) {
+    let (http_client, _) = counting_client();
+    let credentials = StubCredentials::empty();
+    let account = signed_in_account(http_client, credentials.clone(), cx);
+    let session = cx.update(|cx| cx.new(|_| SyncSession::new(account.clone())));
+
+    let dek = zode_sync::Dek::from_bytes([0x44; 32]);
+    let async_cx = cx.update(|cx| cx.to_async());
+    zode_sync::keystore::write(&credentials, "68b1f0c2a4d3e5f60718293a", &dek, &async_cx)
+        .await
+        .expect("the stub keychain takes writes");
+    session
+        .update(cx, |session, cx| session.load_key(cx))
+        .await
+        .expect("the stub keychain answers");
+    session.read_with(cx, |session, cx| {
+        assert_eq!(
+            session.reveal_recovery_key(cx),
+            Some(zode_sync::recovery_key::encode(&dek)),
+            "the account that wrote the key sees it"
+        );
+    });
+
+    account.update(cx, |account, cx| {
+        account.set_status_for_test(
+            AccountStatus::SignedIn(AccountUser {
+                id: "someone-else".into(),
+                email: "grace@example.com".into(),
+                name: None,
+                avatar_url: None,
+            }),
+            cx,
+        )
+    });
+    session.read_with(cx, |session, cx| {
+        assert!(!session.has_key(cx), "the key followed the account change");
+        assert_eq!(session.reveal_recovery_key(cx), None);
+    });
+
+    session
+        .update(cx, |session, cx| session.load_key(cx))
+        .await
+        .expect("the stub keychain answers");
+    session.read_with(cx, |session, cx| {
+        assert!(
+            !session.has_key(cx),
+            "the keychain entry is the first account's, not this one's"
+        );
+    });
 }

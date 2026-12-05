@@ -98,6 +98,36 @@ impl CredentialsProvider for KeychainCredentialsProvider {
     ) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
         async move { cx.update(move |cx| cx.delete_credentials(url)).await }.boxed_local()
     }
+
+    // The secret service keeps an item per url and username, so the trait's
+    // read-by-url-then-check would see only the first account's item.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn read_credentials_for_user<'a>(
+        &'a self,
+        url: &'a str,
+        username: &'a str,
+        cx: &'a AsyncApp,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Vec<u8>>>> + 'a>> {
+        async move {
+            cx.update(move |cx| cx.read_credentials_for_user(url, username))
+                .await
+        }
+        .boxed_local()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn delete_credentials_for_user<'a>(
+        &'a self,
+        url: &'a str,
+        username: &'a str,
+        cx: &'a AsyncApp,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
+        async move {
+            cx.update(move |cx| cx.delete_credentials_for_user(url, username))
+                .await
+        }
+        .boxed_local()
+    }
 }
 
 /// A credentials provider that stores credentials in a local file.
@@ -130,6 +160,23 @@ impl DevelopmentCredentialsProvider {
         std::fs::write(&self.path, json)?;
 
         Ok(())
+    }
+
+    fn remove_credentials(&self, url: &str) -> Result<()> {
+        let mut credentials = match self.load_credentials() {
+            Ok(credentials) => credentials,
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        credentials.remove(url);
+
+        self.save_credentials(&credentials)
     }
 }
 
@@ -170,12 +217,62 @@ impl CredentialsProvider for DevelopmentCredentialsProvider {
         url: &'a str,
         _cx: &'a AsyncApp,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
-        async move {
-            let mut credentials = self.load_credentials()?;
-            credentials.remove(url);
+        async move { self.remove_credentials(url) }.boxed_local()
+    }
+}
 
-            self.save_credentials(&credentials)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn provider_in(directory: &std::path::Path) -> DevelopmentCredentialsProvider {
+        DevelopmentCredentialsProvider {
+            path: directory.join("development_credentials"),
         }
-        .boxed_local()
+    }
+
+    fn scratch_directory(name: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "zode-credentials-provider-{name}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).expect("the scratch directory can be made");
+        directory
+    }
+
+    #[test]
+    fn deleting_from_a_provider_that_never_stored_anything_succeeds() {
+        let directory = scratch_directory("never-stored");
+        let provider = provider_in(&directory);
+
+        let first = provider.remove_credentials("zode://test");
+        let second = provider.remove_credentials("zode://test");
+        std::fs::remove_dir_all(&directory).expect("the scratch directory can be removed");
+
+        assert!(first.is_ok(), "{first:?}");
+        assert!(second.is_ok(), "{second:?}");
+    }
+
+    #[test]
+    fn deleting_twice_keeps_the_other_entries() {
+        let directory = scratch_directory("twice");
+        let provider = provider_in(&directory);
+        let mut stored = HashMap::new();
+        stored.insert("zode://kept".to_string(), ("user".to_string(), vec![1, 2]));
+        stored.insert("zode://gone".to_string(), ("user".to_string(), vec![3, 4]));
+        provider
+            .save_credentials(&stored)
+            .expect("the scratch file can be written");
+
+        let first = provider.remove_credentials("zode://gone");
+        let second = provider.remove_credentials("zode://gone");
+        let remaining = provider.load_credentials();
+        std::fs::remove_dir_all(&directory).expect("the scratch directory can be removed");
+
+        assert!(first.is_ok(), "{first:?}");
+        assert!(second.is_ok(), "{second:?}");
+        let remaining = remaining.expect("the scratch file can be read");
+        assert_eq!(remaining.len(), 1);
+        assert!(remaining.contains_key("zode://kept"));
     }
 }

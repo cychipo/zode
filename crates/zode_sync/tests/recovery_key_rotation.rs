@@ -16,8 +16,8 @@ use zode_account::{Account, AccountStatus, AccountUser};
 use zode_sync::{Dek, KeyRotation, Resource, SyncSession};
 
 const OLD: [u8; 32] = [0x11; 32];
-const SYNC_KEY: &str = "zode://sync-key";
-const ROTATION: &str = "zode://sync-key-rotation";
+const SYNC_KEY: &str = "zode://sync-key/68b1f0c2a4d3e5f60718293a";
+const ROTATION: &str = "zode://sync-key-rotation/68b1f0c2a4d3e5f60718293a";
 
 fn sharing_secret() -> Vec<u8> {
     (0..32u8).map(|index| 0x80 | index).collect()
@@ -73,7 +73,9 @@ fn session(
     });
     let session = cx.new(|_| SyncSession::new(account));
     let loaded = session.update(cx, |session, cx| session.load_key(cx));
-    cx.foreground_executor().block_test(loaded);
+    cx.foreground_executor()
+        .block_test(loaded)
+        .expect("the test keychain answers");
     session
 }
 
@@ -103,7 +105,7 @@ fn a_plan_refusal_midway_keeps_the_old_key_and_everything_readable(cx: &mut Test
         "a 402 must stop the rotation before the new key is adopted: {outcome:?}"
     );
     assert_eq!(
-        session.read_with(cx, |s, _| s.reveal_recovery_key()),
+        session.read_with(cx, |s, cx| s.reveal_recovery_key(cx)),
         Some(zode_sync::recovery_key::encode(&Dek::from_bytes(OLD))),
         "this machine stopped using the old key"
     );

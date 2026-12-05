@@ -678,6 +678,53 @@ impl<P: LinuxClient + 'static> Platform for LinuxPlatform<P> {
         })
     }
 
+    fn read_credentials_for_user(
+        &self,
+        url: &str,
+        username: &str,
+    ) -> Task<Result<Option<Vec<u8>>>> {
+        let url = url.to_string();
+        let username = username.to_string();
+        self.background_executor().spawn(async move {
+            let keyring = oo7::Keyring::new().await?;
+            keyring.unlock().await?;
+
+            let items = keyring
+                .search_items(&vec![("url", &url), ("username", &username)])
+                .await?;
+
+            for item in items.into_iter() {
+                if item.label().await.is_ok_and(|label| label == KEYRING_LABEL) {
+                    item.unlock().await?;
+                    let secret = item.secret().await?;
+                    return Ok(Some(secret.to_vec()));
+                }
+            }
+            Ok(None)
+        })
+    }
+
+    fn delete_credentials_for_user(&self, url: &str, username: &str) -> Task<Result<()>> {
+        let url = url.to_string();
+        let username = username.to_string();
+        self.background_executor().spawn(async move {
+            let keyring = oo7::Keyring::new().await?;
+            keyring.unlock().await?;
+
+            let items = keyring
+                .search_items(&vec![("url", &url), ("username", &username)])
+                .await?;
+
+            for item in items.into_iter() {
+                if item.label().await.is_ok_and(|label| label == KEYRING_LABEL) {
+                    item.delete().await?;
+                }
+            }
+
+            Ok(())
+        })
+    }
+
     fn window_appearance(&self) -> WindowAppearance {
         self.inner.with_common(|common| common.appearance)
     }

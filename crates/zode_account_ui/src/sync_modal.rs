@@ -224,7 +224,7 @@ impl Render for SyncModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors().clone();
         let status = self.session.read(cx).status().clone();
-        let has_key = self.session.read(cx).has_key();
+        let has_key = self.session.read(cx).has_key(cx);
         let busy = status == SyncStatus::Working;
 
         let (message, tone) = match &status {
@@ -394,8 +394,11 @@ mod tests {
     fn the_transfer_buttons_are_disabled_without_a_key(cx: &mut TestAppContext) {
         init_theme(cx);
         let session = session(cx);
-        session.update(cx, |session, _| {
-            assert!(!session.has_key(), "a fresh session must start with no key");
+        session.update(cx, |session, cx| {
+            assert!(
+                !session.has_key(cx),
+                "a fresh session must start with no key"
+            );
         });
     }
 }
