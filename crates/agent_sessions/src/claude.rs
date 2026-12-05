@@ -153,30 +153,6 @@ impl ClaudeProvider {
         }))
     }
 
-    /// Where the CLI will write session `id` when it runs in `cwd`, for a
-    /// session that has not written its transcript yet.
-    ///
-    /// The directory is the working directory with every character that is not
-    /// an ASCII letter or digit replaced by `-`, which is how the installed CLI
-    /// names it. That encoding cannot be reversed, but it does not need to be:
-    /// this only builds the name forward. `None` for anything but a UUID, so a
-    /// caller can never be pointed outside the session's own file.
-    pub fn expected_log_path(&self, id: &str, cwd: &Path) -> Option<PathBuf> {
-        if !is_safe_component(id) || !is_uuid(id) {
-            return None;
-        }
-        let directory: String = cwd
-            .to_string_lossy()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
-        Some(
-            self.projects_dir
-                .join(directory)
-                .join(format!("{id}.jsonl")),
-        )
-    }
-
     /// `<log dir>/<session id>` — the sidecar holding `subagents/` and
     /// `tool-results/`.
     fn sidecar_dir(session: &SessionSummary) -> Option<PathBuf> {
@@ -563,43 +539,6 @@ fn read_last_permission_mode(log_path: &Path, chunk: usize) -> Result<Option<Str
 mod tests {
     use super::*;
     use crate::Speaker;
-
-    mod expected_log_path {
-        use super::super::*;
-
-        #[test]
-        fn a_new_session_lands_beside_the_encoded_working_directory() {
-            let provider = ClaudeProvider::new(PathBuf::from("/home/someone/.claude/projects"));
-            assert_eq!(
-                provider.expected_log_path(
-                    "123e4567-e89b-42d3-a456-426614174000",
-                    Path::new("/Users/some.one/my project/zode-kit")
-                ),
-                Some(PathBuf::from(
-                    "/home/someone/.claude/projects/-Users-some-one-my-project-zode-kit/123e4567-e89b-42d3-a456-426614174000.jsonl"
-                ))
-            );
-        }
-
-        /// The id is the only thing joined onto the path from outside, so it
-        /// has to be one.
-        #[test]
-        fn anything_but_a_uuid_has_no_path() {
-            let provider = ClaudeProvider::new(PathBuf::from("/root/projects"));
-            for id in [
-                "../../etc/passwd",
-                "",
-                "not-a-uuid",
-                "123e4567e89b42d3a456426614174000",
-            ] {
-                assert_eq!(
-                    provider.expected_log_path(id, Path::new("/w")),
-                    None,
-                    "{id}"
-                );
-            }
-        }
-    }
 
     mod last_permission_mode {
         use super::super::*;

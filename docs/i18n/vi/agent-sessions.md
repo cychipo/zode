@@ -57,19 +57,22 @@ id của chính nó. Tab Codex, Copilot hoặc opencode báo phiên không còn 
 máy này và đề nghị mở phiên mới, thay vì lặng lẽ mở một phiên trống
 trông như phần tiếp theo.
 
-Tuy nhiên, cách xoá không giống nhau ở cả bốn agent. Bản ghi của Claude, Codex và
+Tuy nhiên, cách xoá không giống nhau ở mọi agent. Bản ghi của Claude, Codex và
 Copilot được chuyển vào thùng rác của hệ điều hành và có thể khôi phục từ đó.
 opencode giữ phiên trong kho riêng, không phải file mà trình soạn thảo này chuyển vào
 thùng rác được, nên xoá một phiên là nhờ chính opencode xoá (`opencode session
-delete`). **Không thể hoàn tác.** Xoá hàng loạt sẽ nói rõ điều này mỗi khi
-đợt xoá có một phiên opencode.
+delete`). Antigravity không có lệnh xoá, nên Zode tự xoá cuộc hội thoại khỏi
+`~/.gemini/antigravity-cli`: mục của nó trong danh sách hội thoại và các file mang
+tên nó, cùng các cuộc hội thoại subagent mà nó đã chạy. Nếu `agy` đang mở cuộc
+hội thoại đó, hoặc đang ghi vào danh sách, Zode dừng, không đổi gì và báo lý do.
+**Cả hai đều không thể hoàn tác.** Xoá hàng loạt sẽ nói rõ điều này mỗi khi đợt
+xoá có một phiên opencode hoặc Antigravity.
 
-Xoá không dừng agent đang chạy trong tab đang mở. Nếu có tab
-đang chạy phiên bạn sắp xoá, hộp xác nhận sẽ báo và gợi ý đóng tab trước.
-Agent có thể vẫn ghi vào bản ghi hội thoại sau khi nó bị chuyển đi, nên tab
-có thể ngừng báo các lượt đã xong và phiên có thể hiện lại trong danh sách lịch sử.
-Zode không từ chối việc xoá:
-đóng tab hay không là do bạn quyết.
+Xoá một phiên đang chạy trong tab sẽ dừng agent và đóng tab trước, rồi đợi agent
+thoát hẳn để nó không ghi phiên trở lại. Nếu sau vài giây agent vẫn chạy, Zode
+không xoá gì và báo cho bạn. Tab mở mới thì Zode không biết id phiên, nên khi còn
+một tab như vậy của cùng agent đang chạy trong thư mục đó (với Antigravity là trong
+dự án đó), việc xoá bị từ chối: hãy đóng tab đó trước.
 
 ## Phiên rẽ nhánh không được theo dõi
 
@@ -97,49 +100,11 @@ mà nó được cấu hình. [Chỉ báo
 dung lượng dự án](./project-footprint-indicator.md) trên thanh trạng thái là nơi
 thấy được điều đó.
 
-## Giao diện chat và terminal
+## Phiên Antigravity
 
-Tab Claude Code có hai giao diện cho cùng một agent đang chạy: terminal của nó,
-và giao diện chat dựng từ bản ghi hội thoại Claude Code ghi ra. Chuyển qua lại
-bằng nút trên tab đang chọn, hoặc {#kb agent::ToggleViewMode}. Chuyển giao diện
-không khởi động lại gì và không mất gì: CLI vẫn chạy trong terminal, và terminal
-vẫn nhận đầu ra của nó khi giao diện chat đang ở phía trước.
-
-Những gì bạn gõ vào ô nhập của giao diện chat được gửi vào chính terminal đó, đúng
-như bạn gõ, kèm phím Enter. Tin nhắn nhiều dòng được gửi thành một lần dán có đánh
-dấu (bracketed paste) nếu CLI hỗ trợ; nếu không thì tin nhắn không được gửi, và giao
-diện chat báo cho bạn biết. Liên kết chỉ mở khi bạn bấm vào, và chỉ liên kết `http`, `https`, `mailto` mới mở được. Không ảnh nào được tải.
-
-Khi CLI đang hiện thứ chỉ terminal hiển thị được — hộp thoại xin quyền, kế hoạch chờ duyệt, câu hỏi agent đặt ra, một bảng lựa chọn — tab hiện terminal kèm dòng báo agent đang chờ ở đó. Bấm vào terminal để trả lời; giao diện chat quay lại khi bạn đã trả lời xong. Phím bạn đang gõ dở trong ô chat lúc hộp thoại hiện ra sẽ không lọt vào hộp thoại. Khi agent đang chạy một tool, khi hộp thoại đó còn mở, hoặc khi agent đã thoát, tin nhắn không được gửi: ô chat giữ nguyên tin nhắn và báo lý do. Phần lớn hộp thoại hiện ra trong lúc agent gọi tool, nên ô chat đợi tool chạy xong chứ không để phím Enter của bạn vô tình trả lời hộp thoại. Lệnh gõ từ ô chat bắt đầu
-bằng `/` có thể mở bảng chọn hoặc màn hình cài đặt mà bản ghi không lưu, nên tab
-cũng hiện terminal cho lệnh đó, cho đến khi bạn bấm **Back to Chat**.
-
-Khi tab đang hiện terminal, giao diện chat không làm gì cả: không theo dõi file
-nào, không đọc gì. Tab nhớ nó đang ở giao diện nào, và
-[`agent_view.default_view_mode`](./reference/all-settings.md#agent-view)
-chọn giao diện cho tab mới.
-
-Giao diện chat dành cho phiên trên máy này; tab trong dự án từ xa chỉ hiện terminal.
-Agent nào có giao diện chat:
-
-| Agent          | Giao diện chat | Lý do                                                                           |
-| -------------- | -------------- | ------------------------------------------------------------------------------- |
-| Claude Code    | Có             |                                                                                 |
-| Codex          | Không          | Zode chưa nhận ra hộp thoại xin quyền của nó trên màn hình.                     |
-| GitHub Copilot | Không          | Giống Codex.                                                                    |
-| opencode       | Không          | Giống Codex, và cuộc hội thoại nằm trong cơ sở dữ liệu, chưa đọc tăng dần được. |
-
-Cả bốn CLI đều vẽ toàn bộ giao diện trên màn hình phụ (alternate screen) của
-terminal, nên giao diện chat chỉ nhường chỗ cho terminal khi Zode nhận ra một hộp
-thoại qua chữ trên màn hình. Zode nhận ra hộp thoại xin quyền, duyệt kế hoạch và
-câu hỏi của Claude Code, nhưng chưa nhận ra lời hỏi tin thư mục và MCP server mà
-Claude Code có thể hiện lúc khởi động: ở thư mục mới, hãy xem terminal trước khi
-gửi tin nhắn đầu tiên. Với ba agent kia Zode chưa có bản ghi các màn hình đó, nên cứ hiện chat thì hộp thoại xin quyền
-của chúng bị che. Zode đã đọc được bản ghi rollout của Codex và nhật ký sự kiện của
-Copilot thành các mục của chat, và sẽ bật giao diện cho một agent khi màn hình xin
-quyền của nó đã được phủ. Ba agent này cũng tự chọn id phiên, nên chỉ tab được mở
-lại từ một phiên mới có bản ghi để theo dõi.
-Cho đến lúc đó, tab của chúng chỉ hiện terminal.
+Phiên Antigravity hiện trong bảng lịch sử của dự án trên máy này và tiếp tục bằng
+`agy --conversation`. Không có rẽ nhánh, vì CLI không có lệnh đó. Xoá thì Zode
+xoá cuộc hội thoại khỏi kho riêng của Antigravity, và không thể hoàn tác.
 
 ## Bản ghi của Claude Code được đọc từ đâu
 

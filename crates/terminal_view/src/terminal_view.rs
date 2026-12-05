@@ -140,6 +140,7 @@ pub struct TerminalView {
     workspace_id: Option<WorkspaceId>,
     show_breadcrumbs: bool,
     block_below_cursor: Option<Rc<BlockProperties>>,
+    align_rows_to_bottom: bool,
     scroll_top: Pixels,
     scroll_handle: TerminalScrollHandle,
     ime_state: Option<ImeState>,
@@ -289,6 +290,7 @@ impl TerminalView {
             workspace_id,
             show_breadcrumbs: TerminalSettings::get_global(cx).toolbar.breadcrumbs,
             block_below_cursor: None,
+            align_rows_to_bottom: false,
             scroll_top: Pixels::ZERO,
             scroll_handle,
             needs_serialize: false,
@@ -311,6 +313,15 @@ impl TerminalView {
         self.mode = TerminalMode::Embedded {
             max_lines_when_unfocused,
         };
+        cx.notify();
+    }
+
+    /// Puts the space left under the last whole row above the first one instead,
+    /// so the bottom row sits on the pane's bottom inset. For a program that
+    /// keeps its input on the last rows, which would otherwise float up to a row
+    /// clear of that inset.
+    pub fn set_align_rows_to_bottom(&mut self, align: bool, cx: &mut Context<Self>) {
+        self.align_rows_to_bottom = align;
         cx.notify();
     }
 
@@ -1350,16 +1361,19 @@ impl Render for TerminalView {
                                 div()
                                     .debug_selector(|| "terminal-view-content".into())
                                     .size_full()
-                                    .child(TerminalElement::new(
-                                        terminal_handle,
-                                        terminal_view_handle,
-                                        self.workspace.clone(),
-                                        self.focus_handle.clone(),
-                                        focused,
-                                        self.should_show_cursor(focused, cx),
-                                        self.block_below_cursor.clone(),
-                                        self.mode.clone(),
-                                    )),
+                                    .child(
+                                        TerminalElement::new(
+                                            terminal_handle,
+                                            terminal_view_handle,
+                                            self.workspace.clone(),
+                                            self.focus_handle.clone(),
+                                            focused,
+                                            self.should_show_cursor(focused, cx),
+                                            self.block_below_cursor.clone(),
+                                            self.mode.clone(),
+                                        )
+                                        .align_rows_to_bottom(self.align_rows_to_bottom),
+                                    ),
                             ),
                     )
                     .when(content_mode.is_scrollable(), |div| {
@@ -1491,11 +1505,15 @@ impl Item for TerminalView {
                     }),
             )
             .child(
+                // `min_w_0` and `truncate` so a long title shrinks to the width the pane
+                // gives a tab label and ends in `…`, instead of holding its full width.
                 div()
                     .relative()
+                    .min_w_0()
                     .child(
                         Label::new(title)
                             .color(params.text_color())
+                            .truncate()
                             .when(self.is_renaming(), |this| this.alpha(0.)),
                     )
                     .when_some(self.rename_editor.clone(), |this, editor| {
@@ -2129,7 +2147,7 @@ fn first_project_directory(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{Bounds, TestAppContext, point, size};
     use project::{Entry, Project, ProjectPath, Worktree};
     use remote::RemoteClient;
     use std::path::{Path, PathBuf};
@@ -3021,5 +3039,154 @@ mod tests {
         assert_eq!(pane.right() - cells.right(), px(24.));
         assert_eq!(cells.top() - pane.top(), px(16.));
         assert_eq!(pane.bottom() - cells.bottom(), px(16.));
+    }
+
+    /// The space the terminal leaves for its rows, the rows' geometry, and the
+    /// terminal, for a standalone view sized so that 0.6 of a row is left over.
+    async fn terminal_with_a_part_row_left_over(
+        align_rows_to_bottom: bool,
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Terminal>,
+        Bounds<Pixels>,
+        TerminalBounds,
+        &mut gpui::VisualTestContext,
+    ) {
+        let (project, workspace) = init_test(cx).await;
+        let (terminal_view, cx) = cx.add_window_view(|window, cx| {
+            let terminal = cx.new(|cx| {
+                terminal::TerminalBuilder::new_display_only(
+                    CursorShape::default(),
+                    terminal::terminal_settings::AlternateScroll::On,
+                    None,
+                    0,
+                    cx.background_executor(),
+                    PathStyle::local(),
+                )
+                .unwrap()
+                .subscribe(cx)
+            });
+            let mut view = TerminalView::new(
+                terminal,
+                workspace.downgrade(),
+                None,
+                project.downgrade(),
+                window,
+                cx,
+            );
+            view.set_align_rows_to_bottom(align_rows_to_bottom, cx);
+            view
+        });
+        cx.run_until_parked();
+
+        let terminal = terminal_view.read_with(cx, |view, _| view.terminal().clone());
+        let line_height = terminal.read_with(cx, |terminal, _| {
+            terminal.last_content().terminal_bounds.line_height
+        });
+        let content = cx
+            .debug_bounds("terminal-view-content")
+            .expect("the terminal's cells are drawn");
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let around_content = viewport.height - content.size.height;
+        let height_for_rows = line_height * 12.6;
+        cx.simulate_resize(size(viewport.width, around_content + height_for_rows));
+        cx.run_until_parked();
+
+        let content = cx
+            .debug_bounds("terminal-view-content")
+            .expect("the terminal's cells are drawn");
+        let rows = terminal.read_with(cx, |terminal, _| terminal.last_content().terminal_bounds);
+        assert_eq!(
+            rows.num_lines(),
+            12,
+            "the view must leave 12.6 rows of room"
+        );
+        (terminal, content, rows, cx)
+    }
+
+    fn assert_pixels_close(actual: Pixels, expected: Pixels, message: &str) {
+        assert!(
+            (actual - expected).abs() < px(0.01),
+            "{message}: got {actual:?}, expected {expected:?}"
+        );
+    }
+
+    /// A program that draws its input on the last rows gets them on the pane's
+    /// bottom inset; the part row left over goes above the first row instead.
+    #[gpui::test]
+    async fn rows_aligned_to_the_bottom_end_on_the_bottom_inset(cx: &mut TestAppContext) {
+        let (_terminal, content, rows, _cx) = terminal_with_a_part_row_left_over(true, cx).await;
+        let last_row_bottom = rows.bounds.top() + rows.line_height * rows.num_lines() as f32;
+
+        assert_pixels_close(
+            last_row_bottom,
+            content.bottom(),
+            "the last row must end where the bottom inset starts",
+        );
+        // The window rounds its size to whole pixels, so the part row is only
+        // about 0.6 of one.
+        let above_first_row = rows.bounds.top() - content.top();
+        assert!(
+            above_first_row > rows.line_height * 0.5 && above_first_row < rows.line_height,
+            "what is left of a row goes above the first row, got {above_first_row:?}"
+        );
+        assert_eq!(
+            rows.bounds.left(),
+            content.left(),
+            "only rows move, not columns"
+        );
+    }
+
+    /// Without the option the rows start at the top inset, as every plain
+    /// terminal tab does.
+    #[gpui::test]
+    async fn rows_start_at_the_top_inset_by_default(cx: &mut TestAppContext) {
+        let (_terminal, content, rows, _cx) = terminal_with_a_part_row_left_over(false, cx).await;
+
+        assert_eq!(rows.bounds.top(), content.top());
+    }
+
+    /// A click lands on the cell drawn under it once the rows have moved down:
+    /// the pixel in the middle of a row, read off where the row is drawn, picks
+    /// that row's word.
+    #[gpui::test]
+    async fn a_click_on_a_bottom_aligned_row_picks_the_cell_drawn_there(cx: &mut TestAppContext) {
+        let (terminal, content, rows, cx) = terminal_with_a_part_row_left_over(true, cx).await;
+        let words: Vec<String> = (0..rows.num_lines())
+            .map(|row| format!("word{row:02}"))
+            .collect();
+        terminal.update(cx, |terminal, cx| {
+            terminal.write_output(words.join("\r\n").as_bytes(), cx);
+        });
+        cx.run_until_parked();
+
+        let clicked_row = 3;
+        let rows_below = (rows.num_lines() - clicked_row) as f32;
+        let position = point(
+            content.left() + rows.cell_width * 2.5,
+            content.bottom() - rows.line_height * (rows_below - 0.5),
+        );
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            terminal.read_with(cx, |terminal, _| terminal
+                .last_content()
+                .selection_text
+                .clone()),
+            Some(words[clicked_row].clone()),
+        );
     }
 }

@@ -90,27 +90,6 @@ Giá trị `float`
 }
 ```
 
-## Giao diện agent
-
-- Mô tả: Tab agent mới mở ở giao diện nào. Tab nhớ giao diện bạn chuyển sang lần cuối, và lựa chọn đó được ưu tiên hơn cài đặt này.
-- Cài đặt: `agent_view`
-- Mặc định:
-
-```json [settings]
-{
-  "agent_view": {
-    "default_view_mode": "terminal"
-  }
-}
-```
-
-**Tùy chọn**
-
-1. `"terminal"`: giao diện dòng lệnh của chính agent, trong terminal của nó.
-2. `"ui"`: giao diện chat dựng từ bản ghi hội thoại agent ghi ra, trong khi agent vẫn chạy trong terminal. Có cho phiên Claude Code trên máy này; agent khác mở terminal.
-
-Dự án từ xa (SSH, WSL, dev container) bỏ qua cài đặt này và luôn mở terminal.
-
 ## Cho phép rewrap
 
 - Mô tả: Điều khiển nơi action {#action editor::Rewrap} được phép chạy trong phạm vi ngôn ngữ hiện tại

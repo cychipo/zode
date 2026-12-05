@@ -1,27 +1,20 @@
 //! The agent, as a tab in the editor's panes.
 //!
-//! An agent here is a **terminal session**: the agent's own CLI, in a pty. There
-//! is no model or mode selector, no diff review pane, and no Agent Client
-//! Protocol stack. The one other face a tab has is a chat view drawn from the
-//! transcript that same CLI writes, which types into the same terminal; it never
-//! talks to the agent any other way. This crate's job is to give the CLI a tab, a
+//! An agent here is a **terminal session and nothing else**: the agent's own
+//! CLI already has an interface, so this crate's job is to give it a tab, a
 //! name, and a way back to it.
 
 mod actions;
 mod agent_attention;
-mod agent_chat_items;
-mod agent_chat_view;
 mod agent_roster;
 mod agent_tabs;
 mod agent_view;
-mod chat_log;
 mod missing_binary;
 mod permission_bypass;
 mod session_history;
 mod session_names;
 mod session_store;
 pub mod subagents;
-mod transcript_tail;
 mod turn_tracker;
 
 pub use actions::*;
@@ -36,9 +29,10 @@ pub use agent_view::{
 pub use agent_view::SessionIntent;
 pub use permission_bypass::{BypassHost, PermissionBypassStore};
 pub use session_history::{
-    AgentHistoryPanel, DeleteAll, DeleteTarget, PROJECT_SCOPE, ResumeRefusal, delete_all_detail,
-    delete_session, execute_session_deletion, plan_delete_all, resume_refusal, resume_refusal_on,
-    resume_session, resume_session_with_prompts, sessions_in_project,
+    AgentHistoryPanel, DeleteAll, DeleteTarget, PROJECT_SCOPE, ResumeRefusal,
+    close_session_tabs_and_wait, delete_all_detail, delete_session, execute_session_deletion,
+    notify_checkout_sessions_kept, plan_delete_all, resume_refusal, resume_refusal_on,
+    resume_session, resume_session_with_prompts, sessions_in_project, stop_agent_tabs_and_wait,
 };
 pub use session_names::SessionNames;
 #[cfg(any(test, feature = "test-support"))]

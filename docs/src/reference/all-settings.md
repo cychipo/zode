@@ -90,27 +90,6 @@ Non-negative `float` values
 }
 ```
 
-## Agent View
-
-- Description: Which view a new agent tab opens in. A tab remembers the view it was last switched to, and that wins over this setting.
-- Setting: `agent_view`
-- Default:
-
-```json [settings]
-{
-  "agent_view": {
-    "default_view_mode": "terminal"
-  }
-}
-```
-
-**Options**
-
-1. `"terminal"`: the agent's own command-line interface, in its terminal.
-2. `"ui"`: a chat view drawn from the transcript the agent writes, while the agent keeps running in its terminal. Available for Claude Code sessions on this machine; other agents open the terminal.
-
-Remote projects (SSH, WSL, dev containers) ignore this setting and always open the terminal.
-
 ## Allow Rewrap
 
 - Description: Controls where the {#action editor::Rewrap} action is allowed in the current language scope

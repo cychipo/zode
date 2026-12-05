@@ -1482,12 +1482,5 @@
     "bindings": {
       "alt-cmd-\\": "floating_pane::SplitRight",
     },
-  },
-  {
-    // Anywhere in an agent tab, including its terminal and its chat input.
-    "context": "AgentView",
-    "bindings": {
-      "cmd-alt-u": "agent::ToggleViewMode",
-    },
   }
 ]

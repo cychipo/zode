@@ -145,7 +145,6 @@ dependencies = [
  "futures 0.3.32",
  "gpui",
  "log",
- "markdown",
  "menu",
  "notifications",
  "paths",
@@ -158,6 +157,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "smol",
  "task",
  "tempfile",
  "terminal",
@@ -2440,6 +2440,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "chrono",
  "container",
  "dunce",
  "editor",

@@ -362,76 +362,11 @@ pub fn screen_asks_for_approval(lines: &[String]) -> bool {
     })
 }
 
-/// How many rows above or below a selected option another option, or below it
-/// the dialog's footer, may sit for them to be one menu.
-const CHOICE_ROWS: usize = 8;
-
-/// The key hints Claude Code's dialogs draw under their options, on one row
-/// joined by `·`.
-const DIALOG_FOOTER_HINTS: [&str; 6] = [
-    "Enter to confirm",
-    "Enter to select",
-    "Esc to cancel",
-    "Esc to exit",
-    "Esc to reject",
-    "Tab to amend",
-];
-
-/// Whether the screen shows a menu the CLI is waiting on: a numbered option
-/// with the selection cursor on it, another numbered option close by, and a
-/// dialog's key hints below it.
-///
-/// The footer is what tells a dialog from the CLI's echo of a past prompt,
-/// which it draws as `❯ <text>`: a prompt that is a numbered list has the
-/// rest of this shape. A permission, a question it asks, folder trust and an
-/// MCP server approval all draw one. A plan approval and a picker opened by a
-/// command have none on record; the first is covered by
-/// [`screen_asks_for_approval`] while its tool call is pending, the second by
-/// the hold a slash command sent from the chat puts on the terminal.
-///
-/// Unlike [`screen_asks_for_approval`] this needs no quiet screen: Enter or a
-/// digit typed into such a menu picks an option, so it is safer to show the
-/// terminal early than to wait for the output to settle.
-pub fn screen_offers_a_choice(lines: &[String]) -> bool {
-    lines.iter().enumerate().any(|(index, line)| {
-        if !is_selected_option(strip_frame(line)) {
-            return false;
-        }
-        let start = index.saturating_sub(CHOICE_ROWS);
-        let end = index.saturating_add(CHOICE_ROWS + 1).min(lines.len());
-        let near = lines.get(start..end).unwrap_or_default();
-        let another_option = near
-            .iter()
-            .enumerate()
-            .any(|(offset, other)| start + offset != index && is_option(strip_frame(other)));
-        let footer_below = lines
-            .get(index + 1..end)
-            .unwrap_or_default()
-            .iter()
-            .any(|below| is_dialog_footer(strip_frame(below)));
-        another_option && footer_below
-    })
-}
-
-fn is_dialog_footer(line: &str) -> bool {
-    DIALOG_FOOTER_HINTS.iter().any(|hint| line.contains(hint))
-}
-
 /// A numbered option with the selection cursor on it: `❯ 1. …`, `❯ 2. …`.
 fn is_selected_option(line: &str) -> bool {
     line.strip_prefix('❯')
         .map(str::trim_start)
-        .is_some_and(is_numbered)
-}
-
-/// A numbered option, with or without the selection cursor on it.
-fn is_option(line: &str) -> bool {
-    is_numbered(line.strip_prefix('❯').map_or(line, str::trim_start))
-}
-
-/// `N. …`: digits, then a full stop and a space.
-fn is_numbered(text: &str) -> bool {
-    text.split_once(". ")
+        .and_then(|rest| rest.split_once(". "))
         .is_some_and(|(number, _)| !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()))
 }
 
@@ -1335,110 +1270,6 @@ mod tests {
         assert!(!screen_asks_for_approval(&screen(&[
             "1. Yes",
             "Do you want to continue?",
-        ])));
-    }
-
-    #[test]
-    fn every_dialog_shape_offers_a_choice() {
-        // The permission dialog, captured from a real `claude`.
-        assert!(screen_offers_a_choice(&screen(&[
-            "Do you want to proceed?",
-            "❯ 1. Yes",
-            "  2. Yes, and don’t ask again for: curl*",
-            "  4. No",
-            "Esc to cancel · Tab to amend",
-        ])));
-        // A question the agent asks, an option's description between options.
-        assert!(screen_offers_a_choice(&screen(&[
-            "Which layout should the panel use?",
-            "❯ 1. Side by side",
-            "     Tree on the left, rows on the right",
-            "  2. Stacked",
-            "Enter to select · ↑/↓ to navigate · Esc to cancel",
-        ])));
-        // Folder trust and an MCP server approval, reconstructed from the
-        // CLI's wording rather than captured: their footer says "Enter to
-        // confirm", which nothing else recognises.
-        assert!(screen_offers_a_choice(&screen(&[
-            "Do you trust the files in this folder?",
-            "/home/someone/cloned-repo",
-            "Claude Code may read, write, or execute files contained in this directory.",
-            "❯ 1. Yes, proceed",
-            "  2. No, exit",
-            "Enter to confirm · Esc to exit",
-        ])));
-        assert!(screen_offers_a_choice(&screen(&[
-            "│ New MCP server found in .mcp.json: tools │",
-            "│   1. Use this and all future MCP servers │",
-            "│ ❯ 2. Use this MCP server                 │",
-            "│   3. Continue without using this server  │",
-            "│ Enter to confirm · Esc to reject         │",
-        ])));
-    }
-
-    /// Menus with no footer on record are left to what covers them: a plan
-    /// approval to `screen_asks_for_approval` with a tool call pending, and a
-    /// picker to the hold a slash command sent from the chat puts on it.
-    #[test]
-    fn a_menu_without_a_footer_is_not_a_choice_by_itself() {
-        assert!(!screen_offers_a_choice(&screen(&[
-            "Would you like to proceed?",
-            "❯ 1. Yes, and auto-accept edits",
-            "  2. Yes, and manually approve edits",
-            "  3. No, keep planning",
-        ])));
-        assert!(!screen_offers_a_choice(&screen(&[
-            "Select model",
-            "❯ 1. Default",
-            "  2. Opus",
-        ])));
-    }
-
-    /// Claude Code redraws a past prompt as `❯ <text>`, so a prompt that is a
-    /// numbered list looks like a menu but for the dialog's footer.
-    #[test]
-    fn a_numbered_prompt_echo_is_not_a_choice() {
-        let echo = ["❯ 1. rename Foo", "  2. add a test"];
-        assert!(!screen_offers_a_choice(&screen(&echo)));
-
-        let mut menu = echo.to_vec();
-        menu.push("Enter to confirm · Esc to exit");
-        assert!(screen_offers_a_choice(&screen(&menu)));
-
-        // A footer above the cursor, or too far below it, is not this menu's.
-        let mut above = vec!["Enter to confirm · Esc to exit"];
-        above.extend(echo);
-        assert!(!screen_offers_a_choice(&screen(&above)));
-        let mut far = echo.to_vec();
-        far.extend(std::iter::repeat_n("", CHOICE_ROWS));
-        far.push("Enter to confirm · Esc to exit");
-        assert!(!screen_offers_a_choice(&screen(&far)));
-    }
-
-    #[test]
-    fn a_list_without_a_cursor_or_a_lone_option_offers_no_choice() {
-        assert!(!screen_offers_a_choice(&[]));
-        assert!(!screen_offers_a_choice(&screen(&[
-            "Here is the plan:",
-            "1. foo",
-            "2. bar",
-        ])));
-        assert!(!screen_offers_a_choice(&screen(&["❯ 1. x"])));
-        assert!(!screen_offers_a_choice(&screen(&[
-            "╭────────────────────╮",
-            "│ > run the tests    │",
-            "╰────────────────────╯",
-        ])));
-        // Another option too far from the cursor is not the same menu.
-        let mut far = vec!["❯ 1. x"];
-        far.extend(std::iter::repeat_n("", CHOICE_ROWS));
-        far.push("2. y");
-        assert!(!screen_offers_a_choice(&screen(&far)));
-        // A line that only starts with digits is not an option.
-        assert!(!screen_offers_a_choice(&screen(&[
-            "❯ 1. x",
-            "2.5 seconds",
-            "12 files",
         ])));
     }
 }

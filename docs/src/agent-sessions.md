@@ -57,19 +57,24 @@ id. A Codex, Copilot or opencode tab says the session is not available on this
 machine and offers to start a new one, rather than quietly opening a blank
 session that looks like a continuation.
 
-Deleting is not the same operation for all four, though. Claude, Codex and
+Deleting is not the same operation for every agent, though. Claude, Codex and
 Copilot transcripts move to the OS trash and can be recovered from there.
 opencode owns its sessions in its own store, not a file this editor can move to
 the trash, so deleting one asks opencode itself to remove it (`opencode session
-delete`). **That cannot be undone.** A bulk delete says so explicitly whenever
-the sweep includes an opencode session.
+delete`). Antigravity has no command that deletes, so Zode removes the
+conversation from `~/.gemini/antigravity-cli` itself: its entry in the
+conversation list and the files named after it, together with the subagent
+conversations it ran. If `agy` has the conversation open, or is writing to that
+list at the time, the delete stops, changes nothing, and says so. **Neither can
+be undone.** A bulk delete says so explicitly whenever the sweep includes an
+opencode or Antigravity session.
 
-Deleting does not stop an agent that is still running in an open tab. If a tab
-is running the session you are about to delete, the confirmation says so and
-suggests closing the tab first. The agent may keep writing to its transcript
-after it is moved, so the tab can stop reporting finished turns and the session
-can come back in the history list. Zode does not refuse the delete: closing the
-tab is your call.
+Deleting a session that is running in an open tab stops its agent and closes the
+tab first, then waits for the agent to exit, so it cannot write the session back.
+If the agent is still running after a few seconds, nothing is deleted and Zode
+says so. A tab you opened fresh has no session id Zode knows, so while such a tab
+of the same agent is running in that folder (for Antigravity, in that project),
+the delete is refused: close that tab first.
 
 ## Forked sessions are not tracked
 
@@ -97,49 +102,12 @@ it is configured with. The [project footprint
 indicator](./project-footprint-indicator.md) on the status bar is where that shows
 up.
 
-## Chat view and terminal
+## Antigravity sessions
 
-A Claude Code tab has two views of the same running agent: its terminal, and a
-chat view drawn from the transcript Claude Code writes. Switch between them with
-the button on the selected tab, or {#kb agent::ToggleViewMode}. Switching
-restarts nothing and loses nothing: the CLI keeps running in its terminal, and
-the terminal keeps receiving its output while the chat is in front.
-
-What you type in the chat's input goes into that same terminal, exactly as
-typed, followed by Enter. A message with line breaks is sent as one bracketed
-paste when the CLI asked for those; otherwise it is not sent, and the chat says
-so. Links in the chat open only when you click them, and only `http`, `https` and `mailto` links open at all. No image is loaded.
-
-When the CLI is showing something only its terminal can — a permission dialog, a plan waiting for approval, a question it asked, a menu of choices — the tab shows the terminal with a note that the agent is waiting there. Click the terminal to answer; the chat comes back once it is answered. Keys you were typing into the chat as the dialog came up do not reach it. While the agent is running a tool, while such a dialog is up, or after the agent has exited, a message is not sent: the chat keeps it and says why. Most dialogs come up during a tool call, so the chat waits for the tool to finish rather than risk your Enter answering one. A slash command sent from the chat (anything starting with `/`) can
-open a picker or a settings screen that no transcript records, so the tab shows
-the terminal for it too, until you choose **Back to Chat**.
-
-While a tab shows its terminal, its chat view does no work at all: nothing is
-watched and nothing is read. The tab remembers which view it was in, and
-[`agent_view.default_view_mode`](./reference/all-settings.md#agent-view) picks
-the view for new tabs.
-
-The chat view is for sessions on this machine; tabs in remote projects show only
-their terminal. Which agents have it:
-
-| Agent          | Chat view | Why                                                                        |
-| -------------- | --------- | -------------------------------------------------------------------------- |
-| Claude Code    | Yes       |                                                                            |
-| Codex          | No        | Zode does not yet recognise its approval dialogs on screen.                |
-| GitHub Copilot | No        | Same.                                                                      |
-| opencode       | No        | Same, and its conversation is a database that nothing reads incrementally. |
-
-All four CLIs draw their whole interface on the terminal's alternate screen, so
-a chat gives way to the terminal only for a dialog Zode recognises from the
-screen's text. It recognises Claude Code's permission, plan and question
-dialogs, but not yet the folder-trust and MCP-server prompts Claude Code can show
-as it starts: in a new folder, look at the terminal before your first message.
-For the other three it has no recording of those screens, and showing the chat would hide their approval
-dialogs. Zode already reads Codex rollouts and Copilot event logs into the chat's
-items, and the view is switched on for an agent once its approval screens are
-covered. These agents also pick their own session id, so only a tab resumed from
-a session has a transcript to follow. Until then their tabs show only their
-terminal.
+Antigravity sessions appear in the history panel for local projects and resume
+with `agy --conversation`. Fork is not offered, because the CLI has none.
+Delete removes the conversation from Antigravity's own store and cannot be
+undone.
 
 ## Where Claude Code's transcripts are read from
 
