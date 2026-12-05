@@ -498,13 +498,7 @@ impl Platform for WindowsPlatform {
     }
 
     fn can_post_notifications(&self) -> bool {
-        // A dev/unpackaged build launched without a Start Menu shortcut has
-        // no registered AppUserModelID; `ToastNotifier::Show` then returns
-        // `Ok(())` and nothing renders, with no error anywhere that could
-        // detect this in advance. `true` here is honest for an installed
-        // build -- it is not a claim that a toast has ever been observed
-        // from a build running on this machine.
-        true
+        self.inner.state.notifications.can_post()
     }
 
     fn on_notification_activated(&self, callback: Box<dyn FnMut(String)>) {

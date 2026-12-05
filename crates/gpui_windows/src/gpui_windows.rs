@@ -2,6 +2,8 @@
 // hold no Windows calls, so their tests also run on the other platforms.
 #[cfg(any(test, target_os = "windows"))]
 mod file_dialog_owners;
+#[cfg(any(test, target_os = "windows"))]
+mod toast_availability;
 
 #[cfg(target_os = "windows")]
 mod clipboard;
