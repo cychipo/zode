@@ -273,6 +273,19 @@ fn main() {
     }
     ztracing::init();
 
+    // Started from the CLI, by opening a file, or by the updater's restart, the
+    // process has no AppUserModelID, and Windows refuses its toasts. Claim the
+    // one the installer gave the Start menu shortcut.
+    #[cfg(target_os = "windows")]
+    if std::option_env!("ZODE_BUNDLE").is_some() {
+        let id = windows::core::HSTRING::from(release_channel::app_user_model_id());
+        if let Err(error) =
+            unsafe { windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(&id) }
+        {
+            log::warn!("could not set the app's notification identity: {error}");
+        }
+    }
+
     let version = option_env!("ZODE_BUILD_ID");
     let app_commit_sha =
         option_env!("ZODE_COMMIT_SHA").map(|commit_sha| AppCommitSha::new(commit_sha.to_string()));

@@ -100,6 +100,10 @@ $env:ZODE_RELEASE_CHANNEL = $channel
 $env:RELEASE_CHANNEL = $channel
 Pop-Location
 
+# Baked in by `option_env!`: the app claims the installer's AppUserModelID only when
+# built with it, and without that identity Windows drops its notifications.
+$env:ZODE_BUNDLE = "true"
+
 function CheckEnvironmentVariables {
     if(-not $env:CI) {
         return
@@ -378,7 +382,7 @@ function BuildInstaller {
             $appMutex = "Zode-Editor-Stable-Instance-Mutex"
             $appExeName = "Zode"
             $regValueName = "Zode"
-            $appUserId = "ZedIndustries.Zed"
+            $appUserId = "io.github.tgiap04.zode"
             $appShellNameShort = "Z&ode"
             $appAppxFullName = "ZedIndustries.Zed_1.0.0.0_neutral__japxn1gcva8rg"
         }
@@ -392,7 +396,7 @@ function BuildInstaller {
             $appMutex = "Zode-Editor-Preview-Instance-Mutex"
             $appExeName = "Zode"
             $regValueName = "ZodePreview"
-            $appUserId = "ZedIndustries.Zed.Preview"
+            $appUserId = "io.github.tgiap04.zode.preview"
             $appShellNameShort = "Z&ode Preview"
             $appAppxFullName = "ZedIndustries.Zed.Preview_1.0.0.0_neutral__japxn1gcva8rg"
         }
@@ -406,7 +410,7 @@ function BuildInstaller {
             $appMutex = "Zode-Editor-Nightly-Instance-Mutex"
             $appExeName = "Zode"
             $regValueName = "ZodeNightly"
-            $appUserId = "ZedIndustries.Zed.Nightly"
+            $appUserId = "io.github.tgiap04.zode.nightly"
             $appShellNameShort = "Z&ode Editor Nightly"
             $appAppxFullName = "ZedIndustries.Zed.Nightly_1.0.0.0_neutral__japxn1gcva8rg"
         }
@@ -420,7 +424,7 @@ function BuildInstaller {
             $appMutex = "Zode-Editor-Dev-Instance-Mutex"
             $appExeName = "Zode"
             $regValueName = "ZodeDev"
-            $appUserId = "ZedIndustries.Zed.Dev"
+            $appUserId = "io.github.tgiap04.zode.dev"
             $appShellNameShort = "Z&ode"
             $appAppxFullName = "ZedIndustries.Zed.Dev_1.0.0.0_neutral__japxn1gcva8rg"
         }
