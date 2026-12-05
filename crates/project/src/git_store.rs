@@ -7996,7 +7996,19 @@ pub fn worktrees_directory_for_repo(
             .map(PathBuf::from);
     }
 
-    let joined = original_repo_abs_path.join(trimmed);
+    // A bare drive such as `C:` has no root, and joining onto it gives the
+    // drive-relative `C:name` rather than a name at the top of the drive.
+    let joined = if !original_repo_abs_path.has_root()
+        && matches!(
+            original_repo_abs_path.components().next(),
+            Some(std::path::Component::Prefix(_))
+        ) {
+        original_repo_abs_path
+            .join(std::path::MAIN_SEPARATOR_STR)
+            .join(trimmed)
+    } else {
+        original_repo_abs_path.join(trimmed)
+    };
     let resolved = util::normalize_path(&joined);
     let resolved = if resolved.starts_with(original_repo_abs_path) {
         resolved
