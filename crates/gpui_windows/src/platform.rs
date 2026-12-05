@@ -895,13 +895,21 @@ impl Platform for WindowsPlatform {
             .chain(Some(0))
             .collect_vec();
         self.foreground_executor().spawn(async move {
-            unsafe {
+            let result = unsafe {
                 CredDeleteW(
                     PCWSTR::from_raw(target_name.as_ptr()),
                     CRED_TYPE_GENERIC,
                     None,
-                )?
+                )
             };
+            if let Err(err) = result {
+                // A credential that is not there is already deleted, as on
+                // macOS and Linux.
+                if err.code() == ERROR_NOT_FOUND.to_hresult() {
+                    return Ok(());
+                }
+                return Err(err.into());
+            }
             Ok(())
         })
     }

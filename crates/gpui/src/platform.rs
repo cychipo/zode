@@ -334,6 +334,15 @@ pub trait Platform: 'static {
     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>>;
     fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>>;
     fn delete_credentials(&self, url: &str) -> Task<Result<()>>;
+    /// The secret stored for `url` under `username`. The secret service keeps
+    /// an item per url and username, and `read_credentials` returns whichever
+    /// item for the url comes first.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn read_credentials_for_user(&self, url: &str, username: &str)
+    -> Task<Result<Option<Vec<u8>>>>;
+    /// Deletes the item stored for `url` under `username`, and no other.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn delete_credentials_for_user(&self, url: &str, username: &str) -> Task<Result<()>>;
 
     fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout>;
     fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper>;

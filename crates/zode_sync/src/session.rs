@@ -81,6 +81,9 @@ pub struct SyncSession {
     /// `Arc` so a spawned task can hold the key without copying its bytes into
     /// a second allocation that nothing zeroes.
     dek: Option<Arc<Dek>>,
+    /// The account `dek` belongs to. Signing out and in as someone else keeps
+    /// this session alive, and the key it holds must not follow them.
+    key_owner: Option<String>,
     status: SyncStatus,
     pending: Option<PendingDivergence>,
     /// Last known installed set, so a decision taken in the diff window is
@@ -98,6 +101,7 @@ impl SyncSession {
         Self {
             account,
             dek: None,
+            key_owner: None,
             status: SyncStatus::Idle,
             pending: None,
             installed_extensions: Vec::new(),
@@ -123,28 +127,58 @@ impl SyncSession {
         self.pending.as_ref()
     }
 
-    pub fn has_key(&self) -> bool {
-        self.dek.is_some()
+    /// Whether the signed-in account's key is loaded.
+    pub fn has_key(&self, cx: &App) -> bool {
+        self.key(cx).is_some()
     }
 
-    /// Loads the key from the keychain if it is there.
+    /// The key, when it belongs to the account signed in now.
+    fn key(&self, cx: &App) -> Option<Arc<Dek>> {
+        let user_id = signed_in_user_id(&self.account, cx)?;
+        if self.key_owner.as_deref() != Some(user_id.as_str()) {
+            return None;
+        }
+        self.dek.clone()
+    }
+
+    fn hold_key(&mut self, dek: Option<Arc<Dek>>, owner: Option<String>) {
+        self.key_owner = dek.as_ref().and(owner);
+        self.dek = dek;
+    }
+
+    /// Loads the signed-in account's key from the keychain if it is there.
     ///
     /// Reads the OS keychain and nothing else — no network — so calling it on
-    /// menu open costs nothing and cannot breach the no-request promise.
-    pub fn load_key(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        if self.dek.is_some() {
-            return Task::ready(());
+    /// menu open costs nothing and cannot breach the no-request promise. A
+    /// keychain that could not be read is returned as an error, for a window
+    /// that would otherwise wait for a key that is never coming.
+    pub fn load_key(&mut self, cx: &mut Context<Self>) -> Task<anyhow::Result<()>> {
+        if self.key(cx).is_some() {
+            return Task::ready(Ok(()));
         }
+        // Whatever is held belongs to someone who is no longer signed in.
+        self.hold_key(None, None);
+        let Some(user_id) = signed_in_user_id(&self.account, cx) else {
+            return Task::ready(Err(anyhow::anyhow!("no account is signed in")));
+        };
         let credentials = self.account.read(cx).credentials_provider();
         cx.spawn(async move |this, cx| {
-            let found = keystore::read(&credentials, cx).await;
-            _ = this.update(cx, |this, cx| {
-                this.dek = found.map(Arc::new);
+            let found = keystore::load(&credentials, &user_id, cx).await;
+            this.update(cx, move |this, cx| {
+                // The account may have changed while the keychain answered.
+                // Not `Ok`: callers read that as "this account has no key" and
+                // offer to create one, which would strand data under a second
+                // key.
+                if signed_in_user_id(&this.account, cx).as_deref() != Some(user_id.as_str()) {
+                    anyhow::bail!("the account changed while the key was loading");
+                }
+                let loaded = found.map(|dek| this.hold_key(dek.map(Arc::new), Some(user_id)));
                 if this.dek.is_none() && this.status == SyncStatus::Idle {
                     this.set_status(SyncStatus::NeedsKey, cx);
                 }
                 cx.notify();
-            });
+                loaded
+            })?
         })
     }
 
@@ -173,7 +207,7 @@ impl SyncSession {
             keystore::write(&credentials, &user_id, &dek, cx).await?;
 
             _ = this.update(cx, |this, cx| {
-                this.dek = Some(Arc::new(dek));
+                this.hold_key(Some(Arc::new(dek)), Some(user_id));
                 this.set_status(SyncStatus::Idle, cx);
             });
             Ok(phrase)
@@ -199,16 +233,17 @@ impl SyncSession {
             let dek = recovery_key::decode(&phrase)?;
             keystore::write(&credentials, &user_id, &dek, cx).await?;
             _ = this.update(cx, |this, cx| {
-                this.dek = Some(Arc::new(dek));
+                this.hold_key(Some(Arc::new(dek)), Some(user_id));
                 this.set_status(SyncStatus::Idle, cx);
             });
             Ok(())
         })
     }
 
-    /// Renders the current key for someone who needs to write it down again.
-    pub fn reveal_recovery_key(&self) -> Option<String> {
-        self.dek.as_ref().map(|dek| recovery_key::encode(dek))
+    /// Renders the signed-in account's key for someone who needs to write it
+    /// down again. Never a key held for another account.
+    pub fn reveal_recovery_key(&self, cx: &App) -> Option<String> {
+        self.key(cx).map(|dek| recovery_key::encode(&dek))
     }
 
     /// Replaces the key and re-encrypts everything stored under it.
@@ -225,7 +260,7 @@ impl SyncSession {
     /// Every other machine will report `KeyRotated` on its next pull until it
     /// is given the new recovery key.
     pub fn rotate_key(&mut self, cx: &mut Context<Self>) -> Task<anyhow::Result<KeyRotation>> {
-        let Some(current) = self.dek.clone() else {
+        let Some(current) = self.key(cx) else {
             return Task::ready(Err(anyhow::anyhow!(
                 "this machine has no recovery key to replace"
             )));
@@ -246,8 +281,16 @@ impl SyncSession {
             };
 
             // An unfinished rotation of this key is continued, never restarted:
-            // its new key may already seal something.
-            let (old, new) = match keystore::read_rotation(&credentials, cx).await {
+            // its new key may already seal something. So one that could not be
+            // read stops here rather than being replaced.
+            let pending = keystore::read_rotation(&credentials, &user_id, cx)
+                .await
+                .map_err(|error| {
+                    anyhow::anyhow!(
+                        "nothing was changed: the unfinished key replacement could not be read from the keychain ({error})"
+                    )
+                })?;
+            let (old, new) = match pending {
                 Some((old, new)) if old.kid() == current.kid() || new.kid() == current.kid() => {
                     (Arc::new(old), Arc::new(new))
                 }
@@ -276,7 +319,7 @@ impl SyncSession {
                     if let Err(error) = keystore::write(&credentials, &user_id, &new, &cx).await {
                         log::warn!("rotated the key but could not save it: {error}");
                     }
-                    _ = this.update(&mut cx, |this, _| this.dek = Some(new));
+                    _ = this.update(&mut cx, |this, _| this.hold_key(Some(new), Some(user_id)));
                 }
             })
             .await;
@@ -288,7 +331,8 @@ impl SyncSession {
                 .unwrap_or(false);
             let reason = match outcome {
                 Ok(rotate::RotationOutcome::Complete) => {
-                    if let Err(error) = keystore::delete_rotation(&credentials, cx).await {
+                    if let Err(error) = keystore::delete_rotation(&credentials, &user_id, cx).await
+                    {
                         log::warn!("could not forget the finished key rotation: {error}");
                     }
                     _ = this.update(cx, |this, cx| {
@@ -313,12 +357,15 @@ impl SyncSession {
     /// Forgets the key on this machine only. The server copy is untouched —
     /// this is not a way to delete synced data.
     pub fn forget_key(&mut self, cx: &mut Context<Self>) -> Task<anyhow::Result<()>> {
-        self.dek = None;
+        self.hold_key(None, None);
         let credentials = self.account.read(cx).credentials_provider();
         self.set_status(SyncStatus::NeedsKey, cx);
+        let Some(user_id) = signed_in_user_id(&self.account, cx) else {
+            return Task::ready(Err(anyhow::anyhow!("no account is signed in")));
+        };
         cx.spawn(async move |_, cx| {
-            keystore::delete_rotation(&credentials, cx).await?;
-            keystore::delete(&credentials, cx).await
+            keystore::delete_rotation(&credentials, &user_id, cx).await?;
+            keystore::delete(&credentials, &user_id, cx).await
         })
     }
 
@@ -409,7 +456,7 @@ impl SyncSession {
         let Some(pending) = self.pending.take() else {
             return;
         };
-        let Some(dek) = self.dek.clone() else {
+        let Some(dek) = self.key(cx) else {
             self.set_status(SyncStatus::NeedsKey, cx);
             return;
         };
@@ -438,7 +485,7 @@ impl SyncSession {
     }
 
     fn run(&mut self, kind: Kind, direction: Direction, cx: &mut Context<Self>) {
-        let Some(dek) = self.dek.clone() else {
+        let Some(dek) = self.key(cx) else {
             self.set_status(SyncStatus::NeedsKey, cx);
             return;
         };
@@ -475,7 +522,7 @@ impl SyncSession {
         direction: Direction,
         cx: &mut Context<Self>,
     ) {
-        let Some(dek) = self.dek.clone() else {
+        let Some(dek) = self.key(cx) else {
             self.set_status(SyncStatus::NeedsKey, cx);
             return;
         };
@@ -634,6 +681,14 @@ enum Direction {
     Push,
 }
 
+fn signed_in_user_id(account: &Entity<Account>, cx: &App) -> Option<String> {
+    account
+        .read(cx)
+        .status()
+        .user()
+        .map(|user| user.id.to_string())
+}
+
 fn unavailable() -> SyncStatus {
     SyncStatus::Failed("sign in again — this session could not be used".into())
 }
@@ -658,8 +713,10 @@ async fn build_context(account: &Entity<Account>, cx: &mut gpui::AsyncApp) -> Op
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::future::Future;
     use std::pin::Pin;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use credentials_provider::CredentialsProvider;
@@ -700,8 +757,89 @@ mod tests {
         }
     }
 
+    /// Entries by url, as the macOS and Windows keychains hold them. Deleting
+    /// an entry that is not there succeeds, as every platform's does.
+    #[derive(Default)]
+    struct FakeKeychain {
+        entries: Mutex<HashMap<String, (String, Vec<u8>)>>,
+        unreadable: bool,
+        written: Mutex<Vec<String>>,
+    }
+
+    impl FakeKeychain {
+        fn has(&self, url: &str) -> bool {
+            self.entries
+                .lock()
+                .expect("the fake keychain is not poisoned")
+                .contains_key(url)
+        }
+    }
+
+    impl CredentialsProvider for FakeKeychain {
+        fn read_credentials<'a>(
+            &'a self,
+            url: &'a str,
+            _cx: &'a AsyncApp,
+        ) -> Pin<Box<dyn Future<Output = anyhow::Result<Option<(String, Vec<u8>)>>> + 'a>> {
+            Box::pin(async move {
+                if self.unreadable {
+                    anyhow::bail!("the keychain is locked");
+                }
+                Ok(self
+                    .entries
+                    .lock()
+                    .expect("the fake keychain is not poisoned")
+                    .get(url)
+                    .cloned())
+            })
+        }
+
+        fn write_credentials<'a>(
+            &'a self,
+            url: &'a str,
+            username: &'a str,
+            password: &'a [u8],
+            _cx: &'a AsyncApp,
+        ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + 'a>> {
+            Box::pin(async move {
+                self.written
+                    .lock()
+                    .expect("the fake keychain is not poisoned")
+                    .push(url.to_string());
+                self.entries
+                    .lock()
+                    .expect("the fake keychain is not poisoned")
+                    .insert(url.to_string(), (username.to_string(), password.to_vec()));
+                Ok(())
+            })
+        }
+
+        fn delete_credentials<'a>(
+            &'a self,
+            url: &'a str,
+            _cx: &'a AsyncApp,
+        ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + 'a>> {
+            Box::pin(async move {
+                self.entries
+                    .lock()
+                    .expect("the fake keychain is not poisoned")
+                    .remove(url);
+                Ok(())
+            })
+        }
+    }
+
+    const FAKE_KEY: [u8; crate::DEK_LEN] = [0x5a; crate::DEK_LEN];
+
     /// A signed-in session whose account counts the plan reads it is asked for.
     fn signed_in_session(cx: &mut TestAppContext) -> (Entity<SyncSession>, Arc<AtomicUsize>) {
+        signed_in_session_with(cx, Arc::new(NoKeychain))
+    }
+
+    fn signed_in_session_with(
+        cx: &mut TestAppContext,
+        credentials: Arc<dyn CredentialsProvider>,
+    ) -> (Entity<SyncSession>, Arc<AtomicUsize>) {
         let plan_reads = Arc::new(AtomicUsize::new(0));
         let counter = plan_reads.clone();
         let http_client: Arc<dyn HttpClient> = FakeHttpClient::create(move |request| {
@@ -726,7 +864,7 @@ mod tests {
                         avatar_url: None,
                     }),
                     http_client,
-                    Arc::new(NoKeychain),
+                    credentials,
                 );
                 account.set_tokens_for_test();
                 account
@@ -818,5 +956,99 @@ mod tests {
                 session.status()
             );
         });
+    }
+
+    /// The bug: an account change while the keychain answered came back as
+    /// `Ok(())` with no key, which every caller reads as "never synced" and
+    /// answers by offering to create a key.
+    #[gpui::test]
+    async fn an_account_change_during_a_key_load_is_an_error(cx: &mut TestAppContext) {
+        let (session, _plan_reads) = signed_in_session(cx);
+        let account = session.read_with(cx, |session, _| session.account.clone());
+
+        let loading = session.update(cx, |session, cx| session.load_key(cx));
+        account.update(cx, |account, cx| {
+            account.set_status_for_test(
+                AccountStatus::SignedIn(AccountUser {
+                    id: "2".into(),
+                    email: "grace@example.com".into(),
+                    name: None,
+                    avatar_url: None,
+                }),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        let error = loading
+            .await
+            .expect_err("a load overtaken by an account change is not \"no key\"");
+        assert!(error.to_string().contains("account changed"), "{error}");
+        session.read_with(cx, |session, _| {
+            assert_ne!(session.status(), &SyncStatus::NeedsKey);
+        });
+    }
+
+    /// The bug: deleting the rotation entry first failed when no rotation was
+    /// pending, and the key itself was never deleted.
+    #[gpui::test]
+    async fn forgetting_the_key_with_no_rotation_pending_removes_it(cx: &mut TestAppContext) {
+        let keychain = Arc::new(FakeKeychain::default());
+        keychain
+            .entries
+            .lock()
+            .expect("the fake keychain is not poisoned")
+            .insert(
+                "zode://sync-key/1".to_string(),
+                ("1".to_string(), FAKE_KEY.to_vec()),
+            );
+        let (session, _plan_reads) = signed_in_session_with(cx, keychain.clone());
+
+        let first = session.update(cx, |session, cx| session.forget_key(cx));
+        cx.run_until_parked();
+        first
+            .await
+            .expect("forgetting a key with no rotation pending");
+        assert!(!keychain.has("zode://sync-key/1"), "the key is still there");
+
+        let second = session.update(cx, |session, cx| session.forget_key(cx));
+        cx.run_until_parked();
+        second
+            .await
+            .expect("forgetting a key that is already gone is not an error");
+    }
+
+    /// The bug: a keychain error read as "no rotation", so a fresh pair
+    /// replaced a pending one whose new key may already seal data.
+    #[gpui::test]
+    async fn an_unreadable_rotation_stops_the_rotation_before_any_write(cx: &mut TestAppContext) {
+        let keychain = Arc::new(FakeKeychain {
+            unreadable: true,
+            ..FakeKeychain::default()
+        });
+        let (session, _plan_reads) = signed_in_session_with(cx, keychain.clone());
+        session.update(cx, |session, _| {
+            session.hold_key(
+                Some(Arc::new(Dek::from_bytes(FAKE_KEY))),
+                Some("1".to_string()),
+            )
+        });
+
+        let rotation = session.update(cx, |session, cx| session.rotate_key(cx));
+        cx.run_until_parked();
+
+        let outcome = rotation.await;
+        assert!(
+            outcome.is_err(),
+            "an unreadable pending rotation was not reported"
+        );
+        assert_eq!(
+            *keychain
+                .written
+                .lock()
+                .expect("the fake keychain is not poisoned"),
+            Vec::<String>::new(),
+            "a new rotation was written over one that could not be read"
+        );
     }
 }

@@ -1396,11 +1396,19 @@ impl Platform for MacPlatform {
                 query_attrs.set(kSecClass as *const _, kSecClassInternetPassword as *const _);
                 query_attrs.set(kSecAttrServer as *const _, url.as_CFTypeRef());
 
-                let status = SecItemDelete(query_attrs.as_concrete_TypeRef());
-                anyhow::ensure!(status == errSecSuccess, "delete password failed: {status}");
+                deletion_result(SecItemDelete(query_attrs.as_concrete_TypeRef()))
             }
-            Ok(())
         })
+    }
+}
+
+/// An item that is not there is as deleted as it will ever be, so a delete
+/// can be repeated, and a caller clearing several entries is not stopped by
+/// one that never existed.
+fn deletion_result(status: OSStatus) -> Result<()> {
+    match status {
+        security::errSecSuccess | security::errSecItemNotFound => Ok(()),
+        _ => anyhow::bail!("delete password failed: {status}"),
     }
 }
 
@@ -1822,4 +1830,22 @@ mod security {
     pub const errSecSuccess: OSStatus = 0;
     pub const errSecUserCanceled: OSStatus = -128;
     pub const errSecItemNotFound: OSStatus = -25300;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleting_an_item_that_is_not_there_succeeds() {
+        assert!(deletion_result(security::errSecSuccess).is_ok());
+        assert!(
+            deletion_result(security::errSecItemNotFound).is_ok(),
+            "a missing item is already deleted"
+        );
+        assert!(
+            deletion_result(security::errSecUserCanceled).is_err(),
+            "a refused delete left the item in place"
+        );
+    }
 }

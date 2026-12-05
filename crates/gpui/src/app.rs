@@ -1428,6 +1428,27 @@ impl App {
         self.platform.delete_credentials(url)
     }
 
+    /// Reads the secret stored for `url` under `username` alone.
+    ///
+    /// Only available on Linux, where the keyring can hold an item per url and
+    /// username.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn read_credentials_for_user(
+        &self,
+        url: &str,
+        username: &str,
+    ) -> Task<Result<Option<Vec<u8>>>> {
+        self.platform.read_credentials_for_user(url, username)
+    }
+
+    /// Deletes the item stored for `url` under `username`, and no other.
+    ///
+    /// Only available on Linux, as above.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn delete_credentials_for_user(&self, url: &str, username: &str) -> Task<Result<()>> {
+        self.platform.delete_credentials_for_user(url, username)
+    }
+
     /// Directs the platform's default browser to open the given URL.
     pub fn open_url(&self, url: &str) {
         self.platform.open_url(url);

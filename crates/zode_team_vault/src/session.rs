@@ -621,7 +621,7 @@ impl TeamVaultSession {
                 let context = context(&account, cx).await?;
                 let credentials =
                     account.read_with(cx, |account, _| account.credentials_provider());
-                let dek = zode_sync::keystore::read(&credentials, cx)
+                let dek = zode_sync::keystore::read(&credentials, &context.credential.user_id, cx)
                     .await
                     .ok_or_else(|| {
                         TeamVaultError::Storage("this machine has no recovery key".into())
@@ -973,7 +973,7 @@ async fn load_team(
     ensure_trust(this, &user_id, cx).await?;
 
     let credentials = account.read_with(cx, |account, _| account.credentials_provider());
-    let Some(dek) = zode_sync::keystore::read(&credentials, cx).await else {
+    let Some(dek) = zode_sync::keystore::read(&credentials, &user_id, cx).await else {
         return Err(Stop::NeedsRecoveryKey);
     };
     let me = Arc::new(load_or_create_sharing_key(&context, &dek).await?);

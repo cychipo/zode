@@ -579,6 +579,20 @@ impl Platform for TestPlatform {
         Task::ready(Ok(()))
     }
 
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn read_credentials_for_user(
+        &self,
+        _url: &str,
+        _username: &str,
+    ) -> Task<Result<Option<Vec<u8>>>> {
+        Task::ready(Ok(None))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn delete_credentials_for_user(&self, _url: &str, _username: &str) -> Task<Result<()>> {
+        Task::ready(Ok(()))
+    }
+
     fn register_url_scheme(&self, _: &str) -> Task<anyhow::Result<()>> {
         unimplemented!()
     }

@@ -155,7 +155,7 @@ impl VaultModal {
             async move |_this, cx| {
                 unlock.await;
                 _ = session.update(cx, |session, cx| {
-                    if session.is_unlocked() {
+                    if session.is_unlocked(cx) {
                         session.load_vault(cx);
                     }
                 });
@@ -595,7 +595,7 @@ impl Render for VaultModal {
         let read_only = shows_read_only_banner(plan);
         let grandfathered = grandfather_note(plan);
         let session = self.session.read(cx);
-        let unlocked = session.is_unlocked();
+        let unlocked = session.is_unlocked(cx);
         let working = matches!(session.status(), EnvStatus::Working);
         let plan_limited = matches!(session.status(), EnvStatus::PlanLimited(_));
         let manifest = session.manifest();
@@ -1396,7 +1396,7 @@ mod tests {
 
         modal.update(cx, |modal, cx| {
             assert!(
-                !modal.session.read(cx).is_unlocked(),
+                !modal.session.read(cx).is_unlocked(cx),
                 "the fixture account has no env key, which is the case under test",
             );
         });

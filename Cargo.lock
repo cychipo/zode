@@ -21060,6 +21060,8 @@ dependencies = [
 name = "zode_account_ui"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "credentials_provider",
  "editor",
  "extension_host",
  "gpui",
