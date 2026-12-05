@@ -126,7 +126,36 @@ pub enum Unavailable {
     /// broken, the account is simply being asked too often — most likely by this
     /// editor and the Claude Code CLI at once, since they share one undocumented
     /// endpoint and one token.
-    RateLimited,
+    ///
+    /// Carries how long the server asked for, when it said, so the next read
+    /// can wait that long instead of guessing.
+    RateLimited { retry_after: Option<Duration> },
+    /// The endpoint refused the token (401). Asking again with the same token
+    /// gets the same answer, so it names which token, as a fingerprint, for the
+    /// next read to tell whether Claude Code has signed in again since.
+    Unauthorized(TokenFingerprint),
+}
+
+/// Which token an answer was about, without the token.
+///
+/// A hash, held in memory and compared, never shown: [`Debug`] prints nothing
+/// of it. Enough to tell "the token that was refused" from "a new one".
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TokenFingerprint(u64);
+
+impl TokenFingerprint {
+    pub(crate) fn of(token: &str) -> Self {
+        use std::hash::Hasher as _;
+        let mut hasher = std::hash::DefaultHasher::new();
+        hasher.write(token.as_bytes());
+        Self(hasher.finish())
+    }
+}
+
+impl std::fmt::Debug for TokenFingerprint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("TokenFingerprint(..)")
+    }
 }
 
 /// The parts of Claude Code's credential file this needs.
@@ -341,9 +370,13 @@ async fn read_credentials(executor: &BackgroundExecutor) -> Option<Credentials> 
 /// Ordered so the cheapest disqualification runs first — an override means the
 /// credentials are never read at all, which is the right outcome for a user who
 /// has pointed their CLI somewhere else.
+///
+/// `refused` is the token the endpoint last refused. While Claude Code still
+/// holds that one, no request is made: the answer would be the same 401.
 pub async fn fetch(
     http_client: Arc<dyn HttpClient>,
     executor: BackgroundExecutor,
+    refused: Option<TokenFingerprint>,
 ) -> Result<Vec<UsageWindow>, Unavailable> {
     if runtime_override_present(|key| std::env::var(key).ok()) {
         return Err(Unavailable::RuntimeOverride);
@@ -354,7 +387,7 @@ pub async fn fetch(
         .ok_or(Unavailable::NoCredentials)?;
     let token = access_token(credentials)?;
 
-    fetch_with_token(http_client, executor, &token).await
+    fetch_unless_refused(http_client, executor, &token, refused).await
 }
 
 /// [`fetch`] for the account Claude Code is signed into on `host`.
@@ -366,6 +399,7 @@ pub async fn fetch_on_host(
     http_client: Arc<dyn HttpClient>,
     executor: BackgroundExecutor,
     host: Arc<dyn CommandHost>,
+    refused: Option<TokenFingerprint>,
 ) -> Result<Vec<UsageWindow>, Unavailable> {
     if runtime_override_present(|key| host.environment_variable(key)) {
         return Err(Unavailable::RuntimeOverride);
@@ -379,7 +413,20 @@ pub async fn fetch_on_host(
     let credentials = smol::future::or(read_credentials_on_host(host.as_ref()), deadline).await?;
     let token = access_token(credentials)?;
 
-    fetch_with_token(http_client, executor, &token).await
+    fetch_unless_refused(http_client, executor, &token, refused).await
+}
+
+async fn fetch_unless_refused(
+    http_client: Arc<dyn HttpClient>,
+    executor: BackgroundExecutor,
+    token: &str,
+    refused: Option<TokenFingerprint>,
+) -> Result<Vec<UsageWindow>, Unavailable> {
+    let fingerprint = TokenFingerprint::of(token);
+    if refused == Some(fingerprint) {
+        return Err(Unavailable::Unauthorized(fingerprint));
+    }
+    fetch_with_token(http_client, executor, token).await
 }
 
 /// The token in `credentials`, once the plan is known to have quota windows.
@@ -513,7 +560,7 @@ async fn fetch_with_token(
     }
 
     Err(give_up(
-        last_retryable.unwrap_or(Unavailable::RateLimited),
+        last_retryable.unwrap_or(Unavailable::RateLimited { retry_after: None }),
         MAX_ATTEMPTS,
     ))
 }
@@ -525,8 +572,11 @@ async fn fetch_with_token(
 /// most likely to be asking about. Before this existed the status bar said
 /// "rate limited" and the log said nothing at all, so there was no way to tell a
 /// steady drip from a storm.
+///
+/// Debug, not warn: the store warns once when the reads start failing, back
+/// off or stop, rather than once a minute for as long as they do.
 fn give_up(reason: Unavailable, attempts: usize) -> Unavailable {
-    log::warn!("claude usage: no read after {attempts} attempt(s) ({reason:?})");
+    log::debug!("claude usage: no read after {attempts} attempt(s) ({reason:?})");
     reason
 }
 
@@ -582,10 +632,12 @@ async fn request_once(http_client: &Arc<dyn HttpClient>, token: &str) -> Attempt
     if !status.is_success() {
         // The status, never the body: an error body from an authenticated
         // endpoint is exactly the sort of thing that echoes a credential back.
-        let reason = if status.as_u16() == 429 {
-            Unavailable::RateLimited
-        } else {
-            Unavailable::Request(format!("the usage endpoint answered {}", status.as_u16()).into())
+        let reason = match status.as_u16() {
+            429 => Unavailable::RateLimited {
+                retry_after: retry_after(&response),
+            },
+            401 => Unavailable::Unauthorized(TokenFingerprint::of(token)),
+            status => Unavailable::Request(format!("the usage endpoint answered {status}").into()),
         };
         // 429 is a tempo problem, 5xx is the server's problem, and 408 and 425 are
         // transient by definition — all four are worth asking again. Any other 4xx
@@ -683,7 +735,7 @@ mod tests {
         let (client, calls) = scripted(vec![429, 200], None);
         assert_eq!(
             fetch_with_token(client, cx.executor(), "t").await,
-            Err(Unavailable::RateLimited),
+            Err(Unavailable::RateLimited { retry_after: None }),
             "the first refusal is the answer"
         );
         assert_eq!(
@@ -700,7 +752,7 @@ mod tests {
         let (client, calls) = scripted(vec![429], None);
         assert_eq!(
             fetch_with_token(client, cx.executor(), "t").await,
-            Err(Unavailable::RateLimited),
+            Err(Unavailable::RateLimited { retry_after: None }),
             "the reason must say it is tempo, not a bare status code"
         );
         assert_eq!(
@@ -720,11 +772,62 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
         let (client, calls) = scripted(vec![401], None);
-        assert!(matches!(
+        assert_eq!(
             fetch_with_token(client, cx.executor(), "t").await,
-            Err(Unavailable::Request(_))
-        ));
+            Err(Unavailable::Unauthorized(TokenFingerprint::of("t")))
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 1, "401 must not be retried");
+    }
+
+    /// The wait the server asks for is carried out, so the next read can honour
+    /// it rather than guess.
+    #[gpui::test]
+    async fn a_429_carries_the_wait_the_server_asked_for(cx: &mut gpui::TestAppContext) {
+        let (client, calls) = scripted(vec![429], Some("120"));
+        assert_eq!(
+            fetch_with_token(client, cx.executor(), "t").await,
+            Err(Unavailable::RateLimited {
+                retry_after: Some(Duration::from_secs(120))
+            })
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// A token the endpoint already refused is not sent again; a new one is.
+    #[gpui::test]
+    async fn a_refused_token_is_not_sent_again(cx: &mut gpui::TestAppContext) {
+        let (client, calls) = scripted(vec![401, 200], None);
+        let refused = TokenFingerprint::of("old-token");
+
+        assert_eq!(
+            fetch_unless_refused(client.clone(), cx.executor(), "old-token", Some(refused)).await,
+            Err(Unavailable::Unauthorized(refused))
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "the same 401 was asked for again"
+        );
+
+        assert_eq!(
+            fetch_unless_refused(client.clone(), cx.executor(), "old-token", None).await,
+            Err(Unavailable::Unauthorized(refused)),
+            "a person pressing refresh asks again"
+        );
+        assert!(
+            fetch_unless_refused(client, cx.executor(), "new-token", Some(refused))
+                .await
+                .is_ok(),
+            "a new sign-in is read at once"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_fingerprint_shows_nothing_of_its_token() {
+        let fingerprint = TokenFingerprint::of(REMOTE_TOKEN_FOR_EVERY_PLATFORM);
+        assert_eq!(format!("{fingerprint:?}"), "TokenFingerprint(..)");
+        assert_ne!(fingerprint, TokenFingerprint::of("another-token"));
     }
 
     /// 408 and 425 read as client errors but mean "later", not "no". Lumping them
@@ -1233,7 +1336,7 @@ mod tests {
         let (client, seen) = recording_client(200);
         let host = Arc::new(crate::test_support::RecordingHost::disconnected());
 
-        let result = fetch_on_host(client, cx.executor(), host.clone()).await;
+        let result = fetch_on_host(client, cx.executor(), host.clone(), None).await;
 
         assert_eq!(result, Err(Unavailable::HostUnavailable));
         assert!(
@@ -1253,7 +1356,7 @@ mod tests {
                 .with_environment("ANTHROPIC_API_KEY", "set"),
         );
 
-        let result = fetch_on_host(client, cx.executor(), host.clone()).await;
+        let result = fetch_on_host(client, cx.executor(), host.clone(), None).await;
 
         assert_eq!(result, Err(Unavailable::RuntimeOverride));
         assert!(host.asked().is_empty(), "the credentials were never read");
@@ -1269,7 +1372,7 @@ mod tests {
         let (client, seen) = recording_client(200);
         let host = Arc::new(host_printing(&credential_file(REMOTE_TOKEN)));
 
-        let windows = fetch_on_host(client, cx.executor(), host).await;
+        let windows = fetch_on_host(client, cx.executor(), host, None).await;
 
         assert_eq!(windows.map(|windows| windows.len()), Ok(1));
         assert_eq!(
@@ -1289,7 +1392,7 @@ mod tests {
         let (client, _) = recording_client(401);
         let host = Arc::new(host_printing(&credential_file(REMOTE_TOKEN)));
 
-        let refused = fetch_on_host(client, cx.executor(), host).await;
+        let refused = fetch_on_host(client, cx.executor(), host, None).await;
         let mut errors = vec![format!("{:?}", refused)];
         for (script, expected) in [
             (
@@ -1318,7 +1421,7 @@ mod tests {
         let log = crate::test_support::captured_log();
         assert!(
             log.iter()
-                .any(|line| line.contains("claude usage") && line.contains("401")),
+                .any(|line| line.contains("claude usage") && line.contains("Unauthorized")),
             "the refusal was logged, so the capture saw this run: {log:?}"
         );
         assert!(
