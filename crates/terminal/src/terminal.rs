@@ -3260,6 +3260,7 @@ mod tests {
     #[gpui::test]
     async fn a_terminal_reports_the_kind_of_shell_it_runs(cx: &mut TestAppContext) {
         init_test(cx);
+        cx.executor().allow_parking();
         let directory =
             std::env::temp_dir().join(format!("zode-terminal-shell-kind-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
