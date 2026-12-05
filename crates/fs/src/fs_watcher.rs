@@ -4,7 +4,8 @@ use std::{
     collections::{BTreeMap, HashMap},
     ops::DerefMut,
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::{Arc, LazyLock, OnceLock},
+    time::{Duration, Instant},
 };
 use util::{ResultExt, paths::SanitizedPath};
 
@@ -482,7 +483,7 @@ impl GlobalWatcher {
             if is_stale_watch_error(&error) {
                 log::debug!("watch on {unwatched_path:?} was already gone: {error}");
             } else {
-                log::error!("filesystem watcher: {error}");
+                log_watcher_error(&error);
             }
         }
     }
@@ -504,6 +505,15 @@ fn kernel_watch_path(path: &Arc<std::path::Path>) -> Arc<std::path::Path> {
 static FS_WATCHER_INSTANCE: OnceLock<anyhow::Result<GlobalWatcher, notify::Error>> =
     OnceLock::new();
 
+/// How often each kind of repeated watcher message may reach the log. A
+/// watcher that keeps failing the same way otherwise grows the log by
+/// gigabytes.
+const WATCHER_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+static LOST_SYNC_LOG: Mutex<LogThrottle> = Mutex::new(LogThrottle::new(WATCHER_LOG_INTERVAL));
+static WATCHER_ERROR_LOG: LazyLock<Mutex<HashMap<WatcherErrorKind, LogThrottle>>> =
+    LazyLock::new(Default::default);
+
 /// Whether an `unwatch` failed only because the watch was already gone: the
 /// kernel drops the watch of a directory that is removed, and a symlinked
 /// alias of a directory shares its watch descriptor, so unwatching one alias
@@ -515,6 +525,91 @@ fn is_stale_watch_error(error: &notify::Error) -> bool {
         #[cfg(unix)]
         notify::ErrorKind::Io(io_error) => io_error.raw_os_error() == Some(libc::EINVAL),
         _ => false,
+    }
+}
+
+/// The kind of a watcher error, without the paths or text that would make
+/// every occurrence distinct, so repeats share one throttle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum WatcherErrorKind {
+    Generic,
+    Io(std::io::ErrorKind),
+    PathNotFound,
+    WatchNotFound,
+    InvalidConfig,
+    MaxFilesWatch,
+}
+
+impl From<&notify::ErrorKind> for WatcherErrorKind {
+    fn from(kind: &notify::ErrorKind) -> Self {
+        match kind {
+            notify::ErrorKind::Generic(_) => Self::Generic,
+            notify::ErrorKind::Io(io_error) => Self::Io(io_error.kind()),
+            notify::ErrorKind::PathNotFound => Self::PathNotFound,
+            notify::ErrorKind::WatchNotFound => Self::WatchNotFound,
+            notify::ErrorKind::InvalidConfig(_) => Self::InvalidConfig,
+            notify::ErrorKind::MaxFilesWatch => Self::MaxFilesWatch,
+        }
+    }
+}
+
+fn log_watcher_error(error: &notify::Error) {
+    let held_back = WATCHER_ERROR_LOG
+        .lock()
+        .entry(WatcherErrorKind::from(&error.kind))
+        .or_insert_with(|| LogThrottle::new(WATCHER_LOG_INTERVAL))
+        .admit(Instant::now());
+    match held_back {
+        Some(0) => log::error!("filesystem watcher: {error}"),
+        Some(held_back) => log::error!(
+            "filesystem watcher: {error} ({held_back} more like it since the last one were not logged)"
+        ),
+        None => {}
+    }
+}
+
+fn log_lost_sync(registrations: usize) {
+    let held_back = LOST_SYNC_LOG.lock().admit(Instant::now());
+    match held_back {
+        Some(0) => {
+            log::warn!("filesystem watcher lost sync; rescanning {registrations} registrations")
+        }
+        Some(held_back) => log::warn!(
+            "filesystem watcher lost sync; rescanning {registrations} registrations \
+            (lost sync {held_back} more times since the last report)"
+        ),
+        None => {}
+    }
+}
+
+/// Lets a repeated message through at most once per `interval`, counting the
+/// ones held back so the next one let through can say how many there were.
+struct LogThrottle {
+    interval: Duration,
+    last_logged: Option<Instant>,
+    held_back: usize,
+}
+
+impl LogThrottle {
+    const fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last_logged: None,
+            held_back: 0,
+        }
+    }
+
+    /// Returns how many were held back since the last one let through when
+    /// this one may be logged.
+    fn admit(&mut self, now: Instant) -> Option<usize> {
+        if let Some(last_logged) = self.last_logged
+            && now.saturating_duration_since(last_logged) < self.interval
+        {
+            self.held_back += 1;
+            return None;
+        }
+        self.last_logged = Some(now);
+        Some(std::mem::take(&mut self.held_back))
     }
 }
 
@@ -813,6 +908,32 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_message_is_let_through_once_per_interval() {
+        let start = Instant::now();
+        let mut throttle = LogThrottle::new(Duration::from_secs(60));
+
+        assert_eq!(throttle.admit(start), Some(0), "the first one is logged");
+        for second in 1..=5 {
+            assert_eq!(
+                throttle.admit(start + Duration::from_secs(second)),
+                None,
+                "repeats within the interval are held back"
+            );
+        }
+        assert_eq!(
+            throttle.admit(start + Duration::from_secs(60)),
+            Some(5),
+            "the next one let through counts the five held back"
+        );
+        assert_eq!(throttle.admit(start + Duration::from_secs(61)), None);
+        assert_eq!(
+            throttle.admit(start + Duration::from_secs(200)),
+            Some(1),
+            "the count starts over after each one let through"
+        );
+    }
+
+    #[test]
     fn test_coalesce_pending_rescans() {
         let test_cases = [
             TestCase {
@@ -880,21 +1001,22 @@ fn handle_event(event: Result<notify::Event, notify::Error>) {
     log::trace!("global handle event: {event:?}");
     // Filter out access events, which could lead to a weird bug on Linux after upgrading notify
     // https://github.com/zed-industries/zed/actions/runs/14085230504/job/39449448832
-    let Some(event) = event
-        .log_err()
-        .filter(|event| !matches!(event.kind, EventKind::Access(_)))
-    else {
-        return;
+    let event = match event {
+        Ok(event) if matches!(event.kind, EventKind::Access(_)) => return,
+        Ok(event) => event,
+        Err(error) => {
+            log_watcher_error(&error);
+            return;
+        }
     };
     global::<()>(move |watcher| {
         let is_rescan = event.need_rescan();
         let dispatches = watcher.state.lock().dispatches_for(event);
         if is_rescan {
-            log::warn!(
-                "filesystem watcher lost sync; rescanning {} registrations",
+            log_lost_sync(
                 dispatches
                     .first()
-                    .map_or(0, |(_, callbacks)| callbacks.len())
+                    .map_or(0, |(_, callbacks)| callbacks.len()),
             );
         }
         for (event, callbacks) in dispatches {

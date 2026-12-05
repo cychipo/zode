@@ -3,6 +3,7 @@ mod footprint_meters;
 mod headless_project;
 mod headless_terminals;
 mod host_processes;
+mod server_log;
 
 #[cfg(test)]
 mod remote_editing_tests;
@@ -55,7 +56,6 @@ use smol::{
 use std::{
     env,
     ffi::OsStr,
-    fs::File,
     io::Write,
     mem,
     path::{Path, PathBuf},
@@ -161,7 +161,7 @@ fn init_logging_proxy() {
 
 fn init_logging_server(log_file_path: &Path) -> Result<Receiver<Vec<u8>>> {
     struct MultiWrite {
-        file: File,
+        file: server_log::ServerLogFile,
         channel: Sender<Vec<u8>>,
         buffer: Vec<u8>,
     }
@@ -182,10 +182,7 @@ fn init_logging_server(log_file_path: &Path) -> Result<Receiver<Vec<u8>>> {
         }
     }
 
-    let log_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_file_path)
+    let log_file = server_log::ServerLogFile::open(log_file_path, server_log::SERVER_LOG_MAX_BYTES)
         .context("Failed to open log file in append mode")?;
 
     let (tx, rx) = smol::channel::unbounded();
