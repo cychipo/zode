@@ -656,6 +656,8 @@ pub fn execute_run(
     let app = gpui_platform::headless();
     let pid = std::process::id();
     let log_rx = init_logging_server(&log_file)?;
+    #[cfg(unix)]
+    server_log::note_fatal_signals_in(&log_file).log_err();
     log::info!(
         "starting up with PID {}:\npid_file: {:?}, log_file: {:?}, stdin_socket: {:?}, stdout_socket: {:?}, stderr_socket: {:?}",
         pid,
@@ -887,6 +889,21 @@ pub enum ExecuteProxyError {
 }
 
 impl ExecuteProxyError {
+    /// Whether forwarding ended because the server closed its end of the
+    /// streams, as it does when it quits -- a shutdown the client asked for
+    /// among others. Whether that was expected is for the client to say; a
+    /// server that is gone afterwards is still reported below.
+    fn is_server_closing_its_streams(&self) -> bool {
+        match self {
+            Self::StdoutTask(error) | Self::StderrTask(error) => error.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::UnexpectedEof)
+            }),
+            _ => false,
+        }
+    }
+
     pub fn to_exit_code(&self) -> i32 {
         match self {
             ExecuteProxyError::ServerNotRunning(proxy_launch_error) => {
@@ -1009,7 +1026,11 @@ pub(crate) fn execute_proxy(
             result = stderr_task.fuse() => result.map_err(ExecuteProxyError::StderrTask),
         }
     }) {
-        log::error!("encountered error while forwarding messages: {forwarding_result:#}",);
+        if forwarding_result.is_server_closing_its_streams() {
+            log::info!("the server closed the connection: {forwarding_result:#}");
+        } else {
+            log::error!("encountered error while forwarding messages: {forwarding_result:#}",);
+        }
         if !matches!(smol::block_on(check_server_running(server_pid)), Ok(true)) {
             log::error!("server exited unexpectedly");
             return Err(ExecuteProxyError::ServerNotRunning(
@@ -1029,6 +1050,17 @@ fn kill_running_server(pid: u32, paths: &ServerPaths) -> Result<(), ExecuteProxy
     );
 
     if let Some(process) = system.process(sysinfo::Pid::from_u32(pid)) {
+        // The server gets no chance to log its own end, so its log would stop
+        // without a reason.
+        append_to_server_log(
+            &paths.log_file,
+            log::Level::Warn,
+            &format!(
+                "killed by a new proxy (PID {}) that starts a replacement server",
+                std::process::id()
+            ),
+        )
+        .log_err();
         let killed = process.kill();
         if !killed {
             return Err(ExecuteProxyError::KillRunningServer { pid });
@@ -1045,6 +1077,27 @@ fn kill_running_server(pid: u32, paths: &ServerPaths) -> Result<(), ExecuteProxy
         std::fs::remove_file(file).ok();
     }
 
+    Ok(())
+}
+
+/// Adds a line to a server's log from outside the server, in the server's
+/// format.
+fn append_to_server_log(log_file: &Path, level: log::Level, message: &str) -> Result<()> {
+    let record = LogRecord {
+        level: level as usize,
+        module_path: Some(module_path!().into()),
+        file: None,
+        line: None,
+        message: format!("(remote proxy) {message}").into(),
+    };
+    let mut line = serde_json::to_vec(&record)?;
+    line.push(b'\n');
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(log_file)
+        .with_context(|| format!("opening the server log {log_file:?}"))?
+        .write_all(&line)
+        .with_context(|| format!("writing to the server log {log_file:?}"))?;
     Ok(())
 }
 
@@ -1412,6 +1465,60 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+
+    #[test]
+    fn the_server_closing_its_streams_is_told_apart_from_a_failure() {
+        let ended_stream = smol::block_on(handle_io(
+            futures::io::Cursor::new(Vec::new()),
+            futures::io::sink(),
+            "stdout",
+        ))
+        .expect_err("a stream that ends stops forwarding");
+        assert!(ExecuteProxyError::StdoutTask(ended_stream).is_server_closing_its_streams());
+
+        let stderr_closed = anyhow!(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "stderr closed"
+        ));
+        assert!(ExecuteProxyError::StderrTask(stderr_closed).is_server_closing_its_streams());
+
+        let broken_pipe = anyhow!(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+            .context("failed to write message to stdout");
+        assert!(!ExecuteProxyError::StdoutTask(broken_pipe).is_server_closing_its_streams());
+
+        let client_gone = smol::block_on(handle_io(
+            futures::io::Cursor::new(Vec::new()),
+            futures::io::sink(),
+            "stdin",
+        ))
+        .expect_err("a stream that ends stops forwarding");
+        assert!(
+            !ExecuteProxyError::StdinTask(client_gone).is_server_closing_its_streams(),
+            "stdin ending is the client's side, not the server's"
+        );
+    }
+
+    #[test]
+    fn a_line_added_to_a_server_log_reads_like_the_servers_own() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let log_file = directory.path().join("server-workspace-3.log");
+        std::fs::write(&log_file, "{\"level\":3,\"module_path\":null,\"file\":null,\"line\":null,\"message\":\"(remote server) opening git repository\"}\n")
+            .expect("an earlier line");
+
+        append_to_server_log(&log_file, log::Level::Warn, "killed by a new proxy (PID 7)")
+            .expect("the line is added");
+
+        let contents = std::fs::read_to_string(&log_file).expect("the log reads");
+        let lines = contents.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 2, "the earlier line stays: {contents:?}");
+        let record: LogRecord =
+            serde_json::from_str(lines[1]).expect("the added line is a log record");
+        assert_eq!(record.level, log::Level::Warn as usize);
+        assert_eq!(
+            record.message,
+            "(remote proxy) killed by a new proxy (PID 7)"
+        );
+    }
 
     /// A folder under the system's temporary one, removed when this is dropped.
     struct ScratchDirectory(PathBuf);
