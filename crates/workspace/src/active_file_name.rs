@@ -2,10 +2,12 @@ use gpui::{
     Context, Empty, EventEmitter, IntoElement, ParentElement, Render, SharedString, Window,
 };
 use settings::Settings;
-use ui::{Button, Tooltip, prelude::*};
+use ui::{Tooltip, prelude::*};
 use util::paths::PathStyle;
 
-use crate::{StatusItemView, item::ItemHandle, workspace_settings::StatusBarSettings};
+use crate::{
+    StatusItemView, item::ItemHandle, status_bar_button, workspace_settings::StatusBarSettings,
+};
 
 pub struct ActiveFileName {
     project_path: Option<SharedString>,
@@ -38,8 +40,7 @@ impl Render for ActiveFileName {
 
         div()
             .child(
-                Button::new("active-file-name-button", project_path)
-                    .label_size(LabelSize::Small)
+                status_bar_button("active-file-name-button", project_path)
                     .tooltip(Tooltip::text(tooltip_text)),
             )
             .into_any_element()

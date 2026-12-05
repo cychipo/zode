@@ -54,6 +54,8 @@ fn compiled_documents() -> Vec<&'static str> {
         documents::REPOSITORY_PULL_REQUEST,
         documents::PULL_REQUEST_DETAILS,
         documents::MERGE_PULL_REQUEST,
+        documents::CLOSE_PULL_REQUEST,
+        documents::REOPEN_PULL_REQUEST,
         documents::DELETE_BRANCH_AT,
         documents::REPOSITORY_ASSIGNABLE_USERS,
     ]

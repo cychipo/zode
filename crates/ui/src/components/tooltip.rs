@@ -1,9 +1,12 @@
 use std::borrow::Borrow;
 use std::rc::Rc;
 
+use crate::design_metrics::overlay;
 use crate::prelude::*;
-use crate::{Color, KeyBinding, Label, LabelSize, StyledExt, h_flex, v_flex};
-use gpui::{Action, AnyElement, AnyView, AppContext, FocusHandle, IntoElement, Render};
+use crate::{Color, KeyBinding, Label, LabelSize, OverlayShadow, h_flex, v_flex};
+use gpui::{
+    Action, AnyElement, AnyView, AppContext, FocusHandle, FontWeight, Hsla, IntoElement, Render,
+};
 
 #[derive(RegisterComponent)]
 pub struct Tooltip {
@@ -193,7 +196,7 @@ impl Tooltip {
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        tooltip_container(cx, |el, _| {
+        tooltip_container(cx, |el, cx| {
             el.child(
                 h_flex()
                     .gap_4()
@@ -204,9 +207,12 @@ impl Render for Tooltip {
             )
             .when_some(self.meta.clone(), |this, meta| {
                 this.child(
-                    div()
-                        .max_w_72()
-                        .child(Label::new(meta).size(LabelSize::Small).color(Color::Muted)),
+                    div().max_w_72().font_weight(FontWeight::NORMAL).child(
+                        Label::new(meta)
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted)
+                            .buffer_font(cx),
+                    ),
                 )
             })
         })
@@ -220,17 +226,43 @@ where
     let app = (*cx).borrow();
     let ui_font = theme::theme_settings(app).ui_font(app).clone();
 
+    let colors = TooltipColors::resolve(app);
+
     // padding to avoid tooltip appearing right below the mouse cursor
     div().pl_2().pt_2p5().child(
         v_flex()
-            .elevation_2(app)
+            .bg(colors.background)
+            .rounded(px(overlay::TOOLTIP_RADIUS))
+            .border_1()
+            .border_color(colors.border)
+            .shadow(OverlayShadow::Tooltip.shadows(app))
             .font(ui_font)
             .text_ui(app)
-            .text_color(app.theme().colors().text)
-            .py_1()
-            .px_2()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(colors.text)
+            .py(rems_from_px(overlay::TOOLTIP_PADDING_Y))
+            .px(rems_from_px(overlay::TOOLTIP_PADDING_X))
             .map(|el| f(el, cx)),
     )
+}
+
+/// A tooltip sits on the raised fill, outlined with the control border.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TooltipColors {
+    background: Hsla,
+    border: Hsla,
+    text: Hsla,
+}
+
+impl TooltipColors {
+    fn resolve(cx: &App) -> Self {
+        let colors = cx.theme().colors();
+        Self {
+            background: colors.element_background,
+            border: colors.border_selected,
+            text: colors.text,
+        }
+    }
 }
 
 pub struct LinkPreview {
@@ -290,5 +322,31 @@ impl Component for Tooltip {
             )])
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::TooltipColors;
+    use crate::prelude::*;
+    use crate::styles::test_support::{APPEARANCES, use_appearance};
+
+    #[gpui::test]
+    fn a_tooltip_is_the_raised_fill_with_the_control_border(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                let colors = cx.theme().colors().clone();
+                let tooltip = TooltipColors::resolve(cx);
+                assert_eq!(
+                    tooltip.background, colors.element_background,
+                    "{appearance:?}"
+                );
+                assert_eq!(tooltip.border, colors.border_selected, "{appearance:?}");
+                assert_eq!(tooltip.text, colors.text, "{appearance:?}");
+            });
+        }
     }
 }

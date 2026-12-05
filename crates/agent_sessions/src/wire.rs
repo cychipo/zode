@@ -136,6 +136,9 @@ pub enum WireAgent {
     Codex,
     Copilot,
     OpenCode,
+    /// Never sent in a listing request: a host built before this variant
+    /// existed would refuse the whole request. See `agent_session_host`.
+    Antigravity,
 }
 
 impl From<AgentKind> for WireAgent {
@@ -145,6 +148,7 @@ impl From<AgentKind> for WireAgent {
             AgentKind::Codex => Self::Codex,
             AgentKind::Copilot => Self::Copilot,
             AgentKind::OpenCode => Self::OpenCode,
+            AgentKind::Antigravity => Self::Antigravity,
         }
     }
 }
@@ -156,6 +160,7 @@ impl From<WireAgent> for AgentKind {
             WireAgent::Codex => Self::Codex,
             WireAgent::Copilot => Self::Copilot,
             WireAgent::OpenCode => Self::OpenCode,
+            WireAgent::Antigravity => Self::Antigravity,
         }
     }
 }

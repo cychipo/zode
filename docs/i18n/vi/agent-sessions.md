@@ -57,19 +57,22 @@ id của chính nó. Tab Codex, Copilot hoặc opencode báo phiên không còn 
 máy này và đề nghị mở phiên mới, thay vì lặng lẽ mở một phiên trống
 trông như phần tiếp theo.
 
-Tuy nhiên, cách xoá không giống nhau ở cả bốn agent. Bản ghi của Claude, Codex và
+Tuy nhiên, cách xoá không giống nhau ở mọi agent. Bản ghi của Claude, Codex và
 Copilot được chuyển vào thùng rác của hệ điều hành và có thể khôi phục từ đó.
 opencode giữ phiên trong kho riêng, không phải file mà trình soạn thảo này chuyển vào
 thùng rác được, nên xoá một phiên là nhờ chính opencode xoá (`opencode session
-delete`). **Không thể hoàn tác.** Xoá hàng loạt sẽ nói rõ điều này mỗi khi
-đợt xoá có một phiên opencode.
+delete`). Antigravity không có lệnh xoá, nên Zode tự xoá cuộc hội thoại khỏi
+`~/.gemini/antigravity-cli`: mục của nó trong danh sách hội thoại và các file mang
+tên nó, cùng các cuộc hội thoại subagent mà nó đã chạy. Nếu `agy` đang mở cuộc
+hội thoại đó, hoặc đang ghi vào danh sách, Zode dừng, không đổi gì và báo lý do.
+**Cả hai đều không thể hoàn tác.** Xoá hàng loạt sẽ nói rõ điều này mỗi khi đợt
+xoá có một phiên opencode hoặc Antigravity.
 
-Xoá không dừng agent đang chạy trong tab đang mở. Nếu có tab
-đang chạy phiên bạn sắp xoá, hộp xác nhận sẽ báo và gợi ý đóng tab trước.
-Agent có thể vẫn ghi vào bản ghi hội thoại sau khi nó bị chuyển đi, nên tab
-có thể ngừng báo các lượt đã xong và phiên có thể hiện lại trong danh sách lịch sử.
-Zode không từ chối việc xoá:
-đóng tab hay không là do bạn quyết.
+Xoá một phiên đang chạy trong tab sẽ dừng agent và đóng tab trước, rồi đợi agent
+thoát hẳn để nó không ghi phiên trở lại. Nếu sau vài giây agent vẫn chạy, Zode
+không xoá gì và báo cho bạn. Tab mở mới thì Zode không biết id phiên, nên khi còn
+một tab như vậy của cùng agent đang chạy trong thư mục đó (với Antigravity là trong
+dự án đó), việc xoá bị từ chối: hãy đóng tab đó trước.
 
 ## Phiên rẽ nhánh không được theo dõi
 
@@ -96,6 +99,12 @@ nhiều tiến trình CLI, mỗi tiến trình nạp bản ghi hội thoại và
 mà nó được cấu hình. [Chỉ báo
 dung lượng dự án](./project-footprint-indicator.md) trên thanh trạng thái là nơi
 thấy được điều đó.
+
+## Phiên Antigravity
+
+Phiên Antigravity hiện trong bảng lịch sử của dự án trên máy này và tiếp tục bằng
+`agy --conversation`. Không có rẽ nhánh, vì CLI không có lệnh đó. Xoá thì Zode
+xoá cuộc hội thoại khỏi kho riêng của Antigravity, và không thể hoàn tác.
 
 ## Bản ghi của Claude Code được đọc từ đâu
 

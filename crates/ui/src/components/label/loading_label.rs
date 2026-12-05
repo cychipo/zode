@@ -74,6 +74,11 @@ impl LabelCommon for LoadingLabel {
         self
     }
 
+    fn data_font(mut self, cx: &App) -> Self {
+        self.base = self.base.data_font(cx);
+        self
+    }
+
     fn inline_code(mut self, cx: &App) -> Self {
         self.base = self.base.inline_code(cx);
         self

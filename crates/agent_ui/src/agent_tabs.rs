@@ -24,9 +24,25 @@ struct AgentTabs {
     /// task, and a second request landing before it runs would otherwise find
     /// nothing and build a second one.
     opening: HashSet<(AgentId, SharedString)>,
+    /// When each tab's stand-in CLI exits, for a test that has no pty.
+    #[cfg(test)]
+    exits_for_tests: collections::HashMap<EntityId, futures::channel::oneshot::Receiver<()>>,
 }
 
 impl Global for AgentTabs {}
+
+/// Stands in for `view`'s CLI running until `exited` resolves, for a delete
+/// waiting on it to exit.
+#[cfg(test)]
+pub(crate) fn simulate_cli_exit_on(
+    view: &Entity<AgentView>,
+    exited: futures::channel::oneshot::Receiver<()>,
+    cx: &mut App,
+) {
+    cx.default_global::<AgentTabs>()
+        .exits_for_tests
+        .insert(view.entity_id(), exited);
+}
 
 /// Records a tab as it is built. Tabs that have gone are dropped here, so the
 /// list is bounded by what is alive plus whatever has closed since the last
@@ -111,15 +127,7 @@ pub(crate) fn open_sessions(cx: &App) -> HashSet<(AgentId, SharedString)> {
 /// may sit in that same window, which cannot be entered again until the update
 /// ends.
 pub(crate) fn close_tabs(sessions: &HashSet<(AgentId, SharedString)>, cx: &mut App) {
-    let views = live(cx)
-        .into_iter()
-        .filter(|view| {
-            let view = view.read(cx);
-            view.session_id().is_some_and(|id| {
-                sessions.contains(&(view.agent_id().clone(), SharedString::from(id.to_string())))
-            })
-        })
-        .collect::<Vec<_>>();
+    let views = tabs_with(sessions, cx);
     if views.is_empty() {
         return;
     }
@@ -128,6 +136,140 @@ pub(crate) fn close_tabs(sessions: &HashSet<(AgentId, SharedString)>, cx: &mut A
             close_tab(&view, cx);
         }
     });
+}
+
+/// Every tab that has one of `sessions` open.
+pub(crate) fn tabs_with(
+    sessions: &HashSet<(AgentId, SharedString)>,
+    cx: &App,
+) -> Vec<Entity<AgentView>> {
+    live(cx)
+        .into_iter()
+        .filter(|view| {
+            let view = view.read(cx);
+            view.session_id().is_some_and(|id| {
+                sessions.contains(&(view.agent_id().clone(), SharedString::from(id.to_string())))
+            })
+        })
+        .collect()
+}
+
+/// A CLI a delete asked to end, until its process is gone.
+pub(crate) enum StoppingCli {
+    /// Read from the terminal's own task status, which every exit path sets
+    /// and nothing else consumes -- unlike the completion channel, whose one
+    /// message goes to whichever receiver asks first.
+    Terminal(Entity<terminal::Terminal>),
+    #[cfg(test)]
+    ForTests(std::rc::Rc<std::cell::Cell<bool>>),
+}
+
+impl StoppingCli {
+    fn is_running(&self, cx: &App) -> bool {
+        match self {
+            Self::Terminal(terminal) => task_running(terminal, cx),
+            #[cfg(test)]
+            Self::ForTests(exited) => !exited.get(),
+        }
+    }
+}
+
+/// Whether `terminal`'s task -- the agent CLI it was built for -- is still
+/// running.
+pub(crate) fn task_running(terminal: &Entity<terminal::Terminal>, cx: &App) -> bool {
+    terminal
+        .read(cx)
+        .task()
+        .is_some_and(|task| task.status == terminal::TaskStatus::Running)
+}
+
+/// How often a delete re-reads whether the CLIs it ended are gone. The task
+/// status changes without a notification, so there is nothing to observe.
+const EXIT_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Resolves `true` once none of `stopping` is running, or `false` when one
+/// still is after `wait`, read again at that moment.
+pub(crate) fn wait_for_exit(
+    stopping: Vec<StoppingCli>,
+    wait: std::time::Duration,
+    cx: &mut App,
+) -> gpui::Task<bool> {
+    if stopping.is_empty() {
+        return gpui::Task::ready(true);
+    }
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        use futures::FutureExt as _;
+        let all_exited = |cx: &mut gpui::AsyncApp| {
+            cx.update(|cx| stopping.iter().all(|cli| !cli.is_running(cx)))
+        };
+        let deadline = executor.timer(wait).fuse();
+        futures::pin_mut!(deadline);
+        loop {
+            if all_exited(cx) {
+                return true;
+            }
+            futures::select_biased! {
+                _ = deadline => return all_exited(cx),
+                _ = executor.timer(EXIT_CHECK_INTERVAL).fuse() => {}
+            }
+        }
+    })
+}
+
+/// Ends `view`'s CLI for a delete of its session; `None` when nothing of the
+/// tab's is running. See [`AgentView::stop_cli_for_delete`].
+pub(crate) fn stop_for_delete(view: &Entity<AgentView>, cx: &mut App) -> Option<StoppingCli> {
+    #[cfg(test)]
+    if cx.has_global::<AgentTabs>()
+        && let Some(exited) = cx
+            .global_mut::<AgentTabs>()
+            .exits_for_tests
+            .remove(&view.entity_id())
+    {
+        let gone = std::rc::Rc::new(std::cell::Cell::new(false));
+        cx.spawn({
+            let gone = gone.clone();
+            async move |_| {
+                if exited.await.is_ok() {
+                    gone.set(true);
+                }
+            }
+        })
+        .detach();
+        return Some(StoppingCli::ForTests(gone));
+    }
+    view.update(cx, |view, cx| view.stop_cli_for_delete(cx))
+        .map(StoppingCli::Terminal)
+}
+
+/// A running tab of `agent` that follows no session it can name -- one
+/// started fresh, or a fork -- with the project it runs in and the folder its
+/// CLI started in, when known. Its CLI may be writing any session of that
+/// agent in that folder.
+pub(crate) struct UntrackedTab {
+    pub(crate) project: Option<EntityId>,
+    pub(crate) folder: Option<std::path::PathBuf>,
+}
+
+pub(crate) fn running_untracked_tabs(agent: &AgentId, cx: &App) -> Vec<UntrackedTab> {
+    live(cx)
+        .iter()
+        .filter_map(|view| {
+            let view = view.read(cx);
+            if !view.is_agent(agent) || view.session_id().is_some() || !view.is_working(cx) {
+                return None;
+            }
+            let project = view
+                .workspace()
+                .upgrade()
+                .map(|workspace| workspace.read(cx).project().entity_id());
+            let folder = view
+                .terminal()
+                .and_then(|terminal| terminal.read(cx).terminal().read(cx).working_directory());
+            Some(UntrackedTab { project, folder })
+        })
+        .collect()
 }
 
 fn close_tab(view: &Entity<AgentView>, cx: &mut App) {

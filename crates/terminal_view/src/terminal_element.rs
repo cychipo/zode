@@ -1,12 +1,11 @@
 use editor::{CursorLayout, EditorSettings, HighlightedRange, HighlightedRangeLine};
 use gpui::{
     AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, ContentMask, Context, DispatchPhase,
-    Element, ElementId, Entity, FocusHandle, Font, FontFeatures, FontStyle, FontWeight,
-    GlobalElementId, HighlightStyle, Hitbox, Hsla, InputHandler, InteractiveElement, Interactivity,
-    IntoElement, LayoutId, Length, ModifiersChangedEvent, MouseButton, MouseMoveEvent, Pixels,
-    Point, StatefulInteractiveElement, StrikethroughStyle, Styled, TextRun, TextStyle,
-    UTF16Selection, UnderlineStyle, WeakEntity, WhiteSpace, Window, div, fill, point, px, relative,
-    size,
+    Element, ElementId, Entity, FocusHandle, Font, FontStyle, FontWeight, GlobalElementId,
+    HighlightStyle, Hitbox, Hsla, InputHandler, InteractiveElement, Interactivity, IntoElement,
+    LayoutId, Length, ModifiersChangedEvent, MouseButton, MouseMoveEvent, Pixels, Point,
+    StatefulInteractiveElement, StrikethroughStyle, Styled, TextRun, TextStyle, UTF16Selection,
+    UnderlineStyle, WeakEntity, WhiteSpace, Window, div, fill, point, px, relative, size,
 };
 use itertools::Itertools;
 use language::CursorShape;
@@ -23,7 +22,7 @@ use terminal::{
             CursorShape as AlacCursorShape, NamedColor,
         },
     },
-    terminal_settings::TerminalSettings,
+    terminal_settings::{TerminalFont, TerminalSettings},
 };
 use theme::{ActiveTheme, Theme};
 use theme_settings::ThemeSettings;
@@ -50,7 +49,6 @@ pub struct LayoutState {
     mode: TermMode,
     display_offset: usize,
     hyperlink_tooltip: Option<AnyElement>,
-    gutter: Pixels,
     block_below_cursor_element: Option<AnyElement>,
     base_text_style: TextStyle,
     content_mode: ContentMode,
@@ -292,6 +290,7 @@ pub struct TerminalElement {
     interactivity: Interactivity,
     mode: TerminalMode,
     block_below_cursor: Option<Rc<BlockProperties>>,
+    align_rows_to_bottom: bool,
 }
 
 impl InteractiveElement for TerminalElement {
@@ -322,9 +321,17 @@ impl TerminalElement {
             cursor_visible,
             block_below_cursor,
             mode,
+            align_rows_to_bottom: false,
             interactivity: Default::default(),
         }
         .track_focus(&focus)
+    }
+
+    /// Draws the rows from the bottom of the element up, leaving what is left of
+    /// a row above the first one rather than under the last.
+    pub fn align_rows_to_bottom(mut self, align: bool) -> Self {
+        self.align_rows_to_bottom = align;
+        self
     }
 
     //Vec<Range<AlacPoint>> -> Clip out the parts of the ranges
@@ -882,43 +889,23 @@ impl Element for TerminalElement {
             cx,
             |_, _, hitbox, window, cx| {
                 let hitbox = hitbox.unwrap();
-                let settings = ThemeSettings::get_global(cx).clone();
-
-                let buffer_font_size = settings.buffer_font_size(cx);
-
                 let terminal_settings = TerminalSettings::get_global(cx);
                 let minimum_contrast = terminal_settings.minimum_contrast;
 
-                let font_family = terminal_settings.font_family.as_ref().map_or_else(
-                    || settings.buffer_font.family.clone(),
-                    |font_family| font_family.0.clone().into(),
-                );
-
-                let font_fallbacks = terminal_settings
-                    .font_fallbacks
-                    .as_ref()
-                    .or(settings.buffer_font.fallbacks.as_ref())
-                    .cloned();
-
-                let font_features = terminal_settings
-                    .font_features
-                    .as_ref()
-                    .unwrap_or(&FontFeatures::disable_ligatures())
-                    .clone();
-
-                let font_weight = terminal_settings.font_weight.unwrap_or_default();
-
-                let line_height = terminal_settings.line_height.value();
+                let TerminalFont {
+                    family: font_family,
+                    fallbacks: font_fallbacks,
+                    features: font_features,
+                    weight: font_weight,
+                    size: standalone_font_size,
+                    line_height,
+                } = TerminalFont::resolve(cx);
 
                 let font_size = match &self.mode {
                     TerminalMode::Embedded { .. } => {
                         window.text_style().font_size.to_pixels(window.rem_size())
                     }
-                    TerminalMode::Standalone => terminal_settings
-                        .font_size
-                        .map_or(buffer_font_size, |size| {
-                            theme_settings::adjusted_font_size(size, cx)
-                        }),
+                    TerminalMode::Standalone => standalone_font_size,
                 };
 
                 let theme = cx.theme().clone();
@@ -966,7 +953,12 @@ impl Element for TerminalElement {
                         .advance(font_id, font_pixels, 'm')
                         .unwrap()
                         .width;
-                    gutter = cell_width;
+                    // A standalone terminal is padded by its view, so the cells
+                    // start at the padding rather than a column in from it.
+                    gutter = match &self.mode {
+                        TerminalMode::Standalone => px(0.),
+                        TerminalMode::Embedded { .. } => cell_width,
+                    };
 
                     let mut size = bounds.size;
                     size.width -= gutter;
@@ -980,11 +972,16 @@ impl Element for TerminalElement {
 
                     let mut origin = bounds.origin;
                     origin.x += gutter;
+                    let mut dimensions =
+                        TerminalBounds::new(px(line_height), cell_width, Bounds { origin, size });
+                    // Only the origin moves: the size, and with it the row count the
+                    // pty is told, stays what the element has room for. Mouse input is
+                    // mapped from this origin too, so clicks follow the shift.
+                    if self.align_rows_to_bottom {
+                        dimensions.bounds.origin.y += space_under_rows(&dimensions);
+                    }
 
-                    (
-                        TerminalBounds::new(px(line_height), cell_width, Bounds { origin, size }),
-                        line_height,
-                    )
+                    (dimensions, line_height)
                 };
 
                 let search_matches = self.terminal.read(cx).matches.clone();
@@ -1100,9 +1097,9 @@ impl Element for TerminalElement {
                     // by screen position (enumerated line group index), not by the cell's
                     // internal line number (which can be negative in Scrollable mode for
                     // scrollback history).
-                    let rows_above_viewport =
-                        f32::from((intersection.top() - bounds.top()).max(px(0.)) / line_height_px)
-                            as usize;
+                    let rows_above_viewport = f32::from(
+                        (intersection.top() - dimensions.bounds.top()).max(px(0.)) / line_height_px,
+                    ) as usize;
                     let visible_row_count =
                         f32::from((intersection.size.height / line_height_px).ceil()) as usize + 1;
 
@@ -1207,7 +1204,7 @@ impl Element for TerminalElement {
                                 block.height as f32 * dimensions.line_height(),
                             ),
                         );
-                        let origin = bounds.origin
+                        let origin = point(bounds.origin.x, dimensions.bounds.origin.y)
                             + point(px(0.), target_line as f32 * dimensions.line_height())
                             - point(px(0.), scroll_top);
                         window.with_rem_size(rem_size, |window| {
@@ -1233,7 +1230,6 @@ impl Element for TerminalElement {
                     mode,
                     display_offset,
                     hyperlink_tooltip,
-                    gutter,
                     block_below_cursor_element,
                     base_text_style: text_style,
                     content_mode,
@@ -1257,8 +1253,7 @@ impl Element for TerminalElement {
             let scroll_top = self.terminal_view.read(cx).scroll_top;
 
             window.paint_quad(fill(bounds, layout.background_color));
-            let origin =
-                bounds.origin + Point::new(layout.gutter, px(0.)) - Point::new(px(0.), scroll_top);
+            let origin = layout.dimensions.bounds.origin - Point::new(px(0.), scroll_top);
 
             let marked_text_cloned: Option<String> = {
                 let ime_state = &self.terminal_view.read(cx).ime_state;
@@ -1565,6 +1560,16 @@ pub fn is_blank(cell: &IndexedCell) -> bool {
     }
 
     true
+}
+
+/// The part of a row left under the last whole one. An element shorter than a
+/// row still gets that one row from the top, so it has nothing to move.
+fn space_under_rows(dimensions: &TerminalBounds) -> Pixels {
+    let rows = dimensions.num_lines();
+    if rows == 0 {
+        return px(0.);
+    }
+    (dimensions.height() - dimensions.line_height() * rows as f32).max(px(0.))
 }
 
 fn to_highlighted_range_lines(
@@ -2386,5 +2391,35 @@ mod tests {
         // Negative: lines -7, -6, -5, -4
         assert_eq!(negative_filtered.first().unwrap().point.line, Line(-7));
         assert_eq!(negative_filtered.last().unwrap().point.line, Line(-4));
+    }
+
+    #[test]
+    fn space_under_rows_is_the_part_row_left_under_the_last_whole_one() {
+        let line_height = px(20.);
+        let space_at = |height: Pixels| {
+            space_under_rows(&TerminalBounds::new(
+                line_height,
+                px(10.),
+                Bounds::new(Point::default(), size(px(400.), height)),
+            ))
+        };
+        let close = |actual: Pixels, expected: Pixels| (actual - expected).abs() < px(0.01);
+
+        assert_eq!(space_at(px(0.)), px(0.), "no height, no rows to move");
+        assert_eq!(
+            space_at(line_height * 0.5),
+            px(0.),
+            "shorter than a row: the one row stays at the top"
+        );
+        let whole = space_at(line_height * 5.);
+        assert!(
+            close(whole, px(0.)),
+            "whole rows leave nothing, got {whole:?}"
+        );
+        let part = space_at(line_height * 5.6);
+        assert!(
+            close(part, line_height * 0.6),
+            "the part row is what is left, got {part:?}"
+        );
     }
 }

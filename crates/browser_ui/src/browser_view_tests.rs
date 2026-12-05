@@ -932,3 +932,122 @@ async fn browser_settings_default_to_forwarding_remote_localhost(cx: &mut TestAp
     });
     assert!(!cx.update(|_, cx| cx.global::<InIdeBrowser>().forward_remote_localhost));
 }
+
+fn set_ui_font_size(cx: &mut VisualTestContext, size: f32) {
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(settings::FontSize(size));
+            });
+        });
+    });
+}
+
+#[gpui::test]
+async fn the_toolbar_is_44_high_with_a_30_high_address_field(cx: &mut TestAppContext) {
+    let _log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    set_ui_font_size(cx, 16.);
+    add_tab(&workspace, "about:blank", cx);
+
+    let toolbar = cx
+        .debug_bounds("browser-toolbar")
+        .expect("the browser draws its toolbar");
+    let address = cx
+        .debug_bounds("browser-address")
+        .expect("and its address field");
+    assert_eq!(toolbar.size.height, gpui::px(44.));
+    assert_eq!(address.size.height, gpui::px(30.));
+}
+
+#[gpui::test]
+async fn the_address_field_grows_with_the_ui_font_size(cx: &mut TestAppContext) {
+    let _log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    set_ui_font_size(cx, 20.);
+    add_tab(&workspace, "about:blank", cx);
+
+    let address = cx
+        .debug_bounds("browser-address")
+        .expect("the browser draws its address field");
+    assert_eq!(
+        address.size.height,
+        gpui::px(37.5),
+        "30px at the design's 16px UI font, in rems"
+    );
+}
+
+#[gpui::test]
+async fn a_new_tab_shows_a_44_pixel_icon_tile(cx: &mut TestAppContext) {
+    let _log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    add_tab(&workspace, "about:blank", cx);
+
+    let tile = cx
+        .debug_bounds("browser-new-tab-tile")
+        .expect("a blank tab draws the new-tab page");
+    assert_eq!(tile.size, gpui::size(gpui::px(44.), gpui::px(44.)));
+}
+
+#[gpui::test]
+async fn a_blank_tab_hides_its_web_view_until_it_has_an_address(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "about:blank", cx);
+
+    assert!(!view.read_with(cx, |view, _| view.shows_page()));
+    assert_eq!(log.borrow().visible, Some(false));
+
+    view.update_in(cx, |view, window, cx| {
+        view.navigate("https://example.com".into(), window, cx)
+    });
+    cx.run_until_parked();
+
+    assert!(view.read_with(cx, |view, _| view.shows_page()));
+    assert_eq!(log.borrow().visible, Some(true));
+}
+
+#[gpui::test]
+async fn a_page_rebuilt_for_another_user_agent_on_a_blank_tab_stays_hidden(
+    cx: &mut TestAppContext,
+) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "about:blank", cx);
+    assert_eq!(log.borrow().visible, Some(false));
+    // The log keeps the last answer of any page, so the old page's would stand in
+    // for the new one's.
+    log.borrow_mut().visible = None;
+
+    view.update_in(cx, |view, window, cx| {
+        view.set_viewport(
+            crate::browser_viewport::ViewportPreset::Iphone15,
+            window,
+            cx,
+        )
+    });
+
+    assert_eq!(log.borrow().created.len(), 2, "the page was made again");
+    assert_eq!(
+        log.borrow().visible,
+        Some(false),
+        "a blank tab's new web view must not sit in front of the new-tab page"
+    );
+}
+
+#[gpui::test]
+async fn a_page_made_by_navigating_to_a_blank_address_starts_hidden(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://example.test", cx);
+    view.update(cx, |view, cx| view.release_page(cx));
+    assert!(!view.read_with(cx, |view, _| view.has_live_page()));
+    log.borrow_mut().visible = None;
+
+    view.update_in(cx, |view, window, cx| {
+        view.navigate("about:blank".into(), window, cx)
+    });
+
+    assert_eq!(log.borrow().created.len(), 2, "navigating made a page");
+    assert_eq!(log.borrow().visible, Some(false));
+}

@@ -14,6 +14,10 @@ pub enum LabelSize {
     Small,
     /// The extra small size of a label.
     XSmall,
+    /// The size of a list or tree row label.
+    Row,
+    /// The size of a caption label: status bar text, descriptions, footnotes.
+    Caption,
     /// An arbitrary custom size specified in rems.
     Custom(Rems),
 }
@@ -64,6 +68,10 @@ pub trait LabelCommon {
 
     /// Sets the font to the buffer's
     fn buffer_font(self, cx: &App) -> Self;
+
+    /// Sets the font to the one the Docker and Database views use for their
+    /// monospace text: the `data_tools` font setting, else the terminal's.
+    fn data_font(self, cx: &App) -> Self;
 
     /// Styles the label to look like inline code.
     fn inline_code(self, cx: &App) -> Self;
@@ -195,6 +203,13 @@ impl LabelCommon for LabelLike {
         self
     }
 
+    fn data_font(mut self, cx: &App) -> Self {
+        let font = theme::theme_settings(cx).data_font(cx).clone();
+        self.weight = Some(font.weight);
+        self.base = self.base.font(font);
+        self
+    }
+
     fn inline_code(mut self, cx: &App) -> Self {
         self.base = self
             .base
@@ -225,6 +240,8 @@ impl RenderOnce for LabelLike {
                 LabelSize::Default => this.text_ui(cx),
                 LabelSize::Small => this.text_ui_sm(cx),
                 LabelSize::XSmall => this.text_ui_xs(cx),
+                LabelSize::Row => this.text_ui_size(TextSize::Row, cx),
+                LabelSize::Caption => this.text_ui_size(TextSize::Caption, cx),
                 LabelSize::Custom(size) => this.text_size(size),
             })
             .when(self.line_height_style == LineHeightStyle::UiLabel, |this| {

@@ -4,10 +4,7 @@ use agent_sessions::{
     wire::WireDeleteOutcome,
 };
 use anyhow::Context as _;
-use gpui::{
-    App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, Entity, SharedString, Task,
-    Window,
-};
+use gpui::{App, AppContext as _, ClipboardItem, Context, Entity, SharedString, Task, Window};
 use project::agent_session_host::{AgentSessionHost, CommandDeleteOutcome, run_command_delete};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -277,11 +274,20 @@ pub(crate) fn running_in_tabs<'a>(
         .count()
 }
 
-/// Closes the tabs that have any of `sessions` open, once a delete is confirmed.
-pub(crate) fn close_session_tabs<'a>(
+/// How long a delete waits for the agents of the sessions it takes to exit.
+const AGENT_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Closes the tabs that have any of `sessions` open, once a delete is
+/// confirmed, and waits for their agents to exit: `true` once none is running,
+/// `false` when one outlived [`AGENT_EXIT_WAIT`].
+///
+/// Waited for because a CLI that is still shutting down writes its last lines
+/// after the tab is gone, and a write landing after the delete puts the
+/// session back -- a Copilot or Claude transcript reappears in the list.
+pub fn close_session_tabs_and_wait<'a>(
     sessions: impl IntoIterator<Item = (AgentKind, &'a Arc<str>)>,
     cx: &mut App,
-) {
+) -> Task<bool> {
     let sessions = sessions
         .into_iter()
         .map(|(agent, id)| {
@@ -291,7 +297,144 @@ pub(crate) fn close_session_tabs<'a>(
             )
         })
         .collect();
+    let views = crate::agent_tabs::tabs_with(&sessions, cx);
+    let exited = stop_agent_tabs_and_wait(&views, cx);
     crate::agent_tabs::close_tabs(&sessions, cx);
+    exited
+}
+
+/// Ends the agent CLI of each of `views` and waits for every one to exit:
+/// `true` once none is running, `false` when one outlived
+/// [`AGENT_EXIT_WAIT`]. The tabs stay open; closing them is the caller's.
+///
+/// For a caller that finds the tabs itself -- removing a checkout takes every
+/// agent tab rooted in it, tracked or not.
+pub fn stop_agent_tabs_and_wait(views: &[Entity<AgentView>], cx: &mut App) -> Task<bool> {
+    // Ended before the tabs close, so a tab still on screen does not react to
+    // its CLI's exit by starting a shell.
+    let stopping = views
+        .iter()
+        .filter_map(|view| crate::agent_tabs::stop_for_delete(view, cx))
+        .collect();
+    crate::agent_tabs::wait_for_exit(stopping, AGENT_EXIT_WAIT, cx)
+}
+
+/// Says that a delete took nothing because an agent it waited on is still
+/// running.
+fn notify_agent_still_running(
+    workspace: &gpui::WeakEntity<workspace::Workspace>,
+    cx: &mut impl gpui::AppContext,
+) {
+    workspace
+        .update(cx, |workspace, cx| {
+            workspace.show_notification(NotificationId::unique::<AgentStillRunning>(), cx, |cx| {
+                cx.new(|cx| {
+                    workspace::notifications::simple_message_notification::MessageNotification::new(
+                        "An agent running a session you are deleting is still running, \
+                             so nothing was deleted. Close it and try again.",
+                        cx,
+                    )
+                })
+            });
+        })
+        .log_err();
+}
+
+/// The sessions a delete is under way for, from its confirmation to its end
+/// whatever the outcome; a second delete of one of them is refused quietly.
+#[derive(Default)]
+struct PendingDeletes(HashSet<Arc<str>>);
+
+impl gpui::Global for PendingDeletes {}
+
+fn delete_pending(id: &Arc<str>, cx: &App) -> bool {
+    cx.try_global::<PendingDeletes>()
+        .is_some_and(|pending| pending.0.contains(id))
+}
+
+/// Marks `ids` as being deleted until `delete` ends, however it ends.
+fn hold_while_deleting(ids: Vec<Arc<str>>, delete: Task<()>, cx: &mut App) {
+    cx.default_global::<PendingDeletes>()
+        .0
+        .extend(ids.iter().cloned());
+    cx.spawn(async move |cx| {
+        delete.await;
+        cx.update(|cx| {
+            let pending = &mut cx.default_global::<PendingDeletes>().0;
+            for id in &ids {
+                pending.remove(id);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Whether a running tab that follows no session it can name may be writing
+/// `session`, so deleting it now could lose the race with that tab's CLI: the
+/// file trashed under it is written again, or the store row comes back.
+///
+/// For a store, any such tab of the agent in the same project; for files, any
+/// in the session's folder. A tab whose project or folder is unknown counts.
+fn untracked_tab_in_the_way(
+    project: gpui::EntityId,
+    session: &SessionSummary,
+    deletion: &Deletion,
+    cx: &App,
+) -> bool {
+    if !matches!(deletion, Deletion::Store | Deletion::Trash(_)) {
+        return false;
+    }
+    let agent = project::AgentId::new(session.agent.builtin_agent_id());
+    crate::agent_tabs::running_untracked_tabs(&agent, cx)
+        .iter()
+        .any(|tab| match deletion {
+            Deletion::Store => tab.project.is_none_or(|tab_project| tab_project == project),
+            _ => tab.folder.as_deref().is_none_or(|folder| {
+                folder.starts_with(&session.cwd) || session.cwd.starts_with(folder)
+            }),
+        })
+}
+
+/// Type tag for the toast a delete raises when an untracked tab may be
+/// writing what it would take.
+pub(crate) struct UntrackedTabRunning;
+
+fn notify_untracked_tab_running(workspace: &Entity<workspace::Workspace>, cx: &mut App) {
+    workspace.update(cx, |workspace, cx| {
+        show_message(
+            workspace,
+            (
+                NotificationId::unique::<UntrackedTabRunning>(),
+                "An agent tab Zode cannot match to a session is running here and may be \
+                 writing what this delete would take, so nothing was deleted. Close that \
+                 tab first, then delete."
+                    .into(),
+            ),
+            cx,
+        )
+    });
+}
+
+/// Type tag for the toast a checkout removal raises when it kept the
+/// checkout's sessions because an agent there had not exited.
+struct CheckoutSessionsKept;
+
+/// Says that a checkout went but its sessions stayed, because an agent
+/// running one of them outlived the wait: a session deleted under a CLI that
+/// is still writing comes back.
+pub fn notify_checkout_sessions_kept(workspace: &Entity<workspace::Workspace>, cx: &mut App) {
+    workspace.update(cx, |workspace, cx| {
+        show_message(
+            workspace,
+            (
+                NotificationId::unique::<CheckoutSessionsKept>(),
+                "The checkout was removed, but an agent running in it has not exited yet, \
+                 so its sessions were kept. Delete them from the history once it has."
+                    .into(),
+            ),
+            cx,
+        )
+    });
 }
 
 /// `detail` with the note about open tabs added when there is one.
@@ -318,13 +461,47 @@ pub fn delete_session(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let provider = agent_sessions::provider_for(session.agent);
+    delete_session_with(workspace, session, provider, window, cx);
+}
+
+/// [`delete_session`] through `provider`, which answers for this machine's
+/// store of the session's agent.
+pub(crate) fn delete_session_with(
+    workspace: &Entity<workspace::Workspace>,
+    session: &SessionSummary,
+    provider: Arc<dyn SessionProvider>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !provider.offers_delete() || delete_pending(&session.id, cx) {
+        return;
+    }
     // The paths a provider here names are this machine's, and `project.fs()`
     // of a remote project is this machine's too: a delete here would take a
     // local transcript that merely shares a path with the remote one. A remote
     // project's sessions are deleted by its host, and a collaboration guest's
     // by nobody.
-    match session_host(workspace, cx) {
-        Some(AgentSessionHost::Local(_)) => {}
+    let deleting = match session_host(workspace, cx) {
+        Some(AgentSessionHost::Local(_)) => {
+            let deletion = provider.deletion(session);
+            let project = workspace.read(cx).project().entity_id();
+            if untracked_tab_in_the_way(project, session, &deletion, cx) {
+                notify_untracked_tab_running(workspace, cx);
+                return;
+            }
+            match deletion {
+                Deletion::Nothing => {
+                    offer_to_drop_the_row(crate::SessionStore::global(cx), session, window, cx);
+                    return;
+                }
+                Deletion::Trash(paths) => delete_via_trash(workspace, session, paths, window, cx),
+                Deletion::Command(command) => {
+                    delete_via_command(workspace, provider, session, command, window, cx)
+                }
+                Deletion::Store => delete_via_store(workspace, provider, session, window, cx),
+            }
+        }
         Some(AgentSessionHost::Remote(remote)) => {
             let project = workspace.read(cx).project().clone();
             let store = crate::SessionStore::for_project(&project, cx);
@@ -335,24 +512,72 @@ pub fn delete_session(
                 move |agent, id, cx| remote.delete(agent, &id, cx),
                 window,
                 cx,
-            );
-            return;
+            )
         }
         None => {
             notify_shared_delete_refused(workspace, cx);
             return;
         }
-    }
-    let provider = agent_sessions::provider_for(session.agent);
-    match provider.deletion(session) {
-        Deletion::Nothing => {
-            offer_to_drop_the_row(crate::SessionStore::global(cx), session, window, cx)
+    };
+    hold_while_deleting(vec![session.id.clone()], deleting, cx);
+}
+
+/// The `Store` half of [`delete_session`]: the provider removes the session
+/// from the agent's own store, off the foreground. Not recoverable -- the
+/// prompt says so. The row is forgotten only once the store let go of it; a
+/// refusal keeps it and says why.
+fn delete_via_store(
+    workspace: &Entity<workspace::Workspace>,
+    provider: Arc<dyn SessionProvider>,
+    session: &SessionSummary,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<()> {
+    let agent = session.agent;
+    let agent_label = agent.label();
+    let detail = with_running_note(
+        format!(
+            "{}\n\n{agent_label} keeps this session in its own store and has no command \
+             that deletes it, so Zode removes it there: its entry in the list and its \
+             own files, with the subagent conversations it ran. This cannot be undone.",
+            session.title
+        ),
+        running_in_tabs_note(running_in_tabs([(session.agent, &session.id)], cx), 1),
+    );
+    let prompt = window.prompt(
+        gpui::PromptLevel::Warning,
+        "Delete this session?",
+        Some(&detail),
+        &["Delete", "Cancel"],
+        cx,
+    );
+
+    let workspace_weak = workspace.downgrade();
+    let store = crate::SessionStore::global(cx);
+    let id = session.id.clone();
+    cx.spawn(async move |cx| {
+        if prompt.await.ok() != Some(0) {
+            return;
         }
-        Deletion::Trash(paths) => delete_via_trash(workspace, session, paths, window, cx),
-        Deletion::Command(command) => {
-            delete_via_command(workspace, provider, session, command, window, cx)
+        let stopped = cx.update(|cx| close_session_tabs_and_wait([(agent, &id)], cx));
+        if !stopped.await {
+            notify_agent_still_running(&workspace_weak, cx);
+            return;
         }
-    }
+        let removed = cx
+            .background_spawn({
+                let id = id.clone();
+                async move { provider.remove_from_store(&id) }
+            })
+            .await;
+        match removed {
+            Ok(()) => store.update(cx, |store, cx| store.forget(&id, cx)),
+            Err(error) => {
+                log::warn!("deleting {agent_label} session {id} failed: {error:#}");
+                notify_delete_failed(&workspace_weak, agent_label, &id, &format!("{error:#}"), cx);
+            }
+        }
+    })
 }
 
 /// The `Trash` half of [`delete_session`]: moves every path to the OS trash and
@@ -371,7 +596,7 @@ fn delete_via_trash(
     paths: Vec<PathBuf>,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> Task<()> {
     let fs = workspace.read(cx).project().read(cx).fs().clone();
 
     let detail = with_running_note(
@@ -396,14 +621,19 @@ fn delete_via_trash(
     );
 
     let store = crate::SessionStore::global(cx);
+    let workspace_weak = workspace.downgrade();
     let id = session.id.clone();
     let agent = session.agent;
     cx.spawn(async move |cx| {
         if prompt.await.ok() != Some(0) {
             return;
         }
-        cx.update(|cx| close_session_tabs([(agent, &id)], cx));
-        let mut every_path_gone = true;
+        let stopped = cx.update(|cx| close_session_tabs_and_wait([(agent, &id)], cx));
+        if !stopped.await {
+            notify_agent_still_running(&workspace_weak, cx);
+            return;
+        }
+        let mut failures = Vec::new();
         for path in paths {
             if !path.exists() {
                 continue;
@@ -416,22 +646,25 @@ fn delete_via_trash(
                         ignore_if_not_exists: true,
                     },
                 )
-                .await
-                .log_err();
-            if trashed.is_none() {
-                every_path_gone = false;
+                .await;
+            if let Err(error) = trashed {
+                log::warn!("trashing {} failed: {error:#}", path.display());
+                failures.push(format!("{}: {error:#}", path.display()));
             }
         }
         // Drop the entry rather than re-sweeping: the delete already knows
         // exactly what it removed, and a sweep would open every other
         // transcript on disk to learn one fact it was told. But only once
         // every path really went (H7) -- a row must not outlive the one thing
-        // that was tracking it.
-        if every_path_gone {
+        // that was tracking it. A row that stays says why: left alone, it
+        // reads as a Delete button that does nothing.
+        if failures.is_empty() {
             store.update(cx, |store, cx| store.forget(&id, cx));
+        } else {
+            let message = format!("could not move to the trash: {}", failures.join("; "));
+            notify_delete_failed(&workspace_weak, agent.label(), &id, &message, cx);
         }
     })
-    .detach();
 }
 
 /// The `Command` half of [`delete_session`]. Not recoverable -- the prompt says
@@ -445,7 +678,7 @@ fn delete_via_command(
     command: AgentCommand,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> Task<()> {
     let agent = session.agent;
     let agent_label = agent.label();
     let detail = with_running_note(
@@ -476,49 +709,51 @@ fn delete_via_command(
     let id = session.id.clone();
     let title = session.title.clone();
 
-    window
-        .spawn(cx, async move |cx| {
-            if prompt.await.ok() != Some(0) {
-                return;
+    window.spawn(cx, async move |cx| {
+        if prompt.await.ok() != Some(0) {
+            return;
+        }
+        let Ok(stopped) = cx.update(|_, cx| close_session_tabs_and_wait([(agent, &id)], cx)) else {
+            return;
+        };
+        if !stopped.await {
+            notify_agent_still_running(&workspace_weak, cx);
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        let outcome =
+            run_command_delete(&provider, &agent_store, &executor, agent, &id, &command, cx).await;
+        match outcome {
+            CommandDeleteOutcome::Gone => {
+                store.update(cx, |store, cx| store.forget(&id, cx));
             }
-            cx.update(|_, cx| close_session_tabs([(agent, &id)], cx))
-                .log_err();
-            let executor = cx.background_executor().clone();
-            let outcome =
-                run_command_delete(&provider, &agent_store, &executor, agent, &id, &command, cx)
-                    .await;
-            match outcome {
-                CommandDeleteOutcome::Gone => {
-                    store.update(cx, |store, cx| store.forget(&id, cx));
-                }
-                CommandDeleteOutcome::BinaryMissing(missing) => {
-                    let binary = missing.binary;
-                    let detail = format!(
-                        "{title}\n\n`{binary}` was not found on this machine, so \
+            CommandDeleteOutcome::BinaryMissing(missing) => {
+                let binary = missing.binary;
+                let detail = format!(
+                    "{title}\n\n`{binary}` was not found on this machine, so \
                          {agent_label} cannot be asked to remove this session from its \
                          own store. Zode cannot delete it without {binary}.\n\nRemoving \
                          it here only takes it off this list. It does not touch \
                          {agent_label}'s own store, so the row comes back if \
                          {agent_label} still lists the session.",
-                    );
-                    let title_text = format!("{binary} is not installed");
-                    let follow_up = cx.prompt(
-                        gpui::PromptLevel::Warning,
-                        &title_text,
-                        Some(&detail),
-                        &["Remove From List", "Cancel"],
-                    );
-                    if follow_up.await.ok() != Some(0) {
-                        return;
-                    }
-                    store.update(cx, |store, cx| store.forget(&id, cx));
+                );
+                let title_text = format!("{binary} is not installed");
+                let follow_up = cx.prompt(
+                    gpui::PromptLevel::Warning,
+                    &title_text,
+                    Some(&detail),
+                    &["Remove From List", "Cancel"],
+                );
+                if follow_up.await.ok() != Some(0) {
+                    return;
                 }
-                CommandDeleteOutcome::Failed(message) => {
-                    notify_command_delete_failed(&workspace_weak, agent_label, &id, &message, cx);
-                }
+                store.update(cx, |store, cx| store.forget(&id, cx));
             }
-        })
-        .detach();
+            CommandDeleteOutcome::Failed(message) => {
+                notify_delete_failed(&workspace_weak, agent_label, &id, &message, cx);
+            }
+        }
+    })
 }
 
 /// Where `workspace`'s project keeps its sessions; `None` for a collaboration
@@ -527,15 +762,21 @@ fn session_host(workspace: &Entity<workspace::Workspace>, cx: &App) -> Option<Ag
     workspace.read(cx).project().read(cx).agent_session_host(cx)
 }
 
+/// Whether a delete is on offer for `session`'s agent at all. A store that
+/// cannot honour one disables the control rather than offering it.
+pub(crate) fn session_offers_delete(session: &SessionSummary) -> bool {
+    agent_sessions::provider_for(session.agent).offers_delete()
+}
+
 /// What a delete on a remote host will do, as far as the confirmation can say
-/// before asking it: opencode keeps its sessions in a database only its CLI
-/// may write, so its delete cannot be undone; every other store's files go to
-/// the host's trash.
+/// before asking it: opencode's and Antigravity's sessions are removed from
+/// their own stores, so their delete cannot be undone; every other store's
+/// files go to the host's trash.
 ///
 /// Decided by agent rather than by the provider's own `deletion`, which would
 /// read this machine's disk for a session that is not on it.
-fn deletes_through_cli(agent: AgentKind) -> bool {
-    matches!(agent, AgentKind::OpenCode)
+fn deletes_for_good(agent: AgentKind) -> bool {
+    matches!(agent, AgentKind::OpenCode | AgentKind::Antigravity)
 }
 
 /// The body of a remote delete's confirmation, and its confirm button.
@@ -545,11 +786,16 @@ fn deletes_through_cli(agent: AgentKind) -> bool {
 /// beside it, and Copilot's whole session folder.
 pub(crate) fn remote_delete_prompt(session: &SessionSummary) -> (String, &'static str) {
     let agent_label = session.agent.label();
-    if deletes_through_cli(session.agent) {
+    if deletes_for_good(session.agent) {
+        let how = if matches!(session.agent, AgentKind::OpenCode) {
+            format!("asks {agent_label} there to remove it")
+        } else {
+            "removes it there".to_string()
+        };
         return (
             format!(
                 "{agent_label}'s own store on the remote host holds this session. Deleting \
-                 it asks {agent_label} there to remove it. This cannot be undone."
+                 it {how}. This cannot be undone."
             ),
             "Delete",
         );
@@ -591,7 +837,7 @@ pub(crate) fn delete_on_remote_host(
     + 'static,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> Task<()> {
     let agent_label = session.agent.label();
     let (body, confirm) = remote_delete_prompt(session);
     let detail = with_running_note(
@@ -610,75 +856,76 @@ pub(crate) fn delete_on_remote_host(
     let agent = session.agent;
     let id = session.id.clone();
     let title = session.title.clone();
-    window
-        .spawn(cx, async move |cx| {
-            if prompt.await.ok() != Some(0) {
-                return;
+    window.spawn(cx, async move |cx| {
+        if prompt.await.ok() != Some(0) {
+            return;
+        }
+        let Ok(stopped) = cx.update(|_, cx| close_session_tabs_and_wait([(agent, &id)], cx)) else {
+            return;
+        };
+        if !stopped.await {
+            notify_agent_still_running(&workspace_weak, cx);
+            return;
+        }
+        let outcome = match cx.update(|_, cx| delete(agent, id.clone(), cx)) {
+            Ok(deleting) => deleting.await,
+            Err(error) => Err(error),
+        };
+        match outcome {
+            Ok(WireDeleteOutcome::Gone) => {
+                store.update(cx, |store, cx| store.forget(&id, cx));
             }
-            cx.update(|_, cx| close_session_tabs([(agent, &id)], cx))
-                .log_err();
-            let outcome = match cx.update(|_, cx| delete(agent, id.clone(), cx)) {
-                Ok(deleting) => deleting.await,
-                Err(error) => Err(error),
-            };
-            match outcome {
-                Ok(WireDeleteOutcome::Gone) => {
+            Ok(WireDeleteOutcome::NothingToDelete) => {
+                let detail = nothing_left_detail(&title, agent_label, "on the remote host");
+                let follow_up = cx.prompt(
+                    gpui::PromptLevel::Info,
+                    NOTHING_LEFT_TITLE,
+                    Some(&detail),
+                    &["Remove From List", "Cancel"],
+                );
+                if follow_up.await.ok() == Some(0) {
                     store.update(cx, |store, cx| store.forget(&id, cx));
                 }
-                Ok(WireDeleteOutcome::NothingToDelete) => {
-                    let detail = nothing_left_detail(&title, agent_label, "on the remote host");
-                    let follow_up = cx.prompt(
-                        gpui::PromptLevel::Info,
-                        NOTHING_LEFT_TITLE,
-                        Some(&detail),
-                        &["Remove From List", "Cancel"],
-                    );
-                    if follow_up.await.ok() == Some(0) {
-                        store.update(cx, |store, cx| store.forget(&id, cx));
-                    }
-                }
-                Ok(WireDeleteOutcome::BinaryMissing { binary }) => {
-                    let message = format!(
-                        "`{binary}` is not installed on the remote host, so {agent_label} \
-                         cannot be asked to remove it"
-                    );
-                    notify_command_delete_failed(&workspace_weak, agent_label, &id, &message, cx);
-                }
-                Ok(WireDeleteOutcome::Failed { message }) => {
-                    notify_command_delete_failed(&workspace_weak, agent_label, &id, &message, cx);
-                }
-                Err(error) => {
-                    notify_command_delete_failed(
-                        &workspace_weak,
-                        agent_label,
-                        &id,
-                        &format!("{error:#}"),
-                        cx,
-                    );
-                }
             }
-        })
-        .detach();
+            Ok(WireDeleteOutcome::BinaryMissing { binary }) => {
+                let message = format!(
+                    "`{binary}` is not installed on the remote host, so {agent_label} \
+                         cannot be asked to remove it"
+                );
+                notify_delete_failed(&workspace_weak, agent_label, &id, &message, cx);
+            }
+            Ok(WireDeleteOutcome::Failed { message }) => {
+                notify_delete_failed(&workspace_weak, agent_label, &id, &message, cx);
+            }
+            Err(error) => {
+                notify_delete_failed(&workspace_weak, agent_label, &id, &format!("{error:#}"), cx);
+            }
+        }
+    })
 }
 
-/// Type tag for the failed-command-delete toast. Paired with the session id it
-/// gives one notification per session, so deleting the same session twice
-/// refreshes one toast rather than stacking a second copy -- the idiom
+/// Type tag for the failed-delete toast. Paired with the session id it gives
+/// one notification per session, so deleting the same session twice refreshes
+/// one toast rather than stacking a second copy -- the idiom
 /// `missing_binary::notify` already uses.
-struct CommandDeleteFailed;
+pub(crate) struct DeleteFailed;
 
-fn notify_command_delete_failed(
+/// Type tag for the toast a delete raises when an agent it waited on is still
+/// running.
+pub(crate) struct AgentStillRunning;
+
+fn notify_delete_failed(
     workspace: &gpui::WeakEntity<workspace::Workspace>,
     agent_label: &'static str,
     id: &Arc<str>,
     message: &str,
-    cx: &mut AsyncWindowContext,
+    cx: &mut impl gpui::AppContext,
 ) {
     let text = format!("Deleting the {agent_label} session failed: {message}");
     workspace
         .update(cx, |workspace, cx| {
             workspace.show_notification(
-                NotificationId::composite::<CommandDeleteFailed>(id.clone()),
+                NotificationId::composite::<DeleteFailed>(id.clone()),
                 cx,
                 |cx| {
                     cx.new(|cx| {
@@ -792,15 +1039,16 @@ impl DeleteAll {
             .count()
     }
 
-    /// How many targets go through their agent's own CLI and cannot be
-    /// recovered. The bulk prompt has to say so whenever this is not zero.
+    /// How many targets are removed from their agent's own store, by its CLI
+    /// or by its provider, and cannot be recovered. The bulk prompt has to say
+    /// so whenever this is not zero.
     pub fn commanded(&self) -> usize {
         self.targets
             .iter()
             .filter(|target| {
                 matches!(
                     target.deletion,
-                    TargetDeletion::Here(Deletion::Command(_))
+                    TargetDeletion::Here(Deletion::Command(_) | Deletion::Store)
                         | TargetDeletion::OnHost(HostDeletion::Command)
                 )
             })
@@ -1056,7 +1304,7 @@ pub fn execute_session_deletion(
     if project.read(cx).is_local() {
         let fs = project.read(cx).fs().clone();
         let agent_store = project.read(cx).agent_server_store().clone();
-        return sweep_session_deletion(fs, agent_store, targets, cx);
+        return sweep_session_deletion(fs, agent_store, targets, agent_sessions::provider_for, cx);
     }
     let Some(remote) = project.read(cx).remote_session_host(cx) else {
         notify_shared_delete_refused(workspace, cx);
@@ -1197,7 +1445,7 @@ pub(crate) fn sweep_on_remote_host(
 /// not a transcript is; the host finds it. Claude's and Codex's stores own
 /// nothing without their transcript.
 fn remote_deletion_preview(session: &SessionSummary) -> Option<HostDeletion> {
-    if deletes_through_cli(session.agent) {
+    if deletes_for_good(session.agent) {
         return Some(HostDeletion::Command);
     }
     match (session.agent, &session.log_path) {
@@ -1212,6 +1460,7 @@ pub(crate) fn sweep_session_deletion(
     fs: Arc<dyn fs::Fs>,
     agent_store: Entity<project::AgentServerStore>,
     targets: Vec<DeleteTarget>,
+    provider_for: impl Fn(AgentKind) -> Arc<dyn SessionProvider> + 'static,
     cx: &mut App,
 ) -> Task<()> {
     let store = crate::SessionStore::global(cx);
@@ -1255,8 +1504,25 @@ pub(crate) fn sweep_session_deletion(
                         forget.insert(target.id);
                     }
                 }
+                TargetDeletion::Here(Deletion::Store) => {
+                    let provider = provider_for(target.agent);
+                    let removed = executor
+                        .spawn({
+                            let id = target.id.clone();
+                            async move { provider.remove_from_store(&id) }
+                        })
+                        .await;
+                    match removed {
+                        Ok(()) => {
+                            forget.insert(target.id);
+                        }
+                        Err(error) => {
+                            log::warn!("bulk delete: session {} failed: {error:#}", target.id);
+                        }
+                    }
+                }
                 TargetDeletion::Here(Deletion::Command(command)) => {
-                    let provider = agent_sessions::provider_for(target.agent);
+                    let provider = provider_for(target.agent);
                     let outcome = run_command_delete(
                         &provider,
                         &agent_store,
@@ -1444,17 +1710,30 @@ impl AgentHistoryPanel {
         };
 
         let roots = self.project_roots(cx);
-        let in_project = sessions_in_project(self.sessions(cx), &roots);
+        // A session another delete is already taking is left to that one.
+        let in_project = sessions_in_project(self.sessions(cx), &roots)
+            .filter(|session| !delete_pending(&session.id, cx));
         let plan = if remote {
             DeleteAll::on_host(in_project)
         } else {
-            plan_delete_all(in_project.map(|session| {
-                let deletion = self
-                    .provider_for(session)
-                    .map(|provider| provider.deletion(session))
-                    .unwrap_or(Deletion::Nothing);
-                (session, deletion)
-            }))
+            let scoped: Vec<(&SessionSummary, Deletion)> = in_project
+                .map(|session| {
+                    let deletion = self
+                        .provider_for(session)
+                        .map(|provider| provider.deletion(session))
+                        .unwrap_or(Deletion::Nothing);
+                    (session, deletion)
+                })
+                .collect();
+            let project = workspace.read(cx).project().entity_id();
+            if scoped
+                .iter()
+                .any(|(session, deletion)| untracked_tab_in_the_way(project, session, deletion, cx))
+            {
+                notify_untracked_tab_running(&workspace, cx);
+                return;
+            }
+            plan_delete_all(scoped)
         };
 
         // The truthful half of the empty rule. The button is already disabled
@@ -1525,17 +1804,37 @@ impl AgentHistoryPanel {
         );
 
         let targets = plan.targets;
+        let ids = targets.iter().map(|target| target.id.clone()).collect();
 
-        cx.spawn(async move |this, cx| {
+        let deleting = cx.spawn(async move |this, cx| {
             if prompt.await.ok() != Some(0) {
                 return;
             }
-            cx.update(|cx| {
-                close_session_tabs(targets.iter().map(|target| (target.agent, &target.id)), cx)
+            if this
+                .update(cx, |this, cx| {
+                    this.deleting = true;
+                    cx.notify();
+                })
+                .is_err()
+            {
+                return;
+            }
+            let stopped = cx.update(|cx| {
+                close_session_tabs_and_wait(
+                    targets.iter().map(|target| (target.agent, &target.id)),
+                    cx,
+                )
             });
-            let deletion = this.update(cx, |this, cx| {
-                this.deleting = true;
-                cx.notify();
+            if !stopped.await {
+                notify_agent_still_running(&workspace.downgrade(), cx);
+                this.update(cx, |this, cx| {
+                    this.deleting = false;
+                    cx.notify();
+                })
+                .ok();
+                return;
+            }
+            let deletion = this.update(cx, |_, cx| {
                 execute_session_deletion(&workspace, targets, cx)
             });
             let Ok(deletion) = deletion else {
@@ -1549,8 +1848,8 @@ impl AgentHistoryPanel {
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        });
+        hold_while_deleting(ids, deleting, cx);
     }
 
     /// Whether a fork is on offer for this session's agent. Claude has
@@ -1598,6 +1897,20 @@ mod tests {
             updated_at: SystemTime::UNIX_EPOCH,
             log_path: None,
             log_bytes,
+        }
+    }
+
+    #[test]
+    fn only_an_agent_with_a_way_to_delete_offers_it() {
+        let cwd = std::env::temp_dir();
+        for agent in [
+            AgentKind::Claude,
+            AgentKind::Codex,
+            AgentKind::Copilot,
+            AgentKind::OpenCode,
+            AgentKind::Antigravity,
+        ] {
+            assert!(session_offers_delete(&session_of(agent, &cwd)), "{agent:?}");
         }
     }
 
@@ -1831,6 +2144,28 @@ mod tests {
         );
     }
 
+    /// A store the provider removes from cannot be undone either, so it counts
+    /// with the commands, never with the trash.
+    #[test]
+    fn a_store_target_counts_as_irreversible() {
+        let trash_only = session("t", "/root", 10);
+        let stored = SessionSummary {
+            agent: AgentKind::Antigravity,
+            ..session("s", "/root", 0)
+        };
+        let plan = plan_delete_all(vec![
+            (
+                &trash_only,
+                Deletion::Trash(vec![PathBuf::from("/logs/t.jsonl")]),
+            ),
+            (&stored, Deletion::Store),
+        ]);
+        assert_eq!(plan.count(), 2);
+        assert_eq!(plan.trashed(), 1);
+        assert_eq!(plan.commanded(), 1);
+        assert_eq!(plan.total_bytes, 10);
+    }
+
     /// The detail is rendered as markdown, and CommonMark turns any line
     /// indented four spaces or more after a blank line into a code block. A
     /// wrapped string literal is exactly how those spaces get in -- the safety
@@ -2044,5 +2379,19 @@ mod tests {
         });
         assert!(opencode.contains("cannot be undone"), "{opencode}");
         assert_eq!(confirm, "Delete");
+
+        let antigravity = SessionSummary {
+            agent: AgentKind::Antigravity,
+            ..session("s", "/home/u/p", 0)
+        };
+        let (body, confirm) = remote_delete_prompt(&antigravity);
+        assert!(body.contains("cannot be undone"), "{body}");
+        assert!(!body.contains("trash"), "{body}");
+        assert_eq!(confirm, "Delete");
+        assert_eq!(
+            remote_deletion_preview(&antigravity),
+            Some(HostDeletion::Command),
+            "a conversation with no transcript still has a store entry to take"
+        );
     }
 }

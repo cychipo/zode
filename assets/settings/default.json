@@ -1,22 +1,23 @@
 {
   "$schema": "zode://schemas/settings",
-  // The name of the Zode theme to use for the UI.
-  //
-  // `mode` is one of:
+  // Zode has two themes, "Zode Light" and "Zode Dark"; nothing else can be
+  // selected or installed, and `theme_overrides` no longer changes their colours.
+  // Choose between them with `mode`:
   // - "system": Use the theme that corresponds to the system's appearance
-  // - "light": Use the theme indicated by the "light" field
-  // - "dark": Use the theme indicated by the "dark" field
+  // - "light": Use "Zode Light"
+  // - "dark": Use "Zode Dark"
   "theme": {
     "mode": "system",
-    "light": "Light 2026",
-    "dark": "Dark 2026",
+    "light": "Zode Light",
+    "dark": "Zode Dark",
   },
   // The file icons are fixed in this build: whatever is named here, and whatever
-  // an extension contributes, resolves to the one shipped icon theme -- see
-  // `ThemeRegistry::get_icon_theme`. The key stays because the settings machinery
-  // resolves it unconditionally and a missing key is a panic at startup, not a
-  // fallback.
-  "icon_theme": "Material Icon Theme",
+  // an extension contributes, resolves to "Zode Icons" -- see
+  // `ThemeRegistry::get_icon_theme`. The set is drawn in a dark and a light
+  // version and the one matching the active theme is used. The key stays because
+  // the settings machinery resolves it unconditionally and a missing key is a
+  // panic at startup, not a fallback.
+  "icon_theme": "Zode Icons",
   // The name of a base set of key bindings to use.
   // This setting can take six values, each named after another
   // text editor:
@@ -42,7 +43,7 @@
     // "calt": false
   },
   // The default font size for text in the editor
-  "buffer_font_size": 10.5,
+  "buffer_font_size": 13,
   // The weight of the editor font in standard CSS units from 100 to 900.
   "buffer_font_weight": 400,
   // Set the buffer's line height.
@@ -55,7 +56,7 @@
   //         "buffer_line_height": {
   //           "custom": 2
   //         },
-  "buffer_line_height": "comfortable",
+  "buffer_line_height": { "custom": 1.75 },
   // The name of a font to use for rendering text in the UI
   // You can set this to ".SystemUIFont" to use the system font
   // ".ZodeSans" also resolves to whatever sans this build ships with,
@@ -73,14 +74,10 @@
   "ui_font_weight": 400,
   // The default font size for text in the UI.
   //
-  // This is the rem base, not the size any label renders at. UI labels are
-  // fractions of it -- `LabelSize::Default` is 0.875rem, `Small` 0.75rem,
-  // `XSmall` 0.625rem -- so a row of text comes out at 0.75x this number.
-  // Setting it to VS Code's own 13px therefore renders rows at 9.75px, a
-  // quarter smaller than the thing it was copied from. 17 is where rows land
-  // on VS Code's 13px exactly; 15 is the chosen middle, putting rows at
-  // 11.25px and small print at 9.4px.
-  "ui_font_size": 15,
+  // This is also the rem base. At 16, 1rem is 16px and UI labels render at
+  // 13, 12 and 11px. Every UI size is a multiple of it, so changing this
+  // scales the whole UI, not only the text.
+  "ui_font_size": 16,
   // How much to fade out unused code.
   "unnecessary_code_fade": 0.3,
   // How opaque the window's backgrounds are: 1 is solid, 0 is see-through.
@@ -109,6 +106,17 @@
   },
   // Buttons left off the rail, by name. Right-click the rail to choose them.
   "hidden_rail_buttons": [],
+  // What a left click on the rail's Agents button opens.
+  "rail_agents": {
+    // Which agent it opens: "last_used", "claude", "codex", "antigravity",
+    // "copilot" or "opencode". An agent taken off the rail falls back to the
+    // one used last.
+    "default_agent": "last_used",
+    // How a new session asks before the agent acts: "normal" keeps the
+    // permission prompts; "without_permission_prompts" skips them, which lets
+    // the agent act without asking. An agent already open is shown as it is.
+    "default_mode": "normal",
+  },
   // Layout mode of the bottom dock. Defaults to "contained"
   //   choices: contained, full, left_aligned, right_aligned
   "bottom_dock_layout": "contained",
@@ -775,7 +783,7 @@
     // Whether to show fold buttons in the gutter.
     "folds": true,
     // Minimum number of characters to reserve space for in the gutter.
-    "min_line_number_digits": 4,
+    "min_line_number_digits": 2,
   },
   "indent_guides": {
     // Whether to show indent guides in the editor.
@@ -889,7 +897,7 @@
     // Whether to show the Devices panel button in the right dock.
     "button": true,
     // Default width of the Devices panel.
-    "default_width": 320,
+    "default_width": 392,
     // Whether simulator and emulator windows follow the project that last
     // booted, ran or showed them: switching projects hides the windows of the
     // project left (they keep running) and brings back those of the project
@@ -909,7 +917,7 @@
     // Whether to hide the gitignore entries in the project panel.
     "hide_gitignore": false,
     // Default width of the project panel.
-    "default_width": 240,
+    "default_width": 440,
     // Spacing between worktree entries in the project panel. Can be 'comfortable' or 'standard'.
     "entry_spacing": "comfortable",
     // Whether to show file icons in the project panel.
@@ -919,7 +927,7 @@
     // Whether to show the git status in the project panel.
     "git_status": true,
     // Amount of indentation for nested items.
-    "indent_size": 20,
+    "indent_size": 16,
     // Whether to reveal it in the project panel automatically,
     // when a corresponding project entry becomes active.
     // Gitignored entries are never auto revealed.
@@ -1086,7 +1094,7 @@
     // own side so its button appears in the rail rather than the status bar.
     "dock": "left",
     // Default width of the git panel.
-    "default_width": 360,
+    "default_width": 430,
     // Style of the git status indicator in the panel.
     //
     // Choices: label_color, icon
@@ -1648,6 +1656,13 @@
     // stops and says so, so a table of unbounded size cannot fill a disk
     "export_row_limit": 1000000,
   },
+  // The Docker and Database views
+  "data_tools": {
+    // The font family of their monospace text: result cells, the SQL box,
+    // image names, ports, inspect values and logs. null uses the terminal's
+    // font family, and the buffer's when that is not set either
+    "font_family": null,
+  },
   // Settings specific to journaling
   "journal": {
     // The path of the directory where journal entries are stored
@@ -1827,7 +1842,7 @@
     //         "line_height": {
     //           "custom": 2
     //         },
-    "line_height": "standard",
+    "line_height": { "custom": 1.6 },
     // Activate the python virtual environment, if one is found, in the
     // terminal's working directory (as resolved by the working_directory
     // setting). Set this to "off" to disable this behavior.
@@ -1872,12 +1887,16 @@
     },
     // Set the terminal's font size. If this option is not included,
     // the terminal will default to matching the buffer's font size.
-    // "font_size": 15,
+    "font_size": 12,
     // Set the terminal's font family. Omitting this makes the terminal match
-    // the buffer's font; zode sets it explicitly to the no-ligature cut, since
-    // ligatures in shell output turn "->" and "!=" into glyphs you cannot count
-    // columns by. Bundled alongside the ligature cut in assets/fonts.
-    "font_family": "JetBrains Mono NL",
+    // the buffer's font.
+    "font_family": "JetBrains Mono",
+    // The OpenType features to enable for text in the terminal. Ligatures are
+    // off: in shell output they turn "->" and "!=" into glyphs you cannot count
+    // columns by.
+    "font_features": {
+      "calt": false,
+    },
     // Set the terminal's font fallbacks. If this option is not included,
     // the terminal will default to matching the buffer's font fallbacks.
     // This will be merged with the platform's default font fallbacks
@@ -2489,16 +2508,7 @@
   // Settings overrides to use when using Linux.
   "linux": {},
   // Settings overrides to use when using macOS.
-  "macos": {
-    // Apple's own fonts, as in Finder and Terminal. They come with macOS and
-    // cannot ship with Zode, so other platforms keep Inter and JetBrains Mono,
-    // which stay installed here too.
-    "ui_font_family": "SF Pro",
-    "buffer_font_family": "SF Mono",
-    "terminal": {
-      "font_family": "SF Mono",
-    },
-  },
+  "macos": {},
   // Settings overrides to use when using Windows.
   "windows": {
     "languages": {
@@ -2592,7 +2602,7 @@
   //     "settings": {
   //       "agent_ui_font_size": 20.0,
   //       "buffer_font_size": 20.0,
-  //       "theme": "One Light",
+  //       "theme": "Zode Light",
   //       "ui_font_size": 20.0
   //     }
   //   },

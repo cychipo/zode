@@ -41,6 +41,7 @@ pub use process_footprint::{
 mod footprint_format;
 pub use footprint_format::{format_cpu, format_memory};
 
+mod footprint_panel;
 mod footprint_popover;
 
 mod footprint_indicator;

@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use ui::IconName;
 
 use crate::footprint_popover::{
-    CPU_ICON, MEMORY_ICON, footprints_render_the_same, is_discovery_tick, merge_known_pids,
-    overlay_remote, render_project_line, wants_polling,
+    CPU_ICON, MEMORY_ICON, build_popover, footprints_render_the_same, is_discovery_tick,
+    merge_known_pids, overlay_remote, render_project_line, wants_polling,
 };
 use crate::{FootprintRoots, Footprints, ProjectFootprint};
 
@@ -179,4 +179,47 @@ fn a_remote_project_shows_what_its_server_measured(cx: &mut TestAppContext) {
     assert_eq!(footprints.0[0].2, measured(100), "a local row is untouched");
     assert_eq!(footprints.0[1].2, measured(4_000));
     assert_eq!(footprints.0[2].2, ProjectFootprint::default());
+}
+
+/// The popover is 440 wide, less the menu's 6px shell and a custom row's 10px
+/// of padding on each side, which is what its rows fill.
+#[gpui::test]
+fn the_popover_is_440_wide(cx: &mut TestAppContext) {
+    use gpui::{AvailableSpace, ParentElement as _, div, point, px, size};
+    cx.update(|cx| {
+        let store = settings::SettingsStore::test(cx);
+        cx.set_global(store);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        gpui::UpdateGlobal::update_global(cx, |store: &mut settings::SettingsStore, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(settings::FontSize(16.));
+            });
+        });
+    });
+    let key = project_id(cx);
+    let footprints = Footprints(vec![
+        (
+            key,
+            "measured".into(),
+            ProjectFootprint {
+                memory_bytes: Some(10 * 1024 * 1024),
+                cpu_percent: Some(12.0),
+            },
+        ),
+        (key, "asleep".into(), ProjectFootprint::default()),
+    ]);
+    let cx = cx.add_empty_window();
+    let menu = cx.update(|window, cx| build_popover(footprints, window, cx));
+    cx.draw(
+        point(px(0.), px(0.)),
+        size(
+            AvailableSpace::Definite(px(900.)),
+            AvailableSpace::Definite(px(900.)),
+        ),
+        |_, _| div().child(menu),
+    );
+    let header = cx
+        .debug_bounds("footprint-header")
+        .expect("the header is drawn");
+    assert_eq!(header.size.width, px(440. - 2. * 6. - 2. * 10.));
 }

@@ -12,8 +12,8 @@ backup-then-migrate flow that protects a user's config across schema changes on 
 owns the staff feature-flag gate (`FeatureFlagStore`) — an app-wide configuration concern placed
 here for lack of a better home. It spans `crates/settings` (the `SettingsStore` registry and
 file-watch plumbing), `crates/settings_ui` (the settings editor window), `crates/keymap_editor`
-(the keybinding editor and keystroke recorder), `crates/theme`/`crates/theme_selector` (theme
-data model and picker), `crates/onboarding` (base-keymap picker), `crates/feature_flags`, and
+(the keybinding editor and keystroke recorder), `crates/theme` (theme
+data model; two built-in themes, no picker), `crates/onboarding` (base-keymap picker), `crates/feature_flags`, and
 `crates/zode/src/zode/migrate.rs` (the migration banner/writer).
 
 ## Polymorphic Behavior
@@ -34,10 +34,10 @@ enum referenced in `permissions-matrix.md`/`data-model.md` DISC-010; write paths
 
 ### DISC-011 — Theme.appearance
 
-| Value   | Render                                                                                                                                                                                    | Validation                            | Persistence                                                                                                       |
-| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `Light` | Theme selector and system tie this appearance to light-mode contrast defaults; auto-selected when the OS reports a light appearance and the user has an appearance-tracking theme setting | No extra validation beyond enum parse | No DB write — theme selection is stored as a name string in `settings.json` (`theme` key), not this enum directly |
-| `Dark`  | Same mechanism for dark-mode contrast defaults                                                                                                                                            | No extra validation beyond enum parse | Same — name string in `settings.json`                                                                             |
+| Value   | Render                                                                                                                                                                                   | Validation                            | Persistence                                                                                                       |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `Light` | The system appearance ties this to light-mode contrast defaults (Zode Light); auto-selected when the OS reports a light appearance and the user has an appearance-tracking theme setting | No extra validation beyond enum parse | No DB write — theme selection is stored as a name string in `settings.json` (`theme` key), not this enum directly |
+| `Dark`  | Same mechanism for dark-mode contrast defaults                                                                                                                                           | No extra validation beyond enum parse | Same — name string in `settings.json`                                                                             |
 
 **Source:** `crates/theme/src/theme.rs:54-59` (`Appearance` enum).
 
@@ -210,11 +210,11 @@ _(See itemized entries below.)_
 
 **Linked FR:** FR-002, FR-003
 **Source:** `crates/settings/src/settings_file.rs:165` (`watch_config_file`, BL137),
-`crates/zode/src/main.rs` (`watch_themes`, BL206), `crates/zode/src/zode.rs`
+`crates/zode/src/zode.rs`
 (`handle_keymap_file_changes`, BL143)
 **Type:** queue-worker / observer (local filesystem, not a network integration)
 **Target:** OS filesystem watch (`Fs::watch`) on `settings.json`, `global_settings.json`,
-`keymap.json`, and the active theme file
+and `keymap.json`
 **Trigger:** Any write to a watched config file, whether from this feature's own writers or an
 external editor
 **Payload:** raw file content on each change batch
@@ -445,11 +445,11 @@ write within the same function call, never independently.
 
 ## Key Entities
 
-| Entity                         | Table                                                                                                                | Key Columns                                                                                              | Purpose                                                                                       |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| SettingsStore (MODEL012)       | in-memory only — not a DB table; backed by `settings.json`/`global_settings.json`/project `.zed/settings.json` files | `setting_values`, `user_settings`, `global_settings`, `local_settings`, `merged_settings`, `file_errors` | Central registry merging all settings layers; every `impl Settings` consumer reads through it |
-| Theme / ThemeFamily (MODEL013) | in-memory only — not a DB table; backed by theme JSON files under the theme extension/bundled path                   | `id`, `name`, `appearance`, `styles`                                                                     | Color/typography data model selected by the theme selector and applied app-wide               |
-| FeatureFlagStore               | in-memory only — not a DB table                                                                                      | `staff`, `server_flags`, `server_flags_received`                                                         | Resolves each declared `FeatureFlag` type's on/off/variant value for the current session      |
+| Entity                         | Table                                                                                                                                  | Key Columns                                                                                              | Purpose                                                                                       |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| SettingsStore (MODEL012)       | in-memory only — not a DB table; backed by `settings.json`/`global_settings.json`/project `.zed/settings.json` files                   | `setting_values`, `user_settings`, `global_settings`, `local_settings`, `merged_settings`, `file_errors` | Central registry merging all settings layers; every `impl Settings` consumer reads through it |
+| Theme / ThemeFamily (MODEL013) | in-memory only — not a DB table; two built-in themes only (Zode Dark, Zode Light); extension and user-folder themes are not registered | `id`, `name`, `appearance`, `styles`                                                                     | Color/typography data model selected through `theme.mode` and applied app-wide                |
+| FeatureFlagStore               | in-memory only — not a DB table                                                                                                        | `staff`, `server_flags`, `server_flags_received`                                                         | Resolves each declared `FeatureFlag` type's on/off/variant value for the current session      |
 
 ## Artifact References
 
@@ -477,9 +477,8 @@ codebase — `ROUTE###`/`SCR###` references are intentionally omitted rather tha
   understanding keybinding predicates, not a keymap-editing action itself; included for
   completeness per `feature-list.md`'s Related Background Logic but not elaborated as its own
   User Story.
-- Theme JSON hot-reload (BL206/BL070) is assumed to apply to both bundled and extension-contributed
-  theme files uniformly; the exact reload trigger path for extension-contributed themes specifically
-  was not traced line-by-line in this pass.
+- Zode registers only its two built-in themes; `theme_overrides` no longer changes colours, only
+  `background.appearance` and the window effects (see `apply_theme_overrides` in `crates/theme_settings/src/settings.rs`).
 
 ## Source Code References
 
@@ -502,9 +501,6 @@ codebase — `ROUTE###`/`SCR###` references are intentionally omitted rather tha
    picker's downstream effect, but its own precise line range was not independently re-verified
    with a fresh `grep`/`Read` pass in this session — treat the citation above as file-level, not
    line-verified.
-2. **Extension-contributed theme reload path**: whether `BL206_WatchThemeFileChanges` also covers
-   theme files loaded lazily from installed extensions (vs. only the bundled/active theme file) was
-   not confirmed by reading `crates/theme_extension` in this pass.
 
 ## Source Walkthrough
 

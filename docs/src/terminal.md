@@ -148,6 +148,8 @@ Line height options:
 - `"standard"` — 1.3 ratio, better for TUI applications with box-drawing characters
 - `{ "custom": 1.5 }` — Custom ratio
 
+The Docker and Database panels follow the terminal font unless `data_tools.font_family` is set; see [Appearance](./appearance.md).
+
 ### Cursor
 
 Configure cursor appearance:

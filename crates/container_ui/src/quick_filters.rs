@@ -161,10 +161,12 @@ impl ContainerPanel {
 
         Some(
             h_flex()
-                .gap_1()
+                .gap(px(8.))
                 .when(offered.running, |bar| {
                     bar.child(
                         Button::new("container-filter-running", "Running")
+                            .style(ButtonStyle::Outlined)
+                            .size(ButtonSize::Medium)
                             .label_size(LabelSize::Small)
                             .toggle_state(filter.running_only)
                             .start_icon(
@@ -180,6 +182,8 @@ impl ContainerPanel {
                 .when(offered.dangling, |bar| {
                     bar.child(
                         Button::new("container-filter-dangling", "Dangling")
+                            .style(ButtonStyle::Outlined)
+                            .size(ButtonSize::Medium)
                             .label_size(LabelSize::Small)
                             .toggle_state(filter.dangling_only)
                             .start_icon(
@@ -217,6 +221,8 @@ impl ContainerPanel {
         PopoverMenu::new("container-project-picker")
             .trigger_with_tooltip(
                 Button::new("container-project-trigger", label)
+                    .style(ButtonStyle::Outlined)
+                    .size(ButtonSize::Medium)
                     .label_size(LabelSize::Small)
                     .toggle_state(chosen.is_some())
                     .start_icon(

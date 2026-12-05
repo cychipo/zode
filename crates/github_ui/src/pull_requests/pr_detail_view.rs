@@ -13,6 +13,8 @@ use ui::IconName;
 use workspace::Workspace;
 use workspace::item::Item;
 
+use ui::design_metrics::github::CARD_BODY_TEXT_SIZE;
+
 use crate::github_markdown::GithubMarkdown;
 use crate::github_view::{DetailKey, ProjectAccess};
 use crate::github_view_session::{
@@ -22,7 +24,18 @@ use crate::github_view_session::{
 use crate::issues::{markdown_editor, target_line};
 use crate::markdown_composer::{MarkdownComposer, PreviewSource};
 use crate::pull_requests::merge_modal::{MergeAvailability, MergeDialog, merge_availability};
+use crate::pull_requests::pr_labels::StateAction;
 use crate::untrusted_text::reveal_hidden_characters;
+
+/// The page of the pull request a tab strip shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PullRequestTab {
+    #[default]
+    Conversation,
+    Commits,
+    Checks,
+    Files,
+}
 
 pub(crate) struct PullRequestComment {
     pub comment: Comment,
@@ -66,6 +79,11 @@ pub struct PullRequestDetailView {
     pub(crate) comment_error: Option<String>,
     pub(crate) sending_comment: bool,
     pub(crate) comment_task: Option<Task<()>>,
+    pub(crate) tab: PullRequestTab,
+    /// A close or reopen on its way.
+    pub(crate) changing_state: bool,
+    pub(crate) state_error: Option<String>,
+    state_task: Option<Task<()>>,
     pub(crate) checkout: crate::pull_requests::pr_detail_checkout::CheckoutState,
     pub(crate) branch_editor: Option<Entity<Editor>>,
     pub(crate) checkout_task: Option<Task<()>>,
@@ -191,6 +209,10 @@ impl PullRequestDetailView {
             comment_error: None,
             sending_comment: false,
             comment_task: None,
+            tab: PullRequestTab::default(),
+            changing_state: false,
+            state_error: None,
+            state_task: None,
             checkout: Default::default(),
             branch_editor: None,
             checkout_task: None,
@@ -217,6 +239,11 @@ impl PullRequestDetailView {
 
     pub fn comment_error(&self) -> Option<&str> {
         self.comment_error.as_deref()
+    }
+
+    /// Why the last close or reopen did not happen.
+    pub fn state_error(&self) -> Option<&str> {
+        self.state_error.as_deref()
     }
 
     /// Built from the key rather than taken from the answer.
@@ -324,6 +351,7 @@ impl PullRequestDetailView {
                 if this.awaited_details != load {
                     return;
                 }
+                this.changing_state = false;
                 match details {
                     Ok(details) => {
                         let unchanged_body = this
@@ -331,7 +359,7 @@ impl PullRequestDetailView {
                             .as_ref()
                             .is_some_and(|shown| shown.body == details.body);
                         if !unchanged_body {
-                            this.body = Some(this.markdown(&details.body, cx));
+                            this.body = Some(this.body_markdown(&details.body, cx));
                         }
                         this.details = Some(details);
                         this.error = None;
@@ -365,6 +393,22 @@ impl PullRequestDetailView {
         let backend = self.backend.clone();
         let session = self.session.clone();
         cx.new(|cx| GithubMarkdown::new(source, &repository, backend, session, cx))
+    }
+
+    /// The text of the issue or pull request itself, set a little larger than
+    /// a comment.
+    pub(crate) fn body_markdown(
+        &self,
+        source: &str,
+        cx: &mut Context<Self>,
+    ) -> Entity<GithubMarkdown> {
+        let repository = self.key.repository.clone();
+        let backend = self.backend.clone();
+        let session = self.session.clone();
+        cx.new(|cx| {
+            GithubMarkdown::new(source, &repository, backend, session, cx)
+                .with_text_size(CARD_BODY_TEXT_SIZE)
+        })
     }
 
     fn fetch_comments(&mut self, cursor: Option<String>, cx: &mut Context<Self>) {
@@ -425,7 +469,8 @@ impl PullRequestDetailView {
             backend: self.backend.clone(),
             session: self.session.clone(),
         };
-        self.comment_composer = Some(cx.new(|_| MarkdownComposer::new(editor.clone(), source)));
+        self.comment_composer =
+            Some(cx.new(|_| MarkdownComposer::new(editor.clone(), source).unframed()));
         self.comment_editor = Some(editor.clone());
         editor
     }
@@ -469,6 +514,63 @@ impl PullRequestDetailView {
                     Err(error) => {
                         this.note_error(&error, cx);
                         this.comment_error = Some(format!("Could not send the comment: {error}"))
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    pub fn close_pull_request(&mut self, cx: &mut Context<Self>) {
+        self.change_state(StateAction::Close, cx);
+    }
+
+    pub fn reopen_pull_request(&mut self, cx: &mut Context<Self>) {
+        self.change_state(StateAction::Reopen, cx);
+    }
+
+    /// Closes or reopens through the token's write queue, when the pull
+    /// request is in the state that action starts from and the session is
+    /// still the one this tab was opened under. The tab shows the new state
+    /// only once GitHub has answered and the pull request is read again.
+    fn change_state(&mut self, action: StateAction, cx: &mut Context<Self>) {
+        let Some(details) = &self.details else {
+            return;
+        };
+        if self.changing_state || StateAction::of(&details.pull_request) != Some(action) {
+            return;
+        }
+        if self.session_ended(cx) {
+            self.state_error = Some(session_ended_message("pull request"));
+            cx.notify();
+            return;
+        }
+        let id = details.pull_request.id.clone();
+        self.changing_state = true;
+        self.state_error = None;
+        let backend = self.backend.clone();
+        self.state_task = Some(cx.spawn(async move |this, cx| {
+            let done = match action {
+                StateAction::Close => backend.close_pull_request(id).await,
+                StateAction::Reopen => backend.reopen_pull_request(id).await,
+            };
+            this.update(cx, |this, cx| {
+                match done {
+                    // Stays set until the read below lands, or the button would offer
+                    // the same change again while the tab still shows the old state.
+                    Ok(()) => this.reload_details(cx),
+                    Err(error) => {
+                        this.changing_state = false;
+                        this.note_error(&error, cx);
+                        this.state_error = Some(format!(
+                            "Could not {}: {error}",
+                            match action {
+                                StateAction::Close => "close the pull request",
+                                StateAction::Reopen => "reopen the pull request",
+                            }
+                        ));
                     }
                 }
                 cx.notify();

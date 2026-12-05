@@ -1,11 +1,13 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use github::{GithubError, RateLimit, RateLimits, TokenSource, revoke_page, token_source_label};
-use gpui::{Context, IntoElement, Render, Window};
-use ui::{Callout, CopyButton, Tab, TabBar, TabPosition, prelude::*};
+use gpui::{Context, IntoElement, Render, Window, px};
+use ui::{
+    Callout, CopyButton, brand_sunken, design_metrics::github as metrics, prelude::*, rems_from_px,
+};
 
 use crate::device_flow::is_github_page;
-use crate::github_view::{AuthState, DeviceFlowStep, GithubSection, GithubView, Session};
+use crate::github_view::{AuthState, DeviceFlowStep, GithubSection, GithubView};
 
 const OAUTH_RESTRICTIONS_HELP: &str = "https://docs.github.com/en/organizations/managing-oauth-access-to-your-organizations-data/about-oauth-app-access-restrictions";
 
@@ -22,7 +24,7 @@ pub fn revoked_advice(source: TokenSource) -> String {
     }
 }
 
-/// `REST 4980/5000 · GraphQL 4990/5000, resets in 12 min` for whichever
+/// `REST 4980/5000 · GraphQL 4990/5000 · resets in 12 min` for whichever
 /// buckets GitHub has reported; the reset shown is the soonest.
 pub fn rate_limit_summary(rate_limits: &RateLimits, now_unix: u64) -> Option<String> {
     let buckets = [
@@ -39,7 +41,7 @@ pub fn rate_limit_summary(rate_limits: &RateLimits, now_unix: u64) -> Option<Str
         .collect::<Vec<_>>()
         .join(" · ");
     let minutes = soonest.saturating_sub(now_unix).div_ceil(60);
-    Some(format!("{counts}, resets in {minutes} min"))
+    Some(format!("{counts} · resets in {minutes} min"))
 }
 
 fn now_unix() -> u64 {
@@ -54,53 +56,132 @@ impl GithubView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let signed_in = matches!(self.auth, AuthState::SignedIn(_));
         v_flex()
             .key_context("GithubView")
             .track_focus(&self.focus_handle)
             .size_full()
-            .gap_2()
-            .p_3()
             .bg(cx.theme().colors().editor_background)
-            .child(self.render_header(cx))
-            .when(!self.access.allows_local_writes(), |column| {
+            .child(
+                v_flex()
+                    .flex_none()
+                    .gap_2()
+                    .px(px(metrics::PAGE_PADDING_X))
+                    .pt(px(metrics::HEADER_PADDING_TOP))
+                    .pb(px(metrics::HEADER_PADDING_BOTTOM))
+                    .bg(cx.theme().colors().panel_background)
+                    .border_b_1()
+                    .border_color(cx.theme().colors().border)
+                    .child(self.render_header(cx))
+                    .when(!self.access.allows_local_writes(), |column| {
+                        column.child(
+                            Callout::new()
+                                .severity(Severity::Info)
+                                .title("Shared project")
+                                .description(
+                                    "This project belongs to a collaborator, so nothing here changes its files.",
+                                ),
+                        )
+                    })
+                    .when_some(self.notice.clone(), |column, notice| {
+                        column.child(
+                            Label::new(notice)
+                                .size(LabelSize::Small)
+                                .color(Color::Warning),
+                        )
+                    })
+                    .when(!signed_in, |column| column.child(self.render_account(cx)))
+                    .when(signed_in, |column| {
+                        column
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .child(self.render_repository_picker(cx))
+                                    .when_some(self.account_hint(), |row, hint| {
+                                        row.child(
+                                            Label::new(hint)
+                                                .size(LabelSize::Small)
+                                                .color(Color::Muted),
+                                        )
+                                    }),
+                            )
+                            .when_some(self.repository_error.clone(), |column, error| {
+                                column.child(self.render_error(&error, cx))
+                            })
+                    }),
+            )
+            .when(signed_in, |column| {
                 column.child(
-                    Callout::new()
-                        .severity(Severity::Info)
-                        .title("Shared project")
-                        .description(
-                            "This project belongs to a collaborator, so nothing here changes its files.",
-                        ),
+                    v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .gap_2()
+                        .px(px(metrics::PAGE_PADDING_X))
+                        .pt(px(metrics::TABS_PADDING_Y))
+                        .pb(px(metrics::WELL_MARGIN_BOTTOM))
+                        .child(self.render_tab_row(cx))
+                        .child(self.render_section_body()),
                 )
             })
-            .when_some(self.notice.clone(), |column, notice| {
-                column.child(Label::new(notice).size(LabelSize::Small).color(Color::Warning))
-            })
-            .child(self.render_account(cx))
-            .when(matches!(self.auth, AuthState::SignedIn(_)), |column| {
-                column
-                    .child(self.render_repository_picker(cx))
-                    .when_some(self.repository_error.clone(), |column, error| {
-                        column.child(self.render_error(&error, cx))
-                    })
-                    .child(self.render_sections(cx))
-                    .child(self.render_section_body())
-            })
     }
+}
+
+/// The list's well: one step below the page, under a hairline, so rows read as a table set into it.
+pub(crate) fn well(cx: &App) -> Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .rounded(px(metrics::WELL_RADIUS))
+        .border_1()
+        .border_color(cx.theme().colors().border)
+        .bg(brand_sunken(cx))
 }
 
 impl GithubView {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let summary = rate_limit_summary(&self.rate_limits, now_unix());
+        let session = match &self.auth {
+            AuthState::SignedIn(session) => Some(session.clone()),
+            _ => None,
+        };
+        let disconnect = session
+            .as_ref()
+            .is_some_and(|session| session.token_source == TokenSource::Keychain);
         h_flex()
             .gap_2()
             .child(Icon::new(IconName::Github))
-            .child(Headline::new("GitHub").size(HeadlineSize::Small))
+            .child(
+                Label::new("GitHub")
+                    .size(LabelSize::Custom(rems_from_px(metrics::TITLE_SIZE)))
+                    .weight(gpui::FontWeight::SEMIBOLD),
+            )
+            .when_some(session, |row, session| {
+                row.child(Label::new("·").color(Color::Muted))
+                    .child(
+                        Label::new(format!("@{}", session.login)).weight(gpui::FontWeight::MEDIUM),
+                    )
+                    .child(
+                        Label::new(format!("via {}", token_source_label(session.token_source)))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+            })
             .child(div().flex_1())
             .when_some(summary, |row, summary| {
                 row.child(
                     Label::new(summary)
-                        .size(LabelSize::Small)
+                        .size(LabelSize::Custom(rems_from_px(11.5)))
+                        .buffer_font(cx)
                         .color(Color::Muted),
+                )
+            })
+            .when(disconnect, |row| {
+                row.child(
+                    Button::new("github-disconnect", "Disconnect")
+                        .label_size(LabelSize::Small)
+                        .on_click(cx.listener(|this, _, _window, cx| this.disconnect(cx))),
                 )
             })
             // Offered while a check is still waiting, too: a check that never
@@ -118,12 +199,22 @@ impl GithubView {
             })
     }
 
+    /// Said beside the repository when the account is the GitHub CLI's.
+    fn account_hint(&self) -> Option<&'static str> {
+        match &self.auth {
+            AuthState::SignedIn(session) if session.token_source != TokenSource::Keychain => Some(
+                "Zode uses the account the GitHub CLI has active. With several accounts, change it with `gh auth switch`, then reload.",
+            ),
+            _ => None,
+        }
+    }
+
     fn render_account(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.auth {
             AuthState::Checking => Label::new("Checking GitHub…")
                 .color(Color::Muted)
                 .into_any_element(),
-            AuthState::SignedIn(session) => self.render_session(session, cx),
+            AuthState::SignedIn(_) => div().into_any_element(),
             AuthState::SignedOut { notice } => self.render_signed_out(notice.clone(), cx),
             AuthState::SigningIn(step) => self.render_device_flow(step, cx),
             AuthState::Revoked { source } => self.render_revoked(*source, cx),
@@ -149,40 +240,6 @@ impl GithubView {
                 )
                 .into_any_element(),
         }
-    }
-
-    fn render_session(&self, session: &Session, cx: &mut Context<Self>) -> AnyElement {
-        let from_zode = session.token_source == TokenSource::Keychain;
-        let hint = if from_zode {
-            None
-        } else {
-            Some(
-                "Zode uses the account the GitHub CLI has active. With several accounts, change it with `gh auth switch`, then reload.",
-            )
-        };
-        v_flex()
-            .gap_1()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(Label::new(format!("@{}", session.login)))
-                    .child(
-                        Label::new(format!("via {}", token_source_label(session.token_source)))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .when(from_zode, |row| {
-                        row.child(
-                            Button::new("github-disconnect", "Disconnect")
-                                .label_size(LabelSize::Small)
-                                .on_click(cx.listener(|this, _, _window, cx| this.disconnect(cx))),
-                        )
-                    }),
-            )
-            .when_some(hint, |column, hint| {
-                column.child(Label::new(hint).size(LabelSize::Small).color(Color::Muted))
-            })
-            .into_any_element()
     }
 
     fn render_signed_out(
@@ -324,39 +381,6 @@ impl GithubView {
 
     fn signed_in_through_zode(&self) -> bool {
         matches!(&self.auth, AuthState::SignedIn(session) if session.token_source == TokenSource::Keychain)
-    }
-
-    fn render_sections(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let last = GithubSection::ALL.len() - 1;
-        let selected = GithubSection::ALL
-            .iter()
-            .position(|section| *section == self.section);
-        TabBar::new("github-sections").children(GithubSection::ALL.into_iter().enumerate().map(
-            |(index, section)| {
-                let position = if index == 0 {
-                    TabPosition::First
-                } else if index == last {
-                    TabPosition::Last
-                } else {
-                    TabPosition::Middle(
-                        selected
-                            .map_or(std::cmp::Ordering::Greater, |selected| index.cmp(&selected)),
-                    )
-                };
-                let active = section == self.section;
-                Tab::new(("github-section", index))
-                    .position(position)
-                    .toggle_state(active)
-                    .child(
-                        Label::new(section.label())
-                            .size(LabelSize::Small)
-                            .color(if active { Color::OnBrand } else { Color::Muted }),
-                    )
-                    .on_click(
-                        cx.listener(move |this, _, _window, cx| this.select_section(section, cx)),
-                    )
-            },
-        ))
     }
 
     fn render_section_body(&self) -> AnyElement {

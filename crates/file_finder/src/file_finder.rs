@@ -9,15 +9,15 @@ use editor::Editor;
 use file_icons::FileIcons;
 use fuzzy_nucleo::{PathMatch, PathMatchCandidate};
 use gpui::{
-    Action, AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    KeyContext, Modifiers, ModifiersChangedEvent, ParentElement, Render, Styled, Task, WeakEntity,
-    Window, actions, rems,
+    Action, AnyElement, App, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, KeyContext, Modifiers, ModifiersChangedEvent, ParentElement, Render,
+    Styled, Task, WeakEntity, Window, actions,
 };
 use open_path_prompt::{
     OpenPathPrompt,
     file_finder_settings::{FileFinderSettings, FileFinderWidth},
 };
-use picker::{Picker, PickerDelegate};
+use picker::{ErasedEditor, Picker, PickerDelegate, SearchInputRow, footer_bar};
 use project::{
     PathMatchCandidateSet, Project, ProjectPath, WorktreeId, worktree_store::WorktreeStore,
 };
@@ -33,9 +33,10 @@ use std::{
         atomic::{self, AtomicBool},
     },
 };
+use ui::design_metrics::overlay;
 use ui::{
-    ButtonLike, ContextMenu, HighlightedLabel, Indicator, KeyBinding, ListItem, ListItemSpacing,
-    PopoverMenu, PopoverMenuHandle, TintColor, Tooltip, prelude::*,
+    ContextMenu, Divider, HighlightedLabel, Indicator, KeyBinding, ListItem, PopoverMenu,
+    PopoverMenuHandle, TintColor, Tooltip, prelude::*,
 };
 use util::{
     ResultExt, maybe,
@@ -48,6 +49,9 @@ use workspace::{
     notifications::NotifyResultExt, pane,
 };
 use zode_actions::search::ToggleIncludeIgnored;
+
+/// A Quick Open row: 7px of padding above and below one 13px line of text.
+const QUICK_OPEN_ITEM_HEIGHT: f32 = 34.;
 
 actions!(
     file_finder,
@@ -344,7 +348,7 @@ impl FileFinder {
 
     pub fn modal_max_width(width_setting: FileFinderWidth, window: &mut Window) -> Pixels {
         let window_width = window.viewport_size().width;
-        let small_width = rems(34.).to_pixels(window.rem_size());
+        let small_width = px(overlay::QUICK_OPEN_WIDTH);
 
         match width_setting {
             FileFinderWidth::Small => small_width,
@@ -1139,7 +1143,7 @@ impl FileFinderDelegate {
         }
 
         (
-            HighlightedLabel::new(file_name, file_name_positions),
+            HighlightedLabel::new(file_name, file_name_positions).weight(FontWeight::MEDIUM),
             HighlightedLabel::new(full_path, full_path_positions)
                 .size(LabelSize::Small)
                 .color(Color::Muted),
@@ -1294,10 +1298,41 @@ fn full_path_budget(
 }
 
 impl PickerDelegate for FileFinderDelegate {
-    type ListItem = ListItem;
+    type ListItem = Div;
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
         "Search project files...".into()
+    }
+
+    fn editor_row_height(&self) -> Pixels {
+        px(overlay::QUICK_OPEN_INPUT_HEIGHT)
+    }
+
+    fn modal_corner_radius(&self) -> Pixels {
+        px(overlay::QUICK_OPEN_RADIUS)
+    }
+
+    fn list_padding(&self) -> Pixels {
+        px(overlay::MENU_PADDING)
+    }
+
+    fn render_editor(
+        &self,
+        editor: &Arc<dyn ErasedEditor>,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Div {
+        v_flex()
+            .child(
+                SearchInputRow {
+                    height: self.editor_row_height(),
+                    side_padding: px(14.),
+                    icon_size: px(14.),
+                    escape_hint: false,
+                }
+                .render(editor, window, cx),
+            )
+            .child(Divider::horizontal())
     }
 
     fn match_count(&self) -> usize {
@@ -1633,19 +1668,26 @@ impl PickerDelegate for FileFinderDelegate {
             Some(Icon::from_path(icon).color(Color::Muted))
         });
 
+        let is_last = ix + 1 >= self.matches.len();
+
         Some(
-            ListItem::new(ix)
-                .spacing(ListItemSpacing::Sparse)
-                .start_slot::<Icon>(file_icon)
-                .end_slot::<AnyElement>(end_icon)
-                .inset(true)
-                .toggle_state(selected)
+            div()
+                .px(rems_from_px(overlay::MENU_PADDING))
+                .when(!is_last, |row| row.mb(px(1.)))
+                .debug_selector(|| format!("file-finder-row-{ix}"))
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .py_px()
-                        .child(file_name_label)
-                        .child(full_path_label),
+                    ListItem::new(ix)
+                        .start_slot::<Icon>(file_icon)
+                        .end_slot::<AnyElement>(end_icon)
+                        .inset(true)
+                        .menu_entry(QUICK_OPEN_ITEM_HEIGHT, overlay::COMMAND_PALETTE_ITEM_RADIUS)
+                        .toggle_state(selected)
+                        .child(
+                            h_flex()
+                                .gap(rems_from_px(10.))
+                                .child(file_name_label)
+                                .child(full_path_label),
+                        ),
                 ),
         )
     }
@@ -1654,12 +1696,11 @@ impl PickerDelegate for FileFinderDelegate {
         let focus_handle = self.focus_handle.clone();
 
         Some(
-            h_flex()
-                .w_full()
-                .p_1p5()
+            footer_bar(self.modal_corner_radius(), cx)
+                .debug_selector(|| "file-finder-footer".into())
+                .px(rems_from_px(10.))
+                .py(rems_from_px(8.))
                 .justify_between()
-                .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
                 .child(
                     PopoverMenu::new("filter-menu-popover")
                         .with_handle(self.filter_popover_menu_handle.clone())
@@ -1719,7 +1760,8 @@ impl PickerDelegate for FileFinderDelegate {
                 )
                 .child(
                     h_flex()
-                        .gap_0p5()
+                        .gap(rems_from_px(8.))
+                        .debug_selector(|| "file-finder-footer-actions".into())
                         .child(
                             PopoverMenu::new("split-menu-popover")
                                 .with_handle(self.split_popover_menu_handle.clone())
@@ -1730,17 +1772,14 @@ impl PickerDelegate for FileFinderDelegate {
                                     y: px(1.0),
                                 })
                                 .trigger(
-                                    ButtonLike::new("split-trigger")
-                                        .child(Label::new("Split…"))
+                                    Button::new("split-trigger", "Split…")
+                                        .style(ButtonStyle::Filled)
                                         .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                                        .child(
-                                            KeyBinding::for_action_in(
-                                                &ToggleSplitMenu,
-                                                &focus_handle,
-                                                cx,
-                                            )
-                                            .size(rems_from_px(12.)),
-                                        ),
+                                        .key_binding(KeyBinding::for_action_in(
+                                            &ToggleSplitMenu,
+                                            &focus_handle,
+                                            cx,
+                                        )),
                                 )
                                 .menu({
                                     let focus_handle = focus_handle.clone();
@@ -1773,10 +1812,12 @@ impl PickerDelegate for FileFinderDelegate {
                         )
                         .child(
                             Button::new("open-selection", "Open")
-                                .key_binding(
-                                    KeyBinding::for_action_in(&menu::Confirm, &focus_handle, cx)
-                                        .map(|kb| kb.size(rems_from_px(12.))),
-                                )
+                                .style(ButtonStyle::Brand)
+                                .key_binding(KeyBinding::for_action_in(
+                                    &menu::Confirm,
+                                    &focus_handle,
+                                    cx,
+                                ))
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(menu::Confirm.boxed_clone(), cx)
                                 }),

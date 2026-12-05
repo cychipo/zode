@@ -10,6 +10,7 @@
 use std::sync::LazyLock;
 
 use gpui::{Anchor, WeakEntity};
+use ui::design_metrics::overlay;
 use ui::prelude::*;
 use ui::{ContextMenu, ContextMenuEntry, PopoverMenu, Tooltip};
 
@@ -237,6 +238,9 @@ fn menu_for(
         .menu(move |window, cx| {
             let this = this.clone();
             Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                let menu = menu
+                    .row_height(overlay::MENU_ITEM_HEIGHT_LAUNCHER)
+                    .min_width(rems_from_px(overlay::LAUNCHER_MENU_WIDTH).into());
                 let menu = entry_items(menu, &this);
                 // Not in `Entry`/`entry_items`: that list also feeds the empty
                 // state, and splitting a window with nothing in it would

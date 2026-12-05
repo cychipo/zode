@@ -1,7 +1,7 @@
 use gpui::{App, Context, IntoElement, Render, SharedString, Window};
 use release_channel::{AppCommitSha, AppVersion, ReleaseChannel};
-use ui::{Button, Tooltip, prelude::*};
-use workspace::{ItemHandle, StatusItemView};
+use ui::{Tooltip, prelude::*};
+use workspace::{ItemHandle, StatusItemView, status_bar_button};
 
 /// The running version, at the right end of the status bar. Clicking it opens
 /// the About window, which carries the full build string and a copy button.
@@ -36,9 +36,7 @@ impl Render for AppVersionIndicator {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.title.clone();
         let commit = self.commit.clone();
-        Button::new("app-version-indicator", self.label.clone())
-            .label_size(LabelSize::Small)
-            .color(Color::Muted)
+        status_bar_button("app-version-indicator", self.label.clone())
             .tooltip(move |_window, cx| match &commit {
                 Some(commit) => Tooltip::with_meta(
                     title.clone(),

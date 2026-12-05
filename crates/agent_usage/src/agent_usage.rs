@@ -21,11 +21,12 @@ mod usage_store;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use gpui::{Anchor, App, Context, Entity, IntoElement, Render, Subscription, Window, div};
+use gpui::{Anchor, App, Context, Entity, Hsla, IntoElement, Render, Subscription, Window, div};
 use project::AgentId;
 
 use crate::usage_store::AgentUsageStore;
 use settings::AgentUsageDisplay;
+use ui::design_metrics::overlay;
 use ui::prelude::*;
 use ui::{
     ButtonLike, CommonAnimationExt as _, ContextMenu, IconPosition, PopoverMenu, PopoverMenuHandle,
@@ -548,8 +549,9 @@ impl Render for AgentUsageIndicator {
                     );
                     for (index, window) in windows.into_iter().enumerate() {
                         if index > 0 {
-                            row = row
-                                .child(Label::new("·").size(LabelSize::Small).color(Color::Muted));
+                            row = row.child(
+                                Label::new("·").size(LabelSize::Caption).color(Color::Muted),
+                            );
                         }
                         row = row.child(render_window_item(window, now, position, cx));
                         position += 1;
@@ -630,9 +632,10 @@ impl AgentUsageIndicator {
             .trigger(
                 ButtonLike::new("agent-usage-trigger")
                     .style(ButtonStyle::Subtle)
+                    .size(ButtonSize::None)
                     .child(
                         h_flex()
-                            .gap_2()
+                            .gap(rems_from_px(overlay::STATUS_BAR_GAP))
                             .children(groups)
                             // The refresh glyph is part of the same target
                             // rather than a button beside it -- the whole group
@@ -731,15 +734,18 @@ fn agent_display_name(agent: &AgentId) -> String {
 
 /// The glyph for an agent.
 ///
-/// Two match arms rather than a lookup, and deliberately a second copy of the one
-/// in `agent_ui`: an agent's glyph is its vendor's mark, so a third agent is a
-/// choice someone makes in both places rather than something to be derived. A
-/// dependency on the whole conversation stack to share four lines would cost more
-/// than it saves.
+/// One arm per built-in, and deliberately a second copy of the table in
+/// `agent_ui`: an agent's glyph is its vendor's mark, so a new agent is a choice
+/// someone makes in both places rather than something to be derived. A
+/// dependency on the whole conversation stack to share a handful of lines would
+/// cost more than it saves.
 fn agent_icon(agent: &AgentId) -> IconName {
     match agent.as_ref() {
         project::CLAUDE_CODE_AGENT_ID => IconName::AiClaude,
         project::CODEX_AGENT_ID => IconName::AiOpenAi,
+        project::ANTIGRAVITY_AGENT_ID => IconName::AiAntigravity,
+        project::COPILOT_AGENT_ID => IconName::AiCopilot,
+        project::OPENCODE_AGENT_ID => IconName::AiOpencode,
         _ => IconName::Sparkle,
     }
 }
@@ -787,6 +793,25 @@ pub(crate) fn usage_level(percent: u8) -> UsageLevel {
     }
 }
 
+/// What a usage bar draws: the track it sits on and the fill by how full it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct UsageBarColors {
+    pub track: Hsla,
+    pub fill: Hsla,
+}
+
+pub(crate) fn usage_bar_colors(level: UsageLevel, cx: &App) -> UsageBarColors {
+    let status = cx.theme().status();
+    UsageBarColors {
+        track: cx.theme().colors().border,
+        fill: match level {
+            UsageLevel::Normal => status.success,
+            UsageLevel::Warning => status.warning,
+            UsageLevel::Critical => status.error,
+        },
+    }
+}
+
 /// One window on the status bar: a short bar of how full it is, then its words.
 ///
 /// The bar says at a glance what the number says on reading -- and, by its
@@ -797,17 +822,13 @@ fn render_window_item(
     position: usize,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let fill = match usage_level(window.percent) {
-        UsageLevel::Normal => ui::brand_accent(cx),
-        UsageLevel::Warning => cx.theme().status().warning,
-        UsageLevel::Critical => cx.theme().status().error,
-    };
+    let colors = usage_bar_colors(usage_level(window.percent), cx);
     h_flex()
-        .gap_1()
+        .gap(rems_from_px(overlay::STATUS_BAR_ITEM_GAP))
         .child(
             div()
                 .debug_selector(move || format!("agent-usage-bar-{position}"))
-                .w(px(28.))
+                .w(px(overlay::USAGE_BAR_WIDTH))
                 .child(
                     ProgressBar::new(
                         ("agent-usage-bar", position),
@@ -815,13 +836,14 @@ fn render_window_item(
                         100.,
                         cx,
                     )
-                    .bg_color(cx.theme().colors().element_background)
-                    .fg_color(fill),
+                    .compact()
+                    .bg_color(colors.track)
+                    .fg_color(colors.fill),
                 ),
         )
         .child(
             Label::new(render_window(window, now))
-                .size(LabelSize::Small)
+                .size(LabelSize::Caption)
                 .color(Color::Muted),
         )
 }
@@ -1911,6 +1933,76 @@ mod tests {
                 "an icon with no percentage beside it reads as 0%, which is a lie"
             );
         });
+    }
+
+    fn init_theme(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+    }
+
+    #[gpui::test]
+    fn the_fill_follows_how_full_the_window_is_on_a_hairline_track(cx: &mut gpui::TestAppContext) {
+        init_theme(cx);
+        cx.update(|cx| {
+            let status = cx.theme().status().clone();
+            let track = cx.theme().colors().border;
+            for (level, fill) in [
+                (UsageLevel::Normal, status.success),
+                (UsageLevel::Warning, status.warning),
+                (UsageLevel::Critical, status.error),
+            ] {
+                assert_eq!(
+                    usage_bar_colors(level, cx),
+                    UsageBarColors { track, fill },
+                    "{level:?}"
+                );
+            }
+        });
+    }
+
+    /// Every built-in agent gets its own vendor mark; only an id nobody registered
+    /// falls back to the generic one.
+    #[test]
+    fn every_built_in_agent_has_its_own_glyph() {
+        let glyph = |id: &str| agent_icon(&AgentId::new(id.to_string()));
+        assert_eq!(glyph(project::CLAUDE_CODE_AGENT_ID), IconName::AiClaude);
+        assert_eq!(glyph(project::CODEX_AGENT_ID), IconName::AiOpenAi);
+        assert_eq!(
+            glyph(project::ANTIGRAVITY_AGENT_ID),
+            IconName::AiAntigravity
+        );
+        assert_eq!(glyph(project::COPILOT_AGENT_ID), IconName::AiCopilot);
+        assert_eq!(glyph(project::OPENCODE_AGENT_ID), IconName::AiOpencode);
+        assert_eq!(glyph("some-unregistered-agent"), IconName::Sparkle);
+    }
+
+    struct WindowItemView;
+
+    impl Render for WindowItemView {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let window = UsageWindow {
+                percent: 53,
+                resets_at: None,
+                label: None,
+                kind: WindowKind::Session,
+            };
+            render_window_item(&window, Utc::now(), 0, cx)
+        }
+    }
+
+    #[gpui::test]
+    fn a_usage_bar_is_28_wide_and_4_high(cx: &mut gpui::TestAppContext) {
+        init_theme(cx);
+        let (_view, cx) = cx.add_window_view(|_, _| WindowItemView);
+        cx.run_until_parked();
+        let bar = cx
+            .debug_bounds("agent-usage-bar-0")
+            .expect("the usage bar is drawn");
+        assert_eq!(bar.size.width, px(28.));
+        assert_eq!(bar.size.height, px(4.));
     }
 }
 

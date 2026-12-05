@@ -458,6 +458,14 @@ impl ContainerBackend for KubernetesBackend {
         Some((self.program.clone(), args))
     }
 
+    fn log_lines(&self, kind: ResourceKind, id: &str) -> Option<BoxStream<'static, String>> {
+        let flags = [
+            "--timestamps".to_string(),
+            format!("--tail={}", crate::backend::LOG_TAIL_LINES),
+        ];
+        crate::backend::follow_log_lines(self.host.as_ref(), self.logs_command(kind, id)?, &flags)
+    }
+
     /// `kubectl [--kubeconfig p] [--context c] exec -it -n <namespace> <pod> -- sh`.
     ///
     /// No `-c <container>`: a pod with several containers needs one chosen, and

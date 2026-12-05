@@ -74,11 +74,6 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                     MenuItem::action("Open Keymap", zode_actions::OpenKeymap),
                     MenuItem::action("Open Keymap File", zode_actions::OpenKeymapFile),
                     MenuItem::action("Open Default Key Bindings", zode_actions::OpenDefaultKeymap),
-                    MenuItem::separator(),
-                    MenuItem::action(
-                        "Select Theme...",
-                        zode_actions::theme_selector::Toggle::default(),
-                    ),
                 ])),
                 MenuItem::separator(),
                 #[cfg(target_os = "macos")]

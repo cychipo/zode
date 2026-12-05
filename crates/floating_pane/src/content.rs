@@ -48,6 +48,7 @@ impl FloatingPane {
             // shift every tab under the pointer at the moment of the click.
             pane.set_should_display_tab_bar(|_, _| true);
             pane.set_zoom_out_on_close(false);
+            pane.set_compact_tab_bar(true);
             // The pane's own tab-bar buttons are New File, New Terminal and
             // the agents as workspace actions, which resolve against the
             // editor's active pane -- this pane is not one of those, so

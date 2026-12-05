@@ -1,7 +1,8 @@
 use crate::KeyBinding;
 use crate::prelude::*;
-use gpui::{AnyElement, App, BoxShadow, FontStyle, Hsla, IntoElement, Window, point};
-use theme::Appearance;
+use gpui::{AnyElement, App, Hsla, IntoElement, Window};
+
+use crate::design_metrics::badge as metrics;
 
 /// Represents a hint for a keybinding, optionally with a prefix and suffix.
 ///
@@ -204,51 +205,45 @@ impl KeybindingHint {
     }
 }
 
+/// The fill and border of the chip around a shortcut.
+///
+/// The fill is the raised surface, and the border the plain one. On a surface that
+/// already is the raised fill (a tooltip, a toast) the chip would be a bare
+/// outline, so it sinks to the editor fill instead.
+pub(crate) fn kbd_chip_colors(surface: Hsla, cx: &App) -> (Hsla, Hsla) {
+    let colors = cx.theme().colors();
+    let fill = if surface == colors.element_background {
+        colors.editor_background
+    } else {
+        colors.element_background
+    };
+    (fill, colors.border)
+}
+
 impl RenderOnce for KeybindingHint {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = cx.theme().colors();
-        let is_light = cx.theme().appearance() == Appearance::Light;
-
-        let border_color =
-            self.background_color
-                .blend(colors.text.alpha(if is_light { 0.08 } else { 0.16 }));
-
-        let bg_color = self
-            .background_color
-            .blend(colors.text_accent.alpha(if is_light { 0.05 } else { 0.1 }));
-
-        let shadow_color = colors.text.alpha(if is_light { 0.04 } else { 0.08 });
+        let (fill, border_color) = kbd_chip_colors(self.background_color, cx);
 
         let size = self
             .size
-            .unwrap_or(TextSize::Small.rems(cx).to_pixels(window.rem_size()));
+            .unwrap_or(TextSize::XSmall.rems(cx).to_pixels(window.rem_size()));
 
-        let kb_size = size - px(2.0);
-
-        let mut base = h_flex();
-
-        base.text_style().font_style = Some(FontStyle::Italic);
-
-        base.gap_1()
+        h_flex()
+            .gap_1()
             .font_buffer(cx)
             .text_size(size)
             .text_color(colors.text_disabled)
             .children(self.prefix)
             .child(
                 h_flex()
-                    .rounded_sm()
-                    .px_0p5()
+                    .rounded(px(metrics::KBD_RADIUS))
+                    .px(px(5.))
                     .mr_0p5()
                     .border_1()
                     .border_color(border_color)
-                    .bg(bg_color)
-                    .shadow(vec![BoxShadow {
-                        color: shadow_color,
-                        offset: point(px(0.), px(1.)),
-                        blur_radius: px(0.),
-                        spread_radius: px(0.),
-                    }])
-                    .child(self.keybinding.size(rems_from_px(kb_size))),
+                    .bg(fill)
+                    .child(self.keybinding.size(rems_from_px(size))),
             )
             .children(self.suffix)
     }
@@ -328,5 +323,39 @@ impl Component for KeybindingHint {
                 ])
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use theme::ActiveTheme;
+
+    use super::*;
+    use crate::styles::test_support::{APPEARANCES, use_appearance};
+
+    #[gpui::test]
+    fn a_kbd_chip_is_raised_with_a_plain_border(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                let colors = cx.theme().colors().clone();
+                let (fill, border) = kbd_chip_colors(colors.surface_background, cx);
+                assert_eq!(fill, colors.element_background, "{appearance:?}");
+                assert_eq!(border, colors.border, "{appearance:?}");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn a_kbd_chip_on_a_raised_surface_sinks_so_it_still_reads(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                let colors = cx.theme().colors().clone();
+                let (fill, _) = kbd_chip_colors(colors.element_background, cx);
+                assert_eq!(fill, colors.editor_background, "{appearance:?}");
+            });
+        }
     }
 }

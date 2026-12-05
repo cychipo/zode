@@ -1092,6 +1092,7 @@ mod hold_known_agents {
             sha: "abc123".into(),
             is_main: path == REPO_PATH,
             is_bare: false,
+            is_prunable: false,
         }
     }
 
@@ -1772,6 +1773,7 @@ mod confirm_delete_checkout {
                 sha: "deadbeef".into(),
                 is_main: false,
                 is_bare: false,
+                is_prunable: false,
             },
         )
         .await;
@@ -2915,6 +2917,95 @@ mod panel_chrome {
         assert_eq!(
             header.size.height, expected,
             "a panel header is one tab bar tall, in every panel"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_panel_ends_with_a_card_that_creates_a_worktree(cx: &mut TestAppContext) {
+        let (panel, cx) = panel_over_a_repo(cx).await;
+        dock(&panel, cx);
+
+        let header = cx
+            .debug_bounds("worktrees-header")
+            .expect("the header was not drawn");
+        let card = cx
+            .debug_bounds("worktrees-create-card")
+            .expect("the create-worktree card was not drawn");
+        assert!(
+            card.origin.y > header.origin.y + header.size.height,
+            "the card sits below the header, at the foot of the list"
+        );
+    }
+
+    async fn draw_a_linked_checkout(is_prunable: bool, cx: &mut TestAppContext) -> bool {
+        use std::path::PathBuf;
+
+        super::init_test(cx);
+        let fs = fs::FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            "/repos/zode",
+            serde_json::json!({ ".git": {}, "src": { "main.rs": "fn main() {}" } }),
+        )
+        .await;
+        fs.insert_branches("/repos/zode/.git".as_ref(), &["main", "wt-a"]);
+        fs.add_linked_worktree_for_repo(
+            "/repos/zode/.git".as_ref(),
+            false,
+            git::repository::Worktree {
+                path: PathBuf::from("/repos/zode-wt-a"),
+                ref_name: Some("refs/heads/wt-a".into()),
+                sha: "deadbeef".into(),
+                is_main: false,
+                is_bare: false,
+                is_prunable: false,
+            },
+        )
+        .await;
+        if is_prunable {
+            fs::Fs::remove_dir(
+                fs.as_ref(),
+                "/repos/zode-wt-a".as_ref(),
+                fs::RemoveOptions {
+                    recursive: true,
+                    ignore_if_not_exists: true,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let project = project::Project::test(fs.clone(), ["/repos/zode".as_ref()], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| workspace::Workspace::test_new(project, window, cx));
+        let panel = workspace.update_in(cx, |workspace, window, cx| {
+            BranchPanel::new(workspace, window, cx)
+        });
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| {
+            panel.stale = true;
+            panel.refresh_if_stale(cx);
+        });
+        cx.run_until_parked();
+        dock(&panel, cx);
+        assert!(
+            cx.debug_bounds("worktree-card").is_some(),
+            "the checkout's card was not drawn, so neither answer below means anything"
+        );
+        cx.debug_bounds("worktree-path-missing").is_some()
+    }
+
+    #[gpui::test]
+    async fn a_checkout_git_cannot_find_wears_a_path_missing_chip(cx: &mut TestAppContext) {
+        assert!(
+            draw_a_linked_checkout(true, cx).await,
+            "a prunable checkout says its path is gone"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_healthy_checkout_wears_no_path_missing_chip(cx: &mut TestAppContext) {
+        assert!(
+            !draw_a_linked_checkout(false, cx).await,
+            "a checkout that exists carries no warning"
         );
     }
 

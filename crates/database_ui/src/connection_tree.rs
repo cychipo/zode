@@ -403,7 +403,8 @@ impl DatabasePanel {
                             })
                             .child(
                                 Label::new(type_name.clone())
-                                    .size(LabelSize::XSmall)
+                                    .size(LabelSize::Custom(rems_from_px(10.5)))
+                                    .data_font(cx)
                                     .color(Color::Muted),
                             )
                             // Only nullability is marked, and only when it holds: marking

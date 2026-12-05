@@ -283,6 +283,14 @@ pub trait GithubBackend: Send + Sync {
         expected_head_oid: String,
     ) -> GithubFuture<()>;
 
+    /// Closes an open pull request without merging it. A merged one cannot
+    /// be closed: GitHub refuses.
+    fn close_pull_request(&self, pull_request_id: String) -> GithubFuture<()>;
+
+    /// Opens a closed pull request again. A merged one cannot be reopened:
+    /// GitHub refuses.
+    fn reopen_pull_request(&self, pull_request_id: String) -> GithubFuture<()>;
+
     /// Deletes `refs/heads/{branch}` only while it still points at
     /// `expected_oid`. `repository_node_id` is the GraphQL node id.
     fn delete_branch_at(

@@ -132,7 +132,7 @@ use sqlez::{
     statement::Statement,
 };
 use status_bar::StatusBar;
-pub use status_bar::StatusItemView;
+pub use status_bar::{StatusItemView, status_bar_button};
 pub use status_bar_toggles::{StatusBarItemBuilder, StatusBarItemSpec, StatusBarSide};
 use std::{
     any::TypeId,
@@ -8248,15 +8248,32 @@ impl Workspace {
             leader_border_for_pane(follower_states, &pane, window, cx)
         });
 
+        let resize_handle = dock.update(cx, |dock, cx| dock.render_resize_handle(cx));
+
         // No surface treatment: with the centre flush, a margin here would be the
         // only seam left and would read as a stray grey channel beside one dock.
+        //
+        // The clip sits on an inner box so the resize handle, a sibling of it,
+        // can straddle the seam without being cut in half -- see
+        // `Dock::render_resize_handle`. The zero minimums stand in for what
+        // `overflow_hidden` used to give this flex item: without them it could
+        // not be narrower than its panel's content.
         let mut container = div()
+            .relative()
             .flex()
             .flex_none()
             .self_stretch()
-            .overflow_hidden()
-            .child(dock.clone())
-            .children(leader_border);
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .flex()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(dock.clone())
+                    .children(leader_border),
+            )
+            .children(resize_handle);
 
         // Apply sizing only when the dock is open. When closed the dock is still
         // included in the element tree so its focus handle remains mounted — without
@@ -18472,7 +18489,7 @@ mod tests {
         workspace.update_in(cx, |_workspace, _window, cx| {
             *SystemAppearance::global_mut(cx) = SystemAppearance(theme::Appearance::Light);
             settings::update_settings_file(settings_fs.clone(), cx, |settings, _cx| {
-                settings.theme.theme = Some(ThemeSelection::Static(ThemeName("One Light".into())));
+                settings.theme.theme = Some(ThemeSelection::Static(ThemeName("Zode Light".into())));
             });
         });
         cx.executor().advance_clock(Duration::from_millis(200));
@@ -18481,18 +18498,18 @@ mod tests {
         // Confirm the initial persisted settings contain the static theme
         // we just wrote before any toggling happens.
         let settings_text = SettingsStore::load_settings(&settings_fs).await.unwrap();
-        assert!(settings_text.contains(r#""theme": "One Light""#));
+        assert!(settings_text.contains(r#""theme": "Zode Light""#));
 
-        // Toggle once. This should migrate the persisted theme settings
-        // into light/dark slots and enable system mode.
+        // Toggle once. A static theme has no mode to flip, so the toggle moves
+        // to the opposite of the light appearance the test runs in and fills
+        // both slots with the Zode themes.
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.toggle_theme_mode(&ToggleMode, window, cx);
         });
         cx.executor().advance_clock(Duration::from_millis(200));
         cx.run_until_parked();
 
-        // 1. Static -> Dynamic
-        // this assertion checks theme changed from static to dynamic.
+        // 1. Static -> Dynamic, already in the opposite mode.
         let settings_text = SettingsStore::load_settings(&settings_fs).await.unwrap();
         let parsed: serde_json::Value = settings::parse_json_with_comments(&settings_text).unwrap();
         assert_eq!(
@@ -18500,13 +18517,13 @@ mod tests {
             // The migration fills both slots from the configured defaults, so
             // read them from the constants rather than pinning theme names here.
             serde_json::json!({
-                "mode": "system",
+                "mode": "dark",
                 "light": settings::DEFAULT_LIGHT_THEME,
                 "dark": settings::DEFAULT_DARK_THEME
             })
         );
 
-        // 2. Toggle again, suppose it will change the mode to light
+        // 2. Toggle again: dark flips back to light.
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.toggle_theme_mode(&ToggleMode, window, cx);
         });

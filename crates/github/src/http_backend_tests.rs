@@ -1751,6 +1751,58 @@ async fn an_issue_keeps_its_assignees_avatar_urls(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn an_issue_and_its_comments_keep_the_authors_avatar_url_and_bot_flag(
+    cx: &mut TestAppContext,
+) {
+    let mut issue = issue_json(1, false);
+    issue["user"] = json!({
+        "login": "octocat",
+        "avatar_url": "https://avatars.githubusercontent.com/u/583231?v=4",
+        "type": "User"
+    });
+    let mut bot_comment = comment_json(7);
+    bot_comment["user"] = json!({
+        "login": "dependabot[bot]",
+        "avatar_url": "https://avatars.githubusercontent.com/in/29110?v=4",
+        "type": "Bot"
+    });
+    let anonymous_comment = comment_json(8);
+    let harness = set_up(
+        TokenSource::GhCli,
+        vec![
+            answer(200, &[], json!([issue]).to_string()),
+            answer(
+                200,
+                &[],
+                json!([bot_comment, anonymous_comment]).to_string(),
+            ),
+        ],
+        cx,
+    );
+    let page = harness
+        .backend
+        .list_issues(&repository(), &IssueFilter::default(), None)
+        .await
+        .expect("a page");
+    assert_eq!(
+        page.items[0].author_avatar_url.as_deref(),
+        Some("https://avatars.githubusercontent.com/u/583231?v=4")
+    );
+    let comments = harness
+        .backend
+        .list_comments(&repository(), 1, None)
+        .await
+        .expect("comments");
+    assert_eq!(
+        comments.items[0].author_avatar_url.as_deref(),
+        Some("https://avatars.githubusercontent.com/in/29110?v=4")
+    );
+    assert!(comments.items[0].author_is_bot);
+    assert_eq!(comments.items[1].author_avatar_url, None);
+    assert!(!comments.items[1].author_is_bot);
+}
+
+#[gpui::test]
 async fn the_authorization_header_is_marked_sensitive(cx: &mut TestAppContext) {
     let harness = set_up(
         TokenSource::GhCli,

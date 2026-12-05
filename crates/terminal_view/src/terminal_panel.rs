@@ -92,6 +92,27 @@ pub struct TerminalPanel {
     active: bool,
 }
 
+/// What the panel's "+" offers: the list a centre pane's "+" offers, with its
+/// terminal opening here, then a terminal on each paired host and the task
+/// spawner.
+fn new_menu(menu: ContextMenu, host_names: Vec<String>) -> ContextMenu {
+    let menu =
+        pane::new_item_menu_with_terminal(menu, workspace::NewTerminal::default().boxed_clone())
+            .separator();
+    host_names
+        .into_iter()
+        .fold(menu, |menu, host| {
+            menu.action(
+                format!("New Terminal on {host}"),
+                zode_actions::execution_host::NewTerminalOnHost { host }.boxed_clone(),
+            )
+        })
+        // We want the focus to go back to terminal panel once task modal is dismissed,
+        // hence we focus that first. Otherwise, we'd end up without a focused element, as
+        // context menu will be gone the moment we spawn the modal.
+        .action("Spawn Task", zode_actions::Spawn::modal().boxed_clone())
+}
+
 impl TerminalPanel {
     pub fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let project = workspace.project();
@@ -182,29 +203,7 @@ impl TerminalPanel {
                                     })
                                     .unwrap_or_default();
                                 let menu = ContextMenu::build(window, cx, |menu, _, _| {
-                                    menu.context(focus_handle.clone())
-                                        .action(
-                                            "New Terminal",
-                                            workspace::NewTerminal::default().boxed_clone(),
-                                        )
-                                        .map(|menu| {
-                                            host_names.into_iter().fold(menu, |menu, host| {
-                                                menu.action(
-                                                    format!("New Terminal on {host}"),
-                                                    zode_actions::execution_host::NewTerminalOnHost {
-                                                        host,
-                                                    }
-                                                    .boxed_clone(),
-                                                )
-                                            })
-                                        })
-                                        // We want the focus to go back to terminal panel once task modal is dismissed,
-                                        // hence we focus that first. Otherwise, we'd end up without a focused element, as
-                                        // context menu will be gone the moment we spawn the modal.
-                                        .action(
-                                            "Spawn Task",
-                                            zode_actions::Spawn::modal().boxed_clone(),
-                                        )
+                                    new_menu(menu.context(focus_handle.clone()), host_names)
                                 });
 
                                 Some(menu)
@@ -1965,6 +1964,49 @@ mod tests {
     use project::FakeFs;
     use settings::SettingsStore;
     use workspace::MultiWorkspace;
+
+    /// The "+" lists what a centre pane's "+" lists, but its terminal opens in the
+    /// panel, then the paired hosts and the task spawner.
+    #[gpui::test]
+    async fn the_new_menu_is_the_panes_list_with_terminal_extras(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (_, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let menu = cx.update(|window, cx| {
+            ContextMenu::build(window, cx, |menu, _, _| {
+                new_menu(menu, vec!["studio".to_string()])
+            })
+        });
+
+        menu.read_with(cx, |menu, _| {
+            let labels = menu.entry_labels();
+            for expected in [
+                "New File",
+                "Search Project",
+                "New Terminal",
+                "New Terminal on studio",
+                "Spawn Task",
+            ] {
+                assert!(
+                    labels.iter().any(|label| label == expected),
+                    "{expected} in {labels:?}"
+                );
+            }
+            let terminal = menu
+                .entry_action("New Terminal")
+                .expect("the menu offers a terminal");
+            assert!(
+                terminal.partial_eq(&workspace::NewTerminal::default()),
+                "it opens in the panel, not in a centre pane"
+            );
+        });
+    }
 
     #[test]
     fn test_prepare_empty_task() {

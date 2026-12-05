@@ -124,6 +124,13 @@ impl Button {
     }
 
     /// Defines the size of the button's label.
+    /// A height of its own in place of the size's, for a button the design draws
+    /// between two of the sizes.
+    pub fn height(mut self, height: DefiniteLength) -> Self {
+        self.base = self.base.height(height);
+        self
+    }
+
     pub fn label_size(mut self, label_size: impl Into<Option<LabelSize>>) -> Self {
         self.label_size = label_size.into();
         self
@@ -157,7 +164,8 @@ impl Button {
         self
     }
 
-    /// Display the keybinding that triggers the button action.
+    /// Display the keybinding that triggers the button action. A button always draws
+    /// it at 11px, whatever size the binding itself was given.
     pub fn key_binding(mut self, key_binding: impl Into<Option<KeyBinding>>) -> Self {
         self.key_binding = key_binding.into();
         self
@@ -192,6 +200,13 @@ impl Button {
     /// When `loading` is `true`, any `start_icon` is ignored. and a rotating
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
+        self
+    }
+
+    /// The settings "select" look: at least 130px wide, the label at one end and
+    /// the end icon at the other.
+    pub fn select_trigger(mut self) -> Self {
+        self.base = self.base.select_trigger();
         self
     }
 }
@@ -377,29 +392,33 @@ impl RenderOnce for Button {
             .filter(|_| is_selected)
             .unwrap_or(self.label);
 
-        // `ButtonStyle::Brand` has to say what sits on top of its fill from here,
-        // because `ButtonLikeStyles::label_color` is never read -- filling it in
-        // over in `button_like.rs` paints nothing. Left to the default, a brand
-        // button's text would be `colors().text`: near-black on the light fill,
-        // at a contrast the palette never measured.
+        // `ButtonLikeStyles::label_color` is never read, so a style that puts its own
+        // colour on its fill (the primary and destructive buttons) has to say what
+        // that colour is from here. Left to the default, the text would be
+        // `colors().text`: near-black on the light primary fill, at a contrast the
+        // palette never measured.
         //
-        // It takes precedence over `is_selected` because the fill itself does not
-        // change when the button is selected, so its foreground must not either.
-        // A selected button with no selected style of its own takes the brand's
-        // solid fill with a white label, so nothing selected reads as orange text.
+        // A selected button with no selected style of its own takes the neutral
+        // selected look, so nothing selected reads as accent-coloured text.
         if is_selected && self.base.selected_style.is_none() {
-            self.base.selected_style = Some(ButtonStyle::Tinted(TintColor::Accent));
+            self.base.selected_style = Some(ButtonStyle::Selected);
         }
         let effective_style = self
             .base
             .selected_style
             .filter(|_| is_selected)
             .unwrap_or(self.base.style);
-        let on_brand_fill = matches!(
+        let brand_foreground = effective_style.foreground(cx).map(Color::Custom);
+        let is_primary = matches!(
             effective_style,
             ButtonStyle::Brand | ButtonStyle::Tinted(TintColor::Accent)
         );
-        let brand_foreground = on_brand_fill.then(|| Color::Custom(crate::brand_on_solid(cx)));
+        let label_weight = if is_primary {
+            gpui::FontWeight::SEMIBOLD
+        } else {
+            gpui::FontWeight::MEDIUM
+        };
+        let default_label_size = self.base.size.label_size();
 
         let label_color = if is_disabled {
             Color::Disabled
@@ -446,14 +465,17 @@ impl RenderOnce for Button {
                         .child(
                             Label::new(label)
                                 .color(label_color)
-                                .weight(gpui::FontWeight::MEDIUM)
-                                .size(self.label_size.unwrap_or_default())
+                                .weight(label_weight)
+                                .size(self.label_size.unwrap_or(default_label_size))
                                 .when_some(self.alpha, |this, alpha| this.alpha(alpha))
                                 .when(self.truncate, |this| this.truncate()),
                         )
-                        .children(self.key_binding.map(|key_binding| match brand_foreground {
-                            Some(foreground) if !is_disabled => key_binding.color(foreground),
-                            _ => key_binding,
+                        .children(self.key_binding.map(|key_binding| {
+                            let key_binding = key_binding.size(TextSize::XSmall.rems(cx));
+                            match brand_foreground {
+                                Some(foreground) if !is_disabled => key_binding.color(foreground),
+                                _ => key_binding,
+                            }
                         })),
                 )
                 .when_some(self.end_icon, |this, icon| {
@@ -516,6 +538,98 @@ impl Component for Button {
                                 "Transparent",
                                 Button::new("transparent", "Transparent")
                                     .style(ButtonStyle::Transparent)
+                                    .into_any_element(),
+                            ),
+                        ],
+                    ),
+                    example_group_with_title(
+                        "Design Roles",
+                        vec![
+                            single_example(
+                                "Primary",
+                                Button::new("role_primary", "Primary")
+                                    .style(ButtonStyle::Brand)
+                                    .into_any_element(),
+                            ),
+                            single_example(
+                                "Secondary",
+                                Button::new("role_secondary", "Secondary")
+                                    .style(ButtonStyle::Filled)
+                                    .into_any_element(),
+                            ),
+                            single_example(
+                                "Ghost",
+                                Button::new("role_ghost", "Ghost")
+                                    .style(ButtonStyle::Subtle)
+                                    .into_any_element(),
+                            ),
+                            single_example(
+                                "Danger",
+                                Button::new("role_danger", "Delete")
+                                    .style(ButtonStyle::Tinted(TintColor::Error))
+                                    .into_any_element(),
+                            ),
+                            single_example(
+                                "Selected",
+                                Button::new("role_selected", "Selected")
+                                    .style(ButtonStyle::Selected)
+                                    .into_any_element(),
+                            ),
+                            single_example(
+                                "Segment",
+                                Button::new("role_segment", "Segment")
+                                    .style(ButtonStyle::Segment)
+                                    .into_any_element(),
+                            ),
+                        ],
+                    ),
+                    example_group_with_title(
+                        "Sizes",
+                        vec![
+                            single_example(
+                                "Large 36",
+                                Button::new("size_large", "Commit")
+                                    .style(ButtonStyle::Brand)
+                                    .size(ButtonSize::Large)
+                                    .into_any_element(),
+                            ),
+                            single_example(
+                                "Medium 32",
+                                Button::new("size_medium", "Save")
+                                    .style(ButtonStyle::Brand)
+                                    .size(ButtonSize::Medium)
+                                    .into_any_element(),
+                            ),
+                            single_example(
+                                "Default 28",
+                                Button::new("size_default", "Fetch")
+                                    .style(ButtonStyle::Filled)
+                                    .into_any_element(),
+                            ),
+                            single_example(
+                                "Compact 24",
+                                Button::new("size_compact", "Open")
+                                    .style(ButtonStyle::Filled)
+                                    .size(ButtonSize::Compact)
+                                    .into_any_element(),
+                            ),
+                        ],
+                    ),
+                    example_group_with_title(
+                        "Disabled",
+                        vec![
+                            single_example(
+                                "Primary",
+                                Button::new("disabled_primary", "Primary")
+                                    .style(ButtonStyle::Brand)
+                                    .disabled(true)
+                                    .into_any_element(),
+                            ),
+                            single_example(
+                                "Secondary",
+                                Button::new("disabled_secondary", "Secondary")
+                                    .style(ButtonStyle::Filled)
+                                    .disabled(true)
                                     .into_any_element(),
                             ),
                         ],
@@ -603,5 +717,51 @@ impl Component for Button {
                 ])
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::KeyBinding;
+    use crate::styles::test_support::use_appearance;
+    use gpui::{KeybindingKeystroke, Keystroke, TestAppContext};
+    use std::rc::Rc;
+
+    struct ButtonWithKeyBinding {
+        asked_size: Option<Pixels>,
+    }
+
+    impl Render for ButtonWithKeyBinding {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let keystroke = KeybindingKeystroke::from_keystroke(
+                Keystroke::parse("k").expect("`k` is a valid keystroke"),
+            );
+            let mut key_binding = KeyBinding::from_keystrokes(Rc::from([keystroke]), false);
+            if let Some(asked_size) = self.asked_size {
+                key_binding = key_binding.size(asked_size);
+            }
+            h_flex().child(Button::new("confirm", "Confirm").key_binding(key_binding))
+        }
+    }
+
+    fn key_binding_height(asked_size: Option<Pixels>, cx: &mut TestAppContext) -> Pixels {
+        cx.update(|cx| use_appearance(cx, theme::Appearance::Dark));
+        let (_, cx) = cx.add_window_view(|_, _| ButtonWithKeyBinding { asked_size });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.debug_bounds("KEY_BINDING-k")
+            .expect("the key binding is drawn")
+            .size
+            .height
+    }
+
+    #[gpui::test]
+    fn a_button_draws_its_key_binding_at_11px_whatever_size_the_caller_asked_for(
+        cx: &mut TestAppContext,
+    ) {
+        let default = key_binding_height(None, cx);
+        let asked_for_12 = key_binding_height(Some(px(12.)), cx);
+        assert_eq!(asked_for_12, default);
     }
 }

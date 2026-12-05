@@ -7,10 +7,11 @@ use gpui::{
     div,
 };
 use project::Project;
-use ui::{Button, ButtonCommon, Clickable, LabelSize, Tooltip};
+use ui::{ButtonCommon, Clickable, Tooltip};
 use workspace::{
     StatusBarSettings, StatusItemView, Workspace,
     item::{ItemHandle, Settings},
+    status_bar_button,
 };
 
 pub struct ActiveBufferEncoding {
@@ -86,8 +87,7 @@ impl Render for ActiveBufferEncoding {
         };
 
         div().child(
-            Button::new("change-encoding", text)
-                .label_size(LabelSize::Small)
+            status_bar_button("change-encoding", text)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if disabled {
                         return;

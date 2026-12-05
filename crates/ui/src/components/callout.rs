@@ -1,4 +1,4 @@
-use gpui::AnyElement;
+use gpui::{AnyElement, Hsla};
 
 use crate::prelude::*;
 
@@ -6,6 +6,42 @@ use crate::prelude::*;
 pub enum BorderPosition {
     Top,
     Bottom,
+}
+
+/// The fill and border of a callout or banner of a given severity.
+///
+/// Error, warning and success take the theme's status tokens (the error pair is
+/// the design's `error.banner` fill and border). Info is not blue here: the design
+/// is monochrome, so an informational message sits on the raised surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SeverityColors {
+    pub background: Hsla,
+    pub border: Hsla,
+}
+
+impl SeverityColors {
+    pub(crate) fn resolve(severity: Severity, cx: &App) -> Self {
+        let status = cx.theme().status();
+        let colors = cx.theme().colors();
+        match severity {
+            Severity::Info => Self {
+                background: colors.element_background,
+                border: colors.border_selected,
+            },
+            Severity::Success => Self {
+                background: status.success_background,
+                border: status.success_border,
+            },
+            Severity::Warning => Self {
+                background: status.warning_background,
+                border: status.warning_border,
+            },
+            Severity::Error => Self {
+                background: status.error_background,
+                border: status.error_border,
+            },
+        }
+    }
 }
 
 /// A callout component for displaying important information that requires user attention.
@@ -117,28 +153,16 @@ impl RenderOnce for Callout {
 
         let has_actions = self.actions_slot.is_some() || self.dismiss_action.is_some();
 
-        let (icon, icon_color, bg_color) = match self.severity {
-            Severity::Info => (
-                IconName::Info,
-                Color::Muted,
-                cx.theme().status().info_background.opacity(0.1),
-            ),
-            Severity::Success => (
-                IconName::Check,
-                Color::Success,
-                cx.theme().status().success.opacity(0.1),
-            ),
-            Severity::Warning => (
-                IconName::Warning,
-                Color::Warning,
-                cx.theme().status().warning_background.opacity(0.2),
-            ),
-            Severity::Error => (
-                IconName::XCircle,
-                Color::Error,
-                cx.theme().status().error.opacity(0.08),
-            ),
+        let (icon, icon_color) = match self.severity {
+            Severity::Info => (IconName::Info, Color::Muted),
+            Severity::Success => (IconName::Check, Color::Success),
+            Severity::Warning => (IconName::Warning, Color::Warning),
+            Severity::Error => (IconName::XCircle, Color::Error),
         };
+        let SeverityColors {
+            background: bg_color,
+            border: border_color,
+        } = SeverityColors::resolve(self.severity, cx);
 
         h_flex()
             .min_w_0()
@@ -150,7 +174,7 @@ impl RenderOnce for Callout {
                 BorderPosition::Top => this.border_t_1(),
                 BorderPosition::Bottom => this.border_b_1(),
             })
-            .border_color(cx.theme().colors().border)
+            .border_color(border_color)
             .bg(bg_color)
             .overflow_x_hidden()
             .when(self.icon.is_some(), |this| {
@@ -361,5 +385,55 @@ impl Component for Callout {
                 .child(example_group_with_title("Severity", severity_examples).vertical())
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::styles::test_support::{APPEARANCES, use_appearance};
+
+    #[gpui::test]
+    fn an_error_callout_takes_the_error_banner_fill_and_border(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                let status = cx.theme().status().clone();
+                let colors = SeverityColors::resolve(Severity::Error, cx);
+                assert_eq!(colors.background, status.error_background, "{appearance:?}");
+                assert_eq!(colors.border, status.error_border, "{appearance:?}");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn warning_and_success_use_their_own_status_tokens(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                let status = cx.theme().status().clone();
+                let warning = SeverityColors::resolve(Severity::Warning, cx);
+                assert_eq!(warning.background, status.warning_background);
+                assert_eq!(warning.border, status.warning_border);
+                let success = SeverityColors::resolve(Severity::Success, cx);
+                assert_eq!(success.background, status.success_background);
+                assert_eq!(success.border, status.success_border);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn an_info_callout_is_neutral_not_blue(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                let colors = cx.theme().colors().clone();
+                let info = SeverityColors::resolve(Severity::Info, cx);
+                assert_eq!(info.background, colors.element_background, "{appearance:?}");
+                assert_eq!(info.border, colors.border_selected, "{appearance:?}");
+            });
+        }
     }
 }

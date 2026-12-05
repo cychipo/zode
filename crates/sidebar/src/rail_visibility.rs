@@ -15,12 +15,8 @@ pub(crate) const TOOL_BUTTONS: [(&str, &str); 3] = [
     ("database", "Database"),
     ("containers", "Containers"),
 ];
-pub(crate) const FOOTER_BUTTONS: [(&str, &str); 4] = [
-    ("projects", "Projects"),
-    ("open", "Open"),
-    ("settings", "Settings"),
-    ("account", "Account"),
-];
+pub(crate) const FOOTER_BUTTONS: [(&str, &str); 2] =
+    [("settings", "Settings"), ("account", "Account")];
 
 pub(crate) fn rail_button_shown(name: &str, cx: &App) -> bool {
     !WorkspaceSettings::get_global(cx)
@@ -80,7 +76,30 @@ impl Sidebar {
                 .fs
                 .clone()
         });
+        let panel_open = self.panel_open(cx);
         let menu = ContextMenu::build(window, cx, move |menu, _, cx| {
+            // What used to be two buttons in the rail's footer. Dispatched, as the
+            // buttons were: showing the panel reaches back into the sidebar.
+            let menu = menu
+                .entry(
+                    if panel_open {
+                        "Hide Project List"
+                    } else {
+                        "Show Project List"
+                    },
+                    Some(Box::new(workspace::ToggleWorkspaceSidebar)),
+                    |window, cx| {
+                        window.dispatch_action(Box::new(workspace::ToggleWorkspaceSidebar), cx);
+                    },
+                )
+                .entry(
+                    "Open Project",
+                    Some(Box::new(workspace::Open::DEFAULT)),
+                    |window, cx| {
+                        window.dispatch_action(Box::new(workspace::Open::DEFAULT), cx);
+                    },
+                )
+                .separator();
             choices
                 .into_iter()
                 .fold(menu.header("Show on the Rail"), |menu, (name, label)| {

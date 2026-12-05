@@ -3,15 +3,16 @@ use component::{example_group, single_example};
 use gpui::{App, FocusHandle, Focusable, Hsla, Length};
 use std::sync::Arc;
 
+use ui::FieldColors;
 use ui::Tooltip;
+use ui::design_metrics::input as metrics;
 use ui::prelude::*;
 
 use crate::ErasedEditor;
 
 pub struct InputFieldStyle {
     text_color: Hsla,
-    background_color: Hsla,
-    border_color: Hsla,
+    field: FieldColors,
 }
 
 /// An Input Field component that can be used to create text fields like search inputs, form fields, etc.
@@ -133,21 +134,19 @@ impl InputField {
 
 impl Render for InputField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let editor = self.editor.clone();
-
         if let Some(masked) = self.masked {
             self.editor.set_masked(masked, window, cx);
         }
 
         let theme_color = cx.theme().colors();
 
+        let focus_handle = self.editor.focus_handle(cx);
+        let is_focused = focus_handle.contains_focused(window, cx);
+
         let style = InputFieldStyle {
             text_color: theme_color.text,
-            background_color: theme_color.editor_background,
-            border_color: theme_color.border_variant,
+            field: FieldColors::resolve(is_focused, cx),
         };
-
-        let focus_handle = self.editor.focus_handle(cx);
 
         let configured_handle = if let Some(tab_index) = self.tab_index {
             focus_handle.tab_index(tab_index).tab_stop(self.tab_stop)
@@ -172,20 +171,16 @@ impl Render for InputField {
                 h_flex()
                     .track_focus(&configured_handle)
                     .min_w(self.min_width)
-                    .min_h_8()
+                    .h(rems_from_px(metrics::HEIGHT))
                     .w_full()
-                    .px_2()
-                    .py_1p5()
+                    .px(px(metrics::PADDING_X))
                     .flex_grow()
                     .text_color(style.text_color)
-                    .rounded_md()
-                    .bg(style.background_color)
+                    .rounded(px(metrics::RADIUS))
+                    .bg(style.field.background)
                     .border_1()
-                    .border_color(style.border_color)
-                    .when(
-                        editor.focus_handle(cx).contains_focused(window, cx),
-                        |this| this.border_color(theme_color.border_focused),
-                    )
+                    .border_color(style.field.border)
+                    .shadow(style.field.ring_shadow())
                     .when_some(self.start_icon, |this, icon| {
                         this.gap_1()
                             .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))

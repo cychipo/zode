@@ -762,6 +762,67 @@ mod tests {
         );
     }
 
+    /// The design draws weights 400, 500, 600 and 700 in Inter and in JetBrains
+    /// Mono. A weight with no file of its own is not an error: the matcher
+    /// quietly hands back the nearest one, so only distinct faces prove each file
+    /// arrived as its own weight.
+    #[test]
+    fn the_bundled_families_resolve_each_designed_weight_to_its_own_face() {
+        use gpui::{Font, FontWeight};
+        use std::borrow::Cow;
+
+        macro_rules! bundled {
+            ($family:literal, $($style:literal),+) => {
+                [$(Cow::Borrowed(
+                    &include_bytes!(concat!(
+                        "../../../assets/fonts/", $family, "-", $style, ".ttf"
+                    ))[..],
+                )),+]
+            };
+        }
+
+        let fonts = MacTextSystem::new();
+        fonts
+            .add_fonts(bundled!("inter/Inter", "Regular", "Medium", "SemiBold", "Bold").into())
+            .unwrap();
+        fonts
+            .add_fonts(
+                bundled!(
+                    "jetbrains-mono/JetBrainsMono",
+                    "Regular",
+                    "Medium",
+                    "SemiBold",
+                    "Bold"
+                )
+                .into(),
+            )
+            .unwrap();
+
+        for family in ["Inter", "JetBrains Mono"] {
+            let faces = [
+                FontWeight::NORMAL,
+                FontWeight::MEDIUM,
+                FontWeight::SEMIBOLD,
+                FontWeight::BOLD,
+            ]
+            .map(|weight| {
+                fonts
+                    .font_id(&Font {
+                        weight,
+                        ..font(family)
+                    })
+                    .unwrap_or_else(|error| panic!("{family} {weight:?} did not load: {error}"))
+            });
+            for (index, face) in faces.iter().enumerate() {
+                assert!(
+                    !faces[..index].contains(face),
+                    "{family} weight {:?} resolved to a face another weight already uses",
+                    [400, 500, 600, 700][index]
+                );
+            }
+        }
+    }
+
     #[test]
     fn test_layout_line_bom_char() {
         let fonts = MacTextSystem::new();

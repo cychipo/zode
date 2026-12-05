@@ -142,13 +142,10 @@ impl InFlight {
 }
 
 pub struct ContainerPanel {
-    /// The width the view was last drawn at, when it is standing on its own.
-    ///
-    /// Measured rather than asked for: a tab is as wide as the pane holds and a
-    /// window as wide as somebody dragged it, and neither number exists until
-    /// the frame is laid out. Read one frame late, which is invisible at this
-    /// scale -- the columns only change when the width crosses the breakpoint.
-    pub(crate) measured_width: Option<Pixels>,
+    /// The list's column widths, one set per kind since the kinds do not share
+    /// columns. Kept for the life of the view, so a dragged column stays where
+    /// it was left while the user switches kinds and back.
+    pub(crate) column_widths: HashMap<ResourceKind, Entity<ui::ResizableColumnsState>>,
     pub(crate) focus_handle: FocusHandle,
     /// Every engine the panel can ask, in the order the switcher shows them.
     ///
@@ -217,12 +214,6 @@ pub struct ContainerPanel {
     /// The row that was clicked, with its logs, or `None` when the list is what
     /// is on screen.
     pub(crate) detail: Option<crate::detail::Detail>,
-    /// Building the log terminal for `detail`.
-    ///
-    /// Held rather than detached, for the reason `load` and `watch` are: it ends
-    /// in a child process running `logs -f`, and a detached build would keep
-    /// producing one after the panel that asked is gone.
-    pub(crate) logs_build: Option<Task<()>>,
     /// Reading what the open container's checkout is on. Held so closing the
     /// view drops the git commands still running for it.
     pub(crate) checkout_probe: Option<Task<()>>,
@@ -417,7 +408,7 @@ impl ContainerPanel {
             active.min(backends.len().saturating_sub(1))
         };
         let mut panel = Self {
-            measured_width: None,
+            column_widths: HashMap::default(),
             focus_handle: cx.focus_handle(),
             active_kind: first_kind(&backends, active_backend),
             backends,
@@ -431,7 +422,6 @@ impl ContainerPanel {
             actions: HashMap::default(),
             next_action_id: 0,
             detail: None,
-            logs_build: None,
             checkout_probe: None,
             confirmation_prep: None,
             switch_task: None,
@@ -1095,7 +1085,7 @@ impl ContainerPanel {
             this.update(cx, |this, cx| {
                 let ready = matches!(state, ListState::Ready(_));
                 if let ListState::Ready(resources) = &state {
-                    this.refresh_detail(resources);
+                    this.refresh_detail(resources, cx);
                     let present: Vec<String> = resources.iter().map(row_key).collect();
                     let present: Vec<&str> = present.iter().map(String::as_str).collect();
                     this.selection.keep_only(&present);

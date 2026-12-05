@@ -21,7 +21,6 @@ Read this feature's files in order, then open any screen's full spec from the ta
 | KeymapEditor          | —   | —    |
 | KeybindingEditorModal | —   | —    |
 | BaseKeymapSelector    | —   | —    |
-| ThemeSelector         | —   | —    |
 | MigrationBanner       | —   | —    |
 
 <!-- end-generated -->

@@ -1,8 +1,14 @@
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use github::{ProjectField, ProjectFieldKind, ProjectV2Item, ProjectValue};
-use gpui::{App, Context, IntoElement, MouseButton, MouseDownEvent, WeakEntity, px};
-use ui::{Table, Tooltip, prelude::*};
+use gpui::{
+    AbsoluteLength, App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, WeakEntity,
+    Window, px,
+};
+use ui::{
+    ColumnWidthConfig, ResizableColumnsState, Table, TableResizeBehavior, Tooltip, prelude::*,
+};
 
 use crate::avatar::render_people;
 use crate::projects::board_card_render::{card_icon, item_people};
@@ -33,7 +39,7 @@ impl ProjectsSection {
     /// The view's visible fields as columns, rows in the view's sort order.
     /// Text, number, date, single-select and iteration cells are edited in
     /// place; a right click on a row opens its menu.
-    pub(crate) fn render_table(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_table(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(details) = self.details() else {
             return div().into_any_element();
         };
@@ -57,6 +63,7 @@ impl ProjectsSection {
                 FieldEditorParts::of(edit),
             )
         });
+        let column_widths = column_widths(&fields, window, cx);
         let handle = cx.entity().downgrade();
         let count = order.len();
         let row_handle = handle.clone();
@@ -66,6 +73,8 @@ impl ProjectsSection {
             .child(
                 Table::new(fields.len())
                     .striped()
+                    .width_config(ColumnWidthConfig::Resizable(column_widths))
+                    .fill_last_column()
                     .interactable(&self.table_state)
                     .map_row(move |(position, row), _window, cx| {
                         // Only the rows on screen get here, so the item is
@@ -145,6 +154,49 @@ impl ProjectsSection {
                     }),
             )
             .into_any_element()
+    }
+}
+
+/// The widths the user dragged the columns to, kept while the table is on
+/// screen. Keyed by the fields shown, so a view with other columns starts
+/// from its own widths rather than from a list of the wrong length.
+fn column_widths(
+    fields: &[&ProjectField],
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ResizableColumnsState> {
+    let mut hasher = DefaultHasher::new();
+    for field in fields {
+        field.id.hash(&mut hasher);
+    }
+    let starting: Vec<f32> = fields.iter().map(|field| starting_width(field)).collect();
+    window.use_keyed_state(
+        ("github-project-table-widths", hasher.finish()),
+        cx,
+        move |_, _| {
+            let count = starting.len();
+            ResizableColumnsState::new(
+                count,
+                starting
+                    .iter()
+                    .map(|width| AbsoluteLength::Pixels(px(*width)))
+                    .collect(),
+                vec![TableResizeBehavior::MinSize(MIN_COLUMN_REMS); count],
+            )
+        },
+    )
+}
+
+/// A dragged column stops here, so it can never vanish under the next one.
+const MIN_COLUMN_REMS: f32 = 3.;
+
+/// The width a column starts at: the title is what a row is read by, people
+/// need room for a few avatars, and the rest hold a word or a date.
+fn starting_width(field: &ProjectField) -> f32 {
+    match field.kind {
+        ProjectFieldKind::Title => 320.,
+        ProjectFieldKind::Assignees | ProjectFieldKind::Labels => 180.,
+        _ => 150.,
     }
 }
 

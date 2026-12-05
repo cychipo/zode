@@ -239,6 +239,9 @@ pub struct Issue {
     pub state: IssueState,
     pub state_reason: Option<StateReason>,
     pub author: Option<String>,
+    /// The author's avatar URL as GitHub sent it. The UI decides whether it
+    /// is safe to load.
+    pub author_avatar_url: Option<String>,
     pub labels: Vec<Label>,
     pub assignees: Vec<String>,
     /// Each assignee's avatar URL as GitHub sent it, by login. The UI decides
@@ -269,6 +272,10 @@ pub struct Comment {
     pub id: u64,
     pub node_id: String,
     pub author: Option<String>,
+    /// As GitHub sent it. The UI decides whether it is safe to load.
+    pub author_avatar_url: Option<String>,
+    /// True when GitHub reports the account as a bot (`user.type == "Bot"`).
+    pub author_is_bot: bool,
     pub body: String,
     pub html_url: String,
     pub created_at: String,

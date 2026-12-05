@@ -46,7 +46,7 @@ Mở Settings Editor bằng `Cmd+,` (macOS) hoặc `Ctrl+,` (Linux/Windows). Tì
 
 Những thay đổi đầu tiên thường gặp:
 
-- **Giao diện (theme)**: Nhấn `Cmd+K Cmd+T` (macOS) hoặc `Ctrl+K Ctrl+T` (Linux/Windows) để mở bộ chọn theme
+- **Giao diện (theme)**: Zode theo chế độ sáng/tối của hệ thống. Muốn tự chọn, đặt `theme.mode` trong Settings là `light` hoặc `dark`
 - **Font**: Tìm `buffer_font_family` trong Settings
 - **Format khi lưu**: Tìm `format_on_save` và đặt thành `on`
 
@@ -64,7 +64,7 @@ Xem [Ngôn ngữ](./languages.md) để biết cách thiết lập cho từng ng
 
 Zode tích hợp sẵn trợ lý AI. Agent mở thành một tab bên cạnh các file của bạn thay vì trong một bảng riêng:
 
-- Nhấn biểu tượng Claude Code, Codex, Antigravity, Copilot hoặc opencode trên thanh bên để mở agent đó — nó chạy như một phiên terminal của CLI riêng của agent, trong một tab bên cạnh các file của bạn.
+- Nhấn nút Agents trên thanh bên để mở agent bạn dùng gần nhất, hoặc chuột phải để chọn Claude Code, Codex, Antigravity, Copilot hay opencode — nó chạy như một phiên terminal của CLI riêng của agent, trong một tab bên cạnh các file của bạn.
 - Mỗi agent cần cài CLI riêng: lần lượt là `claude`, `codex`, `agy`, `copilot` và `opencode`. Nhấn vào agent chưa có CLI thì Zode đưa ra lệnh cài của nhà cung cấp, không im lặng báo lỗi.
 - Để mở phiên thứ hai của một agent đã mở, dùng menu `+` trên thanh tab và chọn "New Claude Code", "New Codex", "New Antigravity", "New Copilot" hoặc "New opencode".
 

@@ -13,13 +13,15 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, Window, prelude::*,
+    DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Render, Window,
+    prelude::*,
 };
 use project::git_store::RepositoryId;
 use settings::Settings as _;
 use ui::{
-    Chip, KeyBinding, Modal, ModalFooter, ModalHeader, Section, SwitchField, ToggleButtonGroup,
-    ToggleButtonWithIcon, ToggleState, Tooltip, prelude::*,
+    FieldColors, KeyBinding, Modal, ModalFooter, ModalHeader, Section, SwitchField,
+    ToggleButtonGroup, ToggleButtonWithIcon, ToggleState, Tooltip, brand_text_secondary,
+    design_metrics::input as input_metrics, prelude::*,
 };
 use ui_input::{ErasedEditorEvent, InputField};
 use workspace::{ModalView, Workspace};
@@ -389,14 +391,16 @@ impl Render for CreateWorktreeModal {
             .elevation_3(cx)
             .occlude()
             .debug_selector(|| "create-worktree-modal".into())
-            .w(rems(40.))
-            .max_h(rems(44.))
+            .w(rems_from_px(FORM_WIDTH))
+            // Tall enough for the design's 36px fields and 28px segments at the
+            // fullest the Branch tab gets.
+            .max_h(rems(48.))
             .child(
                 Modal::new("create-worktree", None)
                     .header(
                         ModalHeader::new()
                             .show_dismiss_button(true)
-                            .child(Headline::new("Create Worktree").size(HeadlineSize::Small)),
+                            .child(Headline::new("Create Worktree").size(HeadlineSize::Medium)),
                     )
                     .section(
                         Section::new().child(
@@ -449,7 +453,7 @@ impl Render for CreateWorktreeModal {
                                     )
                                     .child(
                                         Button::new("create", "Create Worktree")
-                                            .style(ButtonStyle::Filled)
+                                            .style(ButtonStyle::Brand)
                                             .disabled(!can_create)
                                             .key_binding(
                                                 KeyBinding::for_action_in(
@@ -469,6 +473,43 @@ impl Render for CreateWorktreeModal {
     }
 }
 
+const FORM_WIDTH: f32 = 600.;
+const CHIP_HEIGHT: f32 = 28.;
+const CHIP_RADIUS: f32 = 8.;
+const CHIP_PADDING_X: f32 = 12.;
+const MATCH_LIST_RADIUS: f32 = 10.;
+const MATCH_ROW_RADIUS: f32 = 7.;
+
+/// A field's name above it: 12px, medium, muted.
+fn field_label(text: &'static str) -> Label {
+    Label::new(text)
+        .size(LabelSize::Small)
+        .weight(FontWeight::MEDIUM)
+        .color(Color::Muted)
+}
+
+/// A line of small print under a field.
+fn field_hint(text: impl Into<SharedString>) -> Label {
+    Label::new(text)
+        .size(LabelSize::Custom(rems_from_px(11.5)))
+        .color(Color::Muted)
+}
+
+/// The shell of a field that is not an editor: the standard input's height,
+/// radius and padding, in the chrome fill with a plain border.
+fn field_box(cx: &App) -> Div {
+    let colors = FieldColors::resolve(false, cx);
+    h_flex()
+        .w_full()
+        .h(rems_from_px(input_metrics::HEIGHT))
+        .px(rems_from_px(input_metrics::PADDING_X))
+        .gap_2()
+        .rounded(px(input_metrics::RADIUS))
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.background)
+}
+
 impl CreateWorktreeModal {
     /// A field that reports rather than asks.
     ///
@@ -483,33 +524,22 @@ impl CreateWorktreeModal {
         detail: Option<SharedString>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        v_flex()
-            .w_full()
-            .gap_1()
-            .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_h_8()
-                    .px_2()
-                    .py_1p5()
-                    .gap_1p5()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .bg(cx.theme().colors().editor_background)
-                    .child(Label::new(value.clone()).size(LabelSize::Small))
-                    .when_some(detail, |this, detail| {
-                        this.child(
-                            div().flex_1().min_w_0().child(
-                                Label::new(detail)
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted)
-                                    .truncate(),
-                            ),
-                        )
-                    }),
-            )
+        v_flex().w_full().gap_1p5().child(field_label(label)).child(
+            field_box(cx)
+                .debug_selector(move || format!("create-worktree-field-{label}"))
+                .child(Label::new(value.clone()).weight(FontWeight::MEDIUM))
+                .when_some(detail, |this, detail| {
+                    this.child(
+                        div().flex_1().min_w_0().child(
+                            Label::new(detail)
+                                .size(LabelSize::Small)
+                                .buffer_font(cx)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
+                    )
+                }),
+        )
     }
 
     /// The Location field: where it goes, and a button to change it.
@@ -520,47 +550,39 @@ impl CreateWorktreeModal {
     fn render_location_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .w_full()
-            .gap_1()
-            .child(
-                Label::new("Location")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
+            .gap_1p5()
+            .child(field_label("Location"))
             .child(
                 h_flex()
                     .w_full()
-                    .min_h_8()
-                    .px_2()
-                    .py_1p5()
                     .gap_1p5()
-                    .justify_between()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .bg(cx.theme().colors().editor_background)
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Label::new(self.location.display().to_string())
-                                .size(LabelSize::Small)
-                                .truncate(),
-                        ),
+                        field_box(cx)
+                            .debug_selector(|| "create-worktree-field-Location".into())
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Label::new(self.location.display().to_string())
+                                        .size(LabelSize::Small)
+                                        .buffer_font(cx)
+                                        .truncate(),
+                                ),
+                            ),
                     )
                     .child(
                         Button::new("choose-location", "Choose\u{2026}")
-                            .style(ButtonStyle::Subtle)
+                            .style(ButtonStyle::Outlined)
+                            .size(ButtonSize::Large)
                             .on_click(cx.listener(|modal, _, window, cx| {
                                 modal.choose_location(window, cx)
                             })),
                     ),
             )
-            .child(
-                Label::new(format!(
-                    "The checkout lands in a folder named after the branch, inside {}",
-                    self.location.display()
-                ))
-                .size(LabelSize::XSmall)
-                .color(Color::Muted),
-            )
+            .child(field_hint(format!(
+                "The checkout lands in a folder named after the branch, inside {}",
+                self.location.display()
+            )))
     }
 
     fn render_name_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -569,12 +591,8 @@ impl CreateWorktreeModal {
 
         v_flex()
             .w_full()
-            .gap_1()
-            .child(
-                Label::new("Name or 'Create From'")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
+            .gap_1p5()
+            .child(field_label("Name or 'Create From'"))
             .child(
                 div().debug_selector(|| "name-mode".into()).child(
                     ToggleButtonGroup::single_row(
@@ -661,31 +679,46 @@ impl CreateWorktreeModal {
         matches: Vec<SharedString>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let colors = cx.theme().colors().clone();
+        let field = FieldColors::resolve(false, cx);
         v_flex()
             .id("branch-matches")
             .w_full()
-            .max_h(rems(10.5))
+            .max_h(rems(8.75))
             .overflow_y_scroll()
+            .p_1()
+            .rounded(px(MATCH_LIST_RADIUS))
+            .border_1()
+            .border_color(field.border)
+            .bg(field.background)
             .children(matches.into_iter().map(|name| {
                 let selected = self.selected_branch.as_ref() == Some(&name);
                 let chosen = name.clone();
                 h_flex()
                     .id(SharedString::from(format!("branch-{name}")))
                     .w_full()
-                    .gap_1p5()
+                    .gap_2()
                     .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .when(selected, |this| {
-                        this.bg(cx.theme().colors().element_selected)
+                    .py_1p5()
+                    .rounded(px(MATCH_ROW_RADIUS))
+                    .border_1()
+                    .border_color(if selected {
+                        colors.border_selected
+                    } else {
+                        gpui::transparent_black()
                     })
-                    .hover(|style| style.bg(cx.theme().colors().element_hover))
+                    .when(selected, |this| this.bg(colors.element_background))
+                    .hover(|style| style.bg(colors.element_hover))
                     .child(
                         Icon::new(IconName::GitBranch)
                             .size(IconSize::XSmall)
                             .color(Color::Muted),
                     )
-                    .child(Label::new(name).size(LabelSize::Small))
+                    .child(Label::new(name).color(if selected {
+                        Color::Default
+                    } else {
+                        Color::Custom(brand_text_secondary(cx))
+                    }))
                     .on_click(cx.listener(move |modal, _, _, cx| {
                         modal.selected_branch = Some(chosen.clone());
                         cx.notify();
@@ -694,14 +727,12 @@ impl CreateWorktreeModal {
     }
 
     fn render_agent_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors().clone();
+        let secondary = brand_text_secondary(cx);
         v_flex()
             .w_full()
-            .gap_1()
-            .child(
-                Label::new("Agent")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
+            .gap_1p5()
+            .child(field_label("Agent"))
             .child(
                 h_flex()
                     .w_full()
@@ -709,19 +740,39 @@ impl CreateWorktreeModal {
                     .flex_wrap()
                     .children(agent_ui::agent_marks().map(|(id, icon, label)| {
                         let selected = self.agent == Some(id);
-                        div()
+                        h_flex()
                             .id(SharedString::from(label))
+                            .debug_selector(move || format!("create-worktree-agent-{label}"))
+                            .h(rems_from_px(CHIP_HEIGHT))
+                            .px(rems_from_px(CHIP_PADDING_X))
+                            .gap_1p5()
+                            .rounded(px(CHIP_RADIUS))
+                            .border_1()
+                            .cursor_pointer()
+                            .border_color(if selected {
+                                colors.border_focused
+                            } else {
+                                colors.border
+                            })
+                            .bg(if selected {
+                                colors.element_selected
+                            } else {
+                                colors.editor_background
+                            })
+                            .hover(|style| style.border_color(colors.border_focused))
                             .child(
-                                Chip::new(label)
-                                    .icon(icon)
-                                    .icon_color(Color::Custom(agent_ui::agent_color(id)))
-                                    .label_color(if selected {
+                                Icon::new(icon)
+                                    .size(IconSize::Small)
+                                    .color(Color::Custom(agent_ui::agent_color(id))),
+                            )
+                            .child(
+                                Label::new(label)
+                                    .size(LabelSize::Small)
+                                    .when(selected, |label| label.weight(FontWeight::MEDIUM))
+                                    .color(if selected {
                                         Color::Default
                                     } else {
-                                        Color::Muted
-                                    })
-                                    .when(selected, |chip| {
-                                        chip.border_color(cx.theme().colors().border_focused)
+                                        Color::Custom(secondary)
                                     }),
                             )
                             // Choosing the same agent twice clears it: the
@@ -1023,7 +1074,7 @@ mod location {
 #[cfg(test)]
 mod form {
     use super::*;
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, TestAppContext, UpdateGlobal as _, VisualTestContext};
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -1222,5 +1273,37 @@ mod form {
             actions.bottom(),
             shell.bottom()
         );
+    }
+
+    /// The design's sizes: the fields are 36 high, the dialog 600 wide and an
+    /// agent chip 28 high.
+    #[gpui::test]
+    async fn the_fields_chips_and_shell_have_the_design_sizes(cx: &mut TestAppContext) {
+        init(cx);
+        cx.update(|cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(settings::FontSize(16.));
+                });
+            });
+        });
+        let (_modal, cx) = open_with(vec!["develop".into()], cx);
+
+        let shell = cx
+            .debug_bounds("create-worktree-modal")
+            .expect("the form was not drawn");
+        assert_eq!(shell.size.width, gpui::px(600.));
+        for field in [
+            "create-worktree-field-Project",
+            "create-worktree-field-Run on",
+            "create-worktree-field-Location",
+        ] {
+            let bounds = cx.debug_bounds(field).expect("the field was not drawn");
+            assert_eq!(bounds.size.height, gpui::px(36.), "{field}");
+        }
+        let chip = cx
+            .debug_bounds("create-worktree-agent-Claude Code")
+            .expect("the agent chip was not drawn");
+        assert_eq!(chip.size.height, gpui::px(28.));
     }
 }

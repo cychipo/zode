@@ -4,8 +4,10 @@
 //! else, or a picture that fails to load, shows the account's initials.
 
 use gpui::{AnyElement, App, Pixels, SharedUri, img, px};
-use ui::prelude::*;
+use ui::{brand_text_secondary, prelude::*};
 use url::Url;
+
+use crate::untrusted_text::reveal_hidden_characters;
 
 pub const AVATAR_HOST: &str = "avatars.githubusercontent.com";
 
@@ -102,6 +104,34 @@ pub(crate) fn render_avatar(
         None => initials_circle(text, size, cx),
     }
 }
+
+/// A small round picture and `@login`, for the account that opened something.
+pub(crate) fn render_author_tag(
+    id: impl Into<ElementId>,
+    login: &str,
+    avatar_url: Option<&str>,
+    cx: &App,
+) -> AnyElement {
+    let login = reveal_hidden_characters(login).into_owned();
+    h_flex()
+        .id(id.into())
+        .flex_none()
+        .min_w_0()
+        .max_w(px(AUTHOR_TAG_MAX_WIDTH))
+        .gap(px(5.))
+        .tooltip(ui::Tooltip::text(format!("Opened by @{login}")))
+        .child(render_avatar(&login, None, avatar_url, px(16.), cx))
+        .child(
+            Label::new(format!("@{login}"))
+                .size(LabelSize::Small)
+                .color(Color::Custom(brand_text_secondary(cx)))
+                .single_line()
+                .truncate(),
+        )
+        .into_any_element()
+}
+
+const AUTHOR_TAG_MAX_WIDTH: f32 = 140.;
 
 /// The logins drawn beside a facepile: one or two by name, then the first
 /// and how many more.

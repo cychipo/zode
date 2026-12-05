@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
-use gpui::{AnyElement, AnyView, ClickEvent, MouseButton, MouseDownEvent};
+use gpui::{AnyElement, AnyView, ClickEvent, Hsla, MouseButton, MouseDownEvent};
 
-use crate::{Disclosure, prelude::*};
+use crate::design_metrics::row as metrics;
+use crate::{Disclosure, inset_ring, prelude::*};
 
 #[derive(IntoElement, RegisterComponent)]
 pub struct TreeViewItem {
@@ -130,15 +131,45 @@ impl Toggleable for TreeViewItem {
     }
 }
 
+/// The colours a tree row draws.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TreeRowColors {
+    pub selected_fill: Hsla,
+    pub ring: Hsla,
+    pub hover_fill: Hsla,
+    pub focused_border: Hsla,
+    pub label: Hsla,
+    pub selected_label: Hsla,
+}
+
+impl TreeRowColors {
+    pub(crate) fn resolve(cx: &App) -> Self {
+        let colors = cx.theme().colors();
+        Self {
+            selected_fill: colors.ghost_element_selected,
+            ring: colors.border_selected,
+            hover_fill: colors.ghost_element_hover,
+            focused_border: colors.border_focused,
+            label: crate::brand_text_secondary(cx),
+            selected_label: colors.text,
+        }
+    }
+}
+
 impl RenderOnce for TreeViewItem {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let selected_bg = cx.theme().colors().element_active.opacity(0.5);
+        let row = TreeRowColors::resolve(cx);
+        let radius = px(metrics::NAV_RADIUS);
+        let label_color = Color::Custom(if self.selected {
+            row.selected_label
+        } else {
+            row.label
+        });
 
         let transparent_border = cx.theme().colors().border.opacity(0.);
-        let selected_border = cx.theme().colors().border.opacity(0.4);
-        let focused_border = cx.theme().colors().border_focused;
+        let focused_border = row.focused_border;
 
-        let item_size = rems_from_px(28.);
+        let item_size = rems_from_px(metrics::NAV_HEIGHT);
         let indentation_line = h_flex()
             .h(item_size)
             .w(px(22.))
@@ -164,14 +195,16 @@ impl RenderOnce for TreeViewItem {
                     .pl_0p5()
                     .pr_1()
                     .gap_2()
-                    .rounded_sm()
+                    .relative()
+                    .rounded(radius)
                     .border_1()
                     .border_color(transparent_border)
                     .focus_visible(|s| s.border_color(focused_border))
                     .when(self.selected, |this| {
-                        this.border_color(selected_border).bg(selected_bg)
+                        this.bg(row.selected_fill)
+                            .child(inset_ring(row.ring, radius - px(1.)))
                     })
-                    .hover(|s| s.bg(cx.theme().colors().element_hover))
+                    .hover(|s| s.bg(row.hover_fill))
                     .map(|this| {
                         let label = self.label;
 
@@ -184,20 +217,14 @@ impl RenderOnce for TreeViewItem {
                                     .opened_icon(IconName::ChevronDown)
                                     .closed_icon(IconName::ChevronRight),
                             )
-                            .child(
-                                Label::new(label)
-                                    .when(!self.selected, |this| this.color(Color::Muted)),
-                            )
+                            .child(Label::new(label).color(label_color))
                         } else {
                             this.child(indentation_line).child(
                                 h_flex()
                                     .id("nested_inner_tree_view_item")
                                     .w_full()
                                     .flex_grow()
-                                    .child(
-                                        Label::new(label)
-                                            .when(!self.selected, |this| this.color(Color::Muted)),
-                                    ),
+                                    .child(Label::new(label).color(label_color)),
                             )
                         }
                     })
@@ -292,5 +319,33 @@ impl Component for TreeViewItem {
             ])
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use theme::ActiveTheme;
+
+    use super::*;
+    use crate::styles::test_support::{APPEARANCES, use_appearance};
+
+    #[gpui::test]
+    fn a_selected_tree_row_is_raised_ringed_and_bright(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                let colors = cx.theme().colors().clone();
+                let row = TreeRowColors::resolve(cx);
+                assert_eq!(
+                    row.selected_fill, colors.ghost_element_selected,
+                    "{appearance:?}"
+                );
+                assert_eq!(row.ring, colors.border_selected, "{appearance:?}");
+                assert_eq!(row.hover_fill, colors.ghost_element_hover, "{appearance:?}");
+                assert_eq!(row.selected_label, colors.text, "{appearance:?}");
+                assert_eq!(row.label, crate::brand_text_secondary(cx), "{appearance:?}");
+            });
+        }
     }
 }

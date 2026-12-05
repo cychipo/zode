@@ -11,12 +11,17 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use github::{GithubBackend, RepositoryId};
-use gpui::{App, AppContext as _, Context, Entity, IntoElement, PromptLevel, Render, Window};
+use gpui::{
+    App, AppContext as _, Context, Entity, IntoElement, PromptLevel, Render, Styled as _, Window,
+    px, relative,
+};
 use markdown::parser::PARSE_OPTIONS;
 use markdown::{
     DataImages, Markdown, MarkdownElement, MarkdownFont, MarkdownOptions, MarkdownStyle,
 };
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use ui::prelude::ActiveTheme as _;
+use ui::{brand_sunken, brand_text_prose, design_metrics::github as metrics};
 use url::{Host, Url};
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
@@ -516,6 +521,27 @@ pub(crate) fn issue_page(key: &DetailKey) -> String {
 pub struct GithubMarkdown {
     markdown: Entity<Markdown>,
     links: LinkOpener,
+    text_size: f32,
+}
+
+/// The size a comment's text is drawn at.
+const COMMENT_TEXT_SIZE: f32 = metrics::COMMENT_TEXT_SIZE;
+
+/// The editor's markdown style with the design's prose: its text colour and
+/// leading, the sunken code blocks and the raised inline code.
+fn prose_style(text_size: f32, window: &Window, cx: &App) -> MarkdownStyle {
+    let colors = cx.theme().colors();
+    let mut style = MarkdownStyle::themed(MarkdownFont::Editor, window, cx);
+    style.base_text_style.color = brand_text_prose(cx);
+    style.base_text_style.font_size = px(text_size).into();
+    style.base_text_style.line_height = relative(1.6);
+    style.inline_code.background_color = Some(colors.element_background);
+    style.inline_code.font_size = Some(px(text_size * 0.92).into());
+    style.code_block.background = Some(brand_sunken(cx).into());
+    style.code_block.border_color = Some(colors.border);
+    style.code_block.text.font_size = Some(px(12.).into());
+    style.code_block = style.code_block.rounded(px(9.));
+    style
 }
 
 impl GithubMarkdown {
@@ -538,7 +564,15 @@ impl GithubMarkdown {
                 backend,
                 session,
             },
+            text_size: COMMENT_TEXT_SIZE,
         }
+    }
+
+    /// For the text of an issue or pull request itself, a little larger than
+    /// a comment's.
+    pub fn with_text_size(mut self, text_size: f32) -> Self {
+        self.text_size = text_size;
+        self
     }
 
     pub fn source<'a>(&self, cx: &'a App) -> &'a str {
@@ -556,7 +590,7 @@ impl Render for GithubMarkdown {
         let links = self.links.clone();
         MarkdownElement::new(
             self.markdown.clone(),
-            MarkdownStyle::themed(MarkdownFont::Editor, window, cx),
+            prose_style(self.text_size, window, cx),
         )
         .on_url_click(move |destination, window, cx| links.open(&destination, window, cx))
     }

@@ -46,6 +46,8 @@ pub(crate) fn render_compose_trailing(
     let id = resource.id.clone();
     h_flex()
         .debug_selector(move || format!("container-row-buttons:{id}"))
+        .w_full()
+        .justify_end()
         .gap_0p5()
         .children(
             entries

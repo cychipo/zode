@@ -6,9 +6,7 @@ use crate::git_panel_settings::GitPanelScrollbarAccessor;
 use crate::project_diff::{self, BranchDiff, Diff, ProjectDiff};
 use crate::remote_output::{self, RemoteAction};
 use crate::{branch_picker, picker_prompt, render_remote_button};
-use crate::{
-    file_history_view::FileHistoryView, git_panel_settings::GitPanelSettings, git_status_icon,
-};
+use crate::{file_history_view::FileHistoryView, git_panel_settings::GitPanelSettings};
 use alacritty_terminal::vte::ansi;
 use anyhow::Context as _;
 use askpass::AskPassDelegate;
@@ -35,9 +33,9 @@ use git::{
 };
 use gpui::{
     Action, Anchor, AsyncWindowContext, Bounds, ClickEvent, DismissEvent, Entity, EventEmitter,
-    FocusHandle, Focusable, KeyContext, MouseButton, MouseDownEvent, Point, PromptLevel,
-    ScrollStrategy, Subscription, Task, TextStyle, UniformListScrollHandle, WeakEntity, actions,
-    anchored, deferred, point, size, uniform_list,
+    FocusHandle, Focusable, FontWeight, KeyContext, MouseButton, MouseDownEvent, Point,
+    PromptLevel, ScrollStrategy, Subscription, Task, TextStyle, UniformListScrollHandle,
+    WeakEntity, actions, anchored, deferred, point, size, uniform_list,
 };
 use itertools::Itertools;
 use language::{Buffer, File};
@@ -62,8 +60,9 @@ use strum::{IntoEnumIterator, VariantNames};
 use theme_settings::ThemeSettings;
 use time::OffsetDateTime;
 use ui::{
-    ButtonLike, Checkbox, ContextMenu, ElevationIndex, IndentGuideColors, PopoverMenu,
-    RenderedIndentGuide, ScrollAxes, Scrollbars, SplitButton, Tooltip, WithScrollbar, prelude::*,
+    ButtonLike, Checkbox, ContextMenu, ElevationIndex, FieldColors, IndentGuideColors, PopoverMenu,
+    RenderedIndentGuide, ScrollAxes, Scrollbars, Tooltip, WithScrollbar, button_lift_shadows,
+    design_metrics::commit_box, prelude::*,
 };
 use util::paths::PathStyle;
 use util::{ResultExt, TryFutureExt, maybe};
@@ -80,9 +79,10 @@ mod panel_section;
 mod render_commit_box;
 mod render_entries;
 mod render_header;
+mod status_letter;
 
 use graph_section::GraphSectionState;
-use panel_section::PanelSection;
+use panel_section::{PanelSection, section_resize_handle};
 
 actions!(
     git_panel,
@@ -208,16 +208,19 @@ fn git_panel_context_menu(
                 "Discard Tracked Changes",
                 RestoreTrackedFiles.boxed_clone(),
             )
+            .destructive_entry()
             .action_disabled_when(
                 !state.has_new_changes,
                 "Trash Untracked Files",
                 TrashUntrackedFiles.boxed_clone(),
             )
+            .destructive_entry()
             .action_disabled_when(
                 !state.has_discardable_changes,
                 "Discard All Changes…",
                 DiscardAllChanges.boxed_clone(),
             )
+            .destructive_entry()
             .separator()
             .entry(
                 if state.tree_view {
@@ -767,6 +770,12 @@ struct BulkStaging {
 const MAX_PANEL_EDITOR_LINES: usize = 6;
 
 const REPOSITORY_ROW_HEIGHT: Pixels = px(36.);
+/// The repository card is the design's r10 on the editor fill, inset 10 from the panel's edges.
+const REPOSITORY_CARD_RADIUS: f32 = 10.;
+const REPOSITORY_CARD_PADDING_LEFT: f32 = 12.;
+const REPOSITORY_LIST_INSET: f32 = 10.;
+const REPOSITORY_LIST_GAP: f32 = 4.;
+const PANEL_TITLE_PADDING_LEFT: f32 = 16.;
 /// Five rows of `RepositoryRow`.
 const MAX_REPOSITORY_ROWS_HEIGHT: Pixels = px(180.);
 /// A rescan of a small folder finishes in a frame, and an icon that spins for one frame reads as
@@ -776,12 +785,12 @@ const MIN_RELOAD_SPINNER: Duration = Duration::from_millis(500);
 const COMMITS_SECTION_DEFAULT_HEIGHT: Pixels = px(200.);
 const COMMITS_SECTION_MIN_HEIGHT: Pixels = px(80.);
 const COMMITS_SECTION_MAX_HEIGHT: Pixels = px(600.);
-/// The height of a row in any of the panel's lists.
+/// The height of a `Graph` row: `rems(1.75)`, the same unit a section header takes.
 ///
-/// In rems, so it tracks `ui_font_size` the way the `Changes` list and every section header already
-/// do — `rems(1.75)` is the unit all three already agree on. The `Commits` and `Graph` rows used to
-/// carry their own pixel constants, which pinned them to one density while the list directly above
-/// them grew with the font.
+/// In rems, so it tracks `ui_font_size`. The rows used to carry their own pixel constant, which
+/// pinned them to one density while the list directly above them grew with the font. The `Commits`
+/// rows are the design's own 30px (`commit_row::HEIGHT`), likewise in rems, so they follow the font
+/// too.
 fn panel_row_height(window: &Window) -> Pixels {
     rems(1.75).to_pixels(window.rem_size())
 }
@@ -3124,7 +3133,9 @@ impl GitPanel {
                         }
                     };
                     match remote_message {
-                        Ok(remote_message) => this.show_remote_output(action, remote_message, cx),
+                        Ok(remote_message) => {
+                            this.show_remote_output(action, remote_message, &repo, cx)
+                        }
                         Err(e) => {
                             log::error!("Error while fetching {:?}", e);
                             this.show_error_toast(action.name(), e, cx)
@@ -3277,7 +3288,7 @@ impl GitPanel {
 
             let action = RemoteAction::Pull(remote);
             this.update(cx, |this, cx| match remote_message {
-                Ok(remote_message) => this.show_remote_output(action, remote_message, cx),
+                Ok(remote_message) => this.show_remote_output(action, remote_message, &repo, cx),
                 Err(e) => {
                     log::error!("Error while pulling {:?}", e);
                     this.show_error_toast(action.name(), e, cx)
@@ -3363,7 +3374,7 @@ impl GitPanel {
 
             let action = RemoteAction::Push(branch.name().to_owned().into(), remote);
             this.update(cx, |this, cx| match remote_output {
-                Ok(remote_message) => this.show_remote_output(action, remote_message, cx),
+                Ok(remote_message) => this.show_remote_output(action, remote_message, &repo, cx),
                 Err(e) => {
                     log::error!("Error while pushing {:?}", e);
                     this.show_error_toast(action.name(), e, cx)
@@ -3960,12 +3971,14 @@ impl GitPanel {
         &mut self,
         action: RemoteAction,
         info: RemoteCommandOutput,
+        repository: &Entity<Repository>,
         cx: &mut Context<Self>,
     ) {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
-        remote_output::show_remote_output(workspace, action, info, cx);
+        let repository_name = repository.read(cx).display_name();
+        remote_output::show_remote_output(workspace, action, info, Some(repository_name), cx);
     }
 
     pub fn can_commit(&self) -> bool {
@@ -4203,7 +4216,9 @@ impl GitPanel {
                 .context(self.focus_handle.clone())
                 .action(stage_title, ToggleStaged.boxed_clone())
                 .action(restore_title, git::RestoreFile::default().boxed_clone())
+                .destructive_entry()
                 .action("Discard All Changes…", DiscardAllChanges.boxed_clone())
+                .destructive_entry()
                 .action_disabled_when(
                     !is_created,
                     "Add to .gitignore",
@@ -4435,6 +4450,8 @@ impl Render for GitPanel {
         let has_entries = !self.entries.is_empty();
         let has_write_access = self.has_write_access(cx);
         let changes_expanded = self.section_expanded(PanelSectionKind::Changes);
+        let has_top_edge_handle = self.section_expanded(PanelSectionKind::Graph)
+            || self.section_expanded(PanelSectionKind::Commits);
 
         v_flex()
             .id("git_panel")
@@ -4543,6 +4560,13 @@ impl Render for GitPanel {
                                 )
                             }),
                     )
+                    // The Graph and Commits handles sit on those sections' top edges and assume
+                    // whatever is above them takes up the spare height. With Changes folded
+                    // nothing does, so the edge would stay put while the section shrank under a
+                    // pointer moving the other way; the spacer stands in for Changes.
+                    .when(!changes_expanded && has_top_edge_handle, |this| {
+                        this.child(div().flex_1().min_h_0())
+                    })
                     .child(self.render_graph_section(window, cx))
                     .child(self.render_commits_section(cx))
                     .into_any_element(),
@@ -4670,16 +4694,6 @@ impl Panel for GitPanel {
 }
 
 impl PanelHeader for GitPanel {}
-
-pub fn panel_editor_container(_window: &mut Window, cx: &mut App) -> Div {
-    // Width-only: the commit editor sits above the file list and grows with its content, so
-    // forcing a full height here would make it swallow the list.
-    v_flex()
-        .w_full()
-        .gap(px(8.))
-        .p_2()
-        .bg(cx.theme().colors().editor_background)
-}
 
 pub(crate) fn panel_editor_style(monospace: bool, window: &Window, cx: &App) -> EditorStyle {
     let settings = ThemeSettings::get_global(cx);
@@ -4951,15 +4965,17 @@ impl RenderOnce for RepositoryRow {
             .id(("repository-row", repo_id.map_or(0, |id| id.0)))
             .h(REPOSITORY_ROW_HEIGHT)
             .w_full()
-            .px_2()
+            .pl(px(REPOSITORY_CARD_PADDING_LEFT))
+            .pr_2()
             .justify_between()
             .gap_1()
-            .when(is_active, |this| {
-                this.bg(cx.theme().colors().element_selected)
-            })
+            .rounded(px(REPOSITORY_CARD_RADIUS))
+            .border_1()
+            .border_color(cx.theme().colors().border)
+            .bg(cx.theme().colors().editor_background)
             .when_some(activate, |this, repo| {
                 this.cursor_pointer()
-                    .hover(|this| this.bg(cx.theme().colors().element_hover))
+                    .hover(|this| this.bg(cx.theme().colors().ghost_element_hover))
                     .tooltip(Tooltip::text("Switch Active Repository"))
                     .on_click(move |_, _, cx| {
                         // The same path the repository picker takes.
@@ -5250,6 +5266,7 @@ impl Component for RepositoryRow {
 
 pub(crate) fn open_output(
     operation: impl Into<SharedString>,
+    header: String,
     workspace: &mut Workspace,
     output: &str,
     window: &mut Window,
@@ -5260,9 +5277,10 @@ pub(crate) fn open_output(
     let mut handler = GitOutputHandler::default();
     let mut processor = ansi::Processor::<ansi::StdSyncHandler>::default();
     processor.advance(&mut handler, output.as_bytes());
-    let plain_text = handler.output;
+    let text = format!("{header}\n\n{}", handler.output);
+    let highlights = remote_output::output_highlights(&text);
 
-    let buffer = cx.new(|cx| Buffer::local(plain_text.as_str(), cx));
+    let buffer = cx.new(|cx| Buffer::local(text.as_str(), cx));
     buffer.update(cx, |buffer, cx| {
         buffer.set_capability(language::Capability::ReadOnly, cx);
     });
@@ -5272,6 +5290,50 @@ pub(crate) fn open_output(
             buffer.set_title(format!("Output from git {operation}"), cx);
         });
         editor.set_read_only(true);
+
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let colors = cx.theme().colors().clone();
+        let status = cx.theme().status().clone();
+        for (index, tone) in [
+            remote_output::OutputTone::Command,
+            remote_output::OutputTone::Muted,
+            remote_output::OutputTone::Success,
+            remote_output::OutputTone::Failure,
+            remote_output::OutputTone::Link,
+            remote_output::OutputTone::Hash,
+            remote_output::OutputTone::Ref,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let color = match tone {
+                remote_output::OutputTone::Command => colors.text,
+                remote_output::OutputTone::Muted => colors.text_muted,
+                remote_output::OutputTone::Success | remote_output::OutputTone::Ref => {
+                    status.success
+                }
+                remote_output::OutputTone::Failure => status.error,
+                remote_output::OutputTone::Link => colors.text_accent,
+                remote_output::OutputTone::Hash => status.warning,
+            };
+            let ranges = highlights
+                .iter()
+                .filter(|(_, highlight_tone)| *highlight_tone == tone)
+                .map(|(range, _)| {
+                    snapshot.anchor_after(multi_buffer::MultiBufferOffset(range.start))
+                        ..snapshot.anchor_before(multi_buffer::MultiBufferOffset(range.end))
+                })
+                .collect::<Vec<_>>();
+            editor.highlight_text(
+                editor::HighlightKey::ConsoleAnsiHighlight(index),
+                ranges,
+                gpui::HighlightStyle {
+                    color: Some(color),
+                    ..Default::default()
+                },
+                cx,
+            );
+        }
         editor
     });
 
@@ -5329,9 +5391,14 @@ pub(crate) fn show_error_toast(
                 .action("View Log", move |window, cx| {
                     let message = message.clone();
                     let action = action.clone();
+                    let header = remote_output::output_header(
+                        &action,
+                        None,
+                        &RemoteCommandOutput::default(),
+                    );
                     workspace_weak
                         .update(cx, move |workspace, cx| {
-                            open_output(action, workspace, &message, window, cx)
+                            open_output(action, header, workspace, &message, window, cx)
                         })
                         .ok();
                 })

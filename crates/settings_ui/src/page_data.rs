@@ -834,173 +834,19 @@ fn appearance_page() -> SettingsPage {
     fn theme_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Theme"),
-            SettingsPageItem::DynamicItem(DynamicItem {
-                discriminant: SettingItem {
-                    files: USER,
-                    title: "Theme Mode",
-                    description: "Choose a static, fixed theme or dynamically select themes based on appearance and light/dark modes.",
-                    field: Box::new(SettingField {
-                        json_path: Some("theme$"),
-                        pick: |settings_content| {
-                            Some(&dynamic_variants::<settings::ThemeSelection>()[
-                                settings_content
-                                    .theme
-                                    .theme
-                                    .as_ref()?
-                                    .discriminant() as usize])
-                        },
-                        write: |settings_content, value| {
-                            let Some(value) = value else {
-                                settings_content.theme.theme = None;
-                                return;
-                            };
-                            let settings_value = settings_content.theme.theme.get_or_insert_default();
-                            *settings_value = match value {
-                                settings::ThemeSelectionDiscriminants::Static => {
-                                    let name = match settings_value {
-                                        settings::ThemeSelection::Static(_) => return,
-                                        settings::ThemeSelection::Dynamic { mode, light, dark } => {
-                                            match mode {
-                                                theme_settings::ThemeAppearanceMode::Light => light.clone(),
-                                                theme_settings::ThemeAppearanceMode::Dark => dark.clone(),
-                                                theme_settings::ThemeAppearanceMode::System => dark.clone(), // no cx, can't determine correct choice
-                                            }
-                                        },
-                                    };
-                                    settings::ThemeSelection::Static(name)
-                                },
-                                settings::ThemeSelectionDiscriminants::Dynamic => {
-                                    let static_name = match settings_value {
-                                        settings::ThemeSelection::Static(theme_name) => theme_name.clone(),
-                                        settings::ThemeSelection::Dynamic {..} => return,
-                                    };
-
-                                    settings::ThemeSelection::Dynamic {
-                                        mode: settings::ThemeAppearanceMode::System,
-                                        light: static_name.clone(),
-                                        dark: static_name,
-                                    }
-                                },
-                            };
-                        },
-                    }),
-                    metadata: None,
-                },
-                pick_discriminant: |settings_content| {
-                    Some(settings_content.theme.theme.as_ref()?.discriminant() as usize)
-                },
-                fields: dynamic_variants::<settings::ThemeSelection>().into_iter().map(|variant| {
-                    match variant {
-                        settings::ThemeSelectionDiscriminants::Static => vec![
-                            SettingItem {
-                                files: USER,
-                                title: "Theme Name",
-                                description: "The name of your selected theme.",
-                                field: Box::new(SettingField {
-                                    json_path: Some("theme"),
-                                    pick: |settings_content| {
-                                        match settings_content.theme.theme.as_ref() {
-                                            Some(settings::ThemeSelection::Static(name)) => Some(name),
-                                            _ => None
-                                        }
-                                    },
-                                    write: |settings_content, value| {
-                                        let Some(value) = value else {
-                                            return;
-                                        };
-                                        match settings_content
-                                            .theme
-                                            .theme.get_or_insert_default() {
-                                                settings::ThemeSelection::Static(theme_name) => *theme_name = value,
-                                                _ => return
-                                            }
-                                    },
-                                }),
-                                metadata: None,
-                            }
-                        ],
-                        settings::ThemeSelectionDiscriminants::Dynamic => vec![
-                            SettingItem {
-                                files: USER,
-                                title: "Mode",
-                                description: "Choose whether to use the selected light or dark theme or to follow your OS appearance configuration.",
-                                field: Box::new(SettingField {
-                                    json_path: Some("theme.mode"),
-                                    pick: |settings_content| {
-                                        match settings_content.theme.theme.as_ref() {
-                                            Some(settings::ThemeSelection::Dynamic { mode, ..}) => Some(mode),
-                                            _ => None
-                                        }
-                                    },
-                                    write: |settings_content, value| {
-                                        let Some(value) = value else {
-                                            return;
-                                        };
-                                        match settings_content
-                                            .theme
-                                            .theme.get_or_insert_default() {
-                                                settings::ThemeSelection::Dynamic{ mode, ..} => *mode = value,
-                                                _ => return
-                                            }
-                                    },
-                                }),
-                                metadata: None,
-                            },
-                            SettingItem {
-                                files: USER,
-                                title: "Light Theme",
-                                description: "The theme to use when mode is set to light, or when mode is set to system and it is in light mode.",
-                                field: Box::new(SettingField {
-                                    json_path: Some("theme.light"),
-                                    pick: |settings_content| {
-                                        match settings_content.theme.theme.as_ref() {
-                                            Some(settings::ThemeSelection::Dynamic { light, ..}) => Some(light),
-                                            _ => None
-                                        }
-                                    },
-                                    write: |settings_content, value| {
-                                        let Some(value) = value else {
-                                            return;
-                                        };
-                                        match settings_content
-                                            .theme
-                                            .theme.get_or_insert_default() {
-                                                settings::ThemeSelection::Dynamic{ light, ..} => *light = value,
-                                                _ => return
-                                            }
-                                    },
-                                }),
-                                metadata: None,
-                            },
-                            SettingItem {
-                                files: USER,
-                                title: "Dark Theme",
-                                description: "The theme to use when mode is set to dark, or when mode is set to system and it is in dark mode.",
-                                field: Box::new(SettingField {
-                                    json_path: Some("theme.dark"),
-                                    pick: |settings_content| {
-                                        match settings_content.theme.theme.as_ref() {
-                                            Some(settings::ThemeSelection::Dynamic { dark, ..}) => Some(dark),
-                                            _ => None
-                                        }
-                                    },
-                                    write: |settings_content, value| {
-                                        let Some(value) = value else {
-                                            return;
-                                        };
-                                        match settings_content
-                                            .theme
-                                            .theme.get_or_insert_default() {
-                                                settings::ThemeSelection::Dynamic{ dark, ..} => *dark = value,
-                                                _ => return
-                                            }
-                                    },
-                                }),
-                                metadata: None,
-                            }
-                        ],
-                    }
-                }).collect(),
+            SettingsPageItem::SettingItem(SettingItem {
+                files: USER,
+                title: "Mode",
+                description: "Zode has a light and a dark theme. Choose one, or follow your OS appearance.",
+                field: Box::new(SettingField {
+                    json_path: Some("theme.mode"),
+                    pick: |settings_content| match settings_content.theme.theme.as_ref() {
+                        Some(settings::ThemeSelection::Dynamic { mode, .. }) => Some(mode),
+                        _ => None,
+                    },
+                    write: write_theme_mode,
+                }),
+                metadata: None,
             }),
         ]
     }
@@ -1119,16 +965,16 @@ fn appearance_page() -> SettingsPage {
                                     Some(settings::BufferLineHeight::Custom(value)) => Some(value),
                                     _ => None,
                                 },
+                                // The field shows only while Custom is in effect, which
+                                // may come from the shipped defaults rather than the
+                                // file being written, so the edit always writes Custom.
                                 write: |settings_content, value| {
                                     let Some(value) = value else {
                                         return;
                                     };
-                                    match settings_content.theme.buffer_line_height.as_mut() {
-                                        Some(settings::BufferLineHeight::Custom(line_height)) => {
-                                            *line_height = f32::max(value, 1.0)
-                                        }
-                                        _ => return,
-                                    }
+                                    settings_content.theme.buffer_line_height = Some(
+                                        settings::BufferLineHeight::Custom(f32::max(value, 1.0)),
+                                    );
                                 },
                             }),
                             metadata: None,
@@ -1248,6 +1094,40 @@ fn appearance_page() -> SettingsPage {
                     .unimplemented(),
                 ),
                 metadata: None,
+            }),
+        ]
+    }
+
+    fn data_tools_font_section() -> [SettingsPageItem; 2] {
+        [
+            SettingsPageItem::SectionHeader("Database & Docker Font"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Font Family",
+                description: "Font family for the monospace text of the Database and Docker views. If not set, defaults to the terminal font family, then the buffer font family.",
+                field: Box::new(SettingField {
+                    json_path: Some("data_tools.font_family"),
+                    // Falls back the way the font itself does, so the row shows
+                    // the family in use rather than an empty default.
+                    pick: |settings_content| {
+                        settings_content
+                            .data_tools
+                            .as_ref()
+                            .and_then(|data_tools| data_tools.font_family.as_ref())
+                            .or(settings_content
+                                .terminal
+                                .as_ref()
+                                .and_then(|terminal| terminal.font_family.as_ref()))
+                            .or(settings_content.theme.buffer_font_family.as_ref())
+                    },
+                    write: |settings_content, value| {
+                        settings_content
+                            .data_tools
+                            .get_or_insert_default()
+                            .font_family = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
             }),
         ]
     }
@@ -1530,6 +1410,7 @@ fn appearance_page() -> SettingsPage {
         window_section(),
         buffer_font_section(),
         ui_font_section(),
+        data_tools_font_section(),
         text_rendering_section(),
         cursor_section(),
         highlighting_section(),
@@ -6198,8 +6079,69 @@ fn panels_page(cx: &App) -> SettingsPage {
             debugger_panel_section(),
             devices_panel_section(),
             github_panel_section(github::sign_in_with_github_available(cx)),
+            rail_agents_section(),
         ],
     }
+}
+
+/// What a left click on the rail's Agents button opens. Both rows read their
+/// default when nothing is set, so neither shows as a setting with no default.
+fn rail_agents_section() -> Vec<SettingsPageItem> {
+    vec![
+        SettingsPageItem::SectionHeader("Agents Button"),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Default Agent",
+            description: "The agent a click on the rail's Agents button opens. Last Used opens the one used last.",
+            field: Box::new(SettingField {
+                json_path: Some("rail_agents.default_agent"),
+                pick: |settings_content| {
+                    Some(
+                        settings_content
+                            .workspace
+                            .rail_agents
+                            .as_ref()
+                            .and_then(|rail_agents| rail_agents.default_agent.as_ref())
+                            .unwrap_or(&settings::RailDefaultAgent::LastUsed),
+                    )
+                },
+                write: |settings_content, value| {
+                    settings_content
+                        .workspace
+                        .rail_agents
+                        .get_or_insert_default()
+                        .default_agent = value;
+                },
+            }),
+            metadata: None,
+            files: USER,
+        }),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Default Mode",
+            description: "How a session the button starts asks before the agent acts. Without Permission Prompts lets the agent act without asking. An agent already open is shown as it is.",
+            field: Box::new(SettingField {
+                json_path: Some("rail_agents.default_mode"),
+                pick: |settings_content| {
+                    Some(
+                        settings_content
+                            .workspace
+                            .rail_agents
+                            .as_ref()
+                            .and_then(|rail_agents| rail_agents.default_mode.as_ref())
+                            .unwrap_or(&settings::RailAgentMode::Normal),
+                    )
+                },
+                write: |settings_content, value| {
+                    settings_content
+                        .workspace
+                        .rail_agents
+                        .get_or_insert_default()
+                        .default_mode = value;
+                },
+            }),
+            metadata: None,
+            files: USER,
+        }),
+    ]
 }
 
 fn debugger_page() -> SettingsPage {
@@ -6794,26 +6736,96 @@ fn terminal_page() -> SettingsPage {
     fn display_settings_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader("Display Settings"),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Line Height",
-                description: "Line height for terminal text.",
-                field: Box::new(
-                    SettingField {
-                        json_path: Some("terminal.line_height"),
+            SettingsPageItem::DynamicItem(DynamicItem {
+                discriminant: SettingItem {
+                    files: USER,
+                    title: "Line Height",
+                    description: "Line height for terminal text.",
+                    field: Box::new(SettingField {
+                        json_path: Some("terminal.line_height$"),
                         pick: |settings_content| {
-                            settings_content.terminal.as_ref()?.line_height.as_ref()
+                            Some(
+                                &dynamic_variants::<settings::TerminalLineHeight>()[settings_content
+                                    .terminal
+                                    .as_ref()?
+                                    .line_height
+                                    .as_ref()?
+                                    .discriminant()
+                                    as usize],
+                            )
                         },
                         write: |settings_content, value| {
-                            settings_content
-                                .terminal
-                                .get_or_insert_default()
-                                .line_height = value;
+                            let terminal = settings_content.terminal.get_or_insert_default();
+                            let Some(value) = value else {
+                                terminal.line_height = None;
+                                return;
+                            };
+                            let current = terminal.line_height.clone().unwrap_or_default();
+                            terminal.line_height = Some(match value {
+                                settings::TerminalLineHeightDiscriminants::Comfortable => {
+                                    settings::TerminalLineHeight::Comfortable
+                                }
+                                settings::TerminalLineHeightDiscriminants::Standard => {
+                                    settings::TerminalLineHeight::Standard
+                                }
+                                settings::TerminalLineHeightDiscriminants::Custom => {
+                                    settings::TerminalLineHeight::Custom(current.value())
+                                }
+                            });
                         },
-                    }
-                    .unimplemented(),
-                ),
-                metadata: None,
-                files: USER,
+                    }),
+                    metadata: None,
+                },
+                pick_discriminant: |settings_content| {
+                    Some(
+                        settings_content
+                            .terminal
+                            .as_ref()?
+                            .line_height
+                            .as_ref()?
+                            .discriminant() as usize,
+                    )
+                },
+                fields: dynamic_variants::<settings::TerminalLineHeight>()
+                    .into_iter()
+                    .map(|variant| match variant {
+                        settings::TerminalLineHeightDiscriminants::Comfortable => vec![],
+                        settings::TerminalLineHeightDiscriminants::Standard => vec![],
+                        settings::TerminalLineHeightDiscriminants::Custom => vec![SettingItem {
+                            files: USER,
+                            title: "Custom Line Height",
+                            description: "Custom line height value (must be at least 1.0).",
+                            field: Box::new(SettingField {
+                                json_path: Some("terminal.line_height"),
+                                pick: |settings_content| match settings_content
+                                    .terminal
+                                    .as_ref()?
+                                    .line_height
+                                    .as_ref()
+                                {
+                                    Some(settings::TerminalLineHeight::Custom(value)) => {
+                                        Some(value)
+                                    }
+                                    _ => None,
+                                },
+                                // Shown only while Custom is in effect, perhaps from
+                                // the shipped defaults, so the edit always writes Custom.
+                                write: |settings_content, value| {
+                                    let Some(value) = value else {
+                                        return;
+                                    };
+                                    settings_content
+                                        .terminal
+                                        .get_or_insert_default()
+                                        .line_height = Some(settings::TerminalLineHeight::Custom(
+                                        f32::max(value, 1.0),
+                                    ));
+                                },
+                            }),
+                            metadata: None,
+                        }],
+                    })
+                    .collect(),
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Cursor Shape",
@@ -9470,6 +9482,18 @@ where
     <<T as strum::IntoDiscriminant>::Discriminant as strum::VariantArray>::VARIANTS
 }
 
+/// Writes the `Mode` field. `None` is the field being reset to a default that
+/// names no mode, so the whole `theme` selection goes with it.
+fn write_theme_mode(
+    settings_content: &mut SettingsContent,
+    value: Option<settings::ThemeAppearanceMode>,
+) {
+    match value {
+        Some(mode) => theme_settings::set_theme_mode(settings_content, mode),
+        None => settings_content.theme.theme = None,
+    }
+}
+
 /// Updates the `vim_mode` setting, disabling `helix_mode` if present and
 /// `vim_mode` is being enabled.
 fn write_vim_mode(settings: &mut SettingsContent, value: Option<bool>) {
@@ -9491,6 +9515,57 @@ fn write_helix_mode(settings: &mut SettingsContent, value: Option<bool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Agents button rows show their default while nothing is set, so they
+    /// never read as settings with no default, and write under `rail_agents`.
+    /// The mode row starts on the prompts, never without them.
+    #[test]
+    fn the_rail_agents_rows_fall_back_to_their_defaults() {
+        let items = rail_agents_section();
+        let field = |path: &'static str| {
+            items.iter().find_map(|item| match item {
+                SettingsPageItem::SettingItem(item) if item.field.json_path() == Some(path) => {
+                    Some(item.field.as_any())
+                }
+                _ => None,
+            })
+        };
+        let agent = field("rail_agents.default_agent")
+            .and_then(|field| field.downcast_ref::<SettingField<settings::RailDefaultAgent>>())
+            .expect("a row for the agent the button opens");
+        let mode = field("rail_agents.default_mode")
+            .and_then(|field| field.downcast_ref::<SettingField<settings::RailAgentMode>>())
+            .expect("a row for the mode a new session starts in");
+
+        let mut content = SettingsContent::default();
+        assert_eq!(
+            (agent.pick)(&content),
+            Some(&settings::RailDefaultAgent::LastUsed)
+        );
+        assert_eq!(
+            (mode.pick)(&content),
+            Some(&settings::RailAgentMode::Normal)
+        );
+
+        (agent.write)(&mut content, Some(settings::RailDefaultAgent::Codex));
+        (mode.write)(
+            &mut content,
+            Some(settings::RailAgentMode::WithoutPermissionPrompts),
+        );
+        let written = content
+            .workspace
+            .rail_agents
+            .as_ref()
+            .expect("written under rail_agents");
+        assert_eq!(
+            written.default_agent,
+            Some(settings::RailDefaultAgent::Codex)
+        );
+        assert_eq!(
+            written.default_mode,
+            Some(settings::RailAgentMode::WithoutPermissionPrompts)
+        );
+    }
 
     fn translate_provider_item() -> DynamicItem {
         translate_page()
@@ -9519,6 +9594,71 @@ mod tests {
             .get(index)
             .map(|fields| fields.iter().map(|field| field.title).collect())
             .unwrap_or_else(|| vec!["<no field group>"])
+    }
+
+    /// Zode has two themes; the Appearance page offers the mode between them and
+    /// no way to name another.
+    #[test]
+    fn the_appearance_page_offers_a_mode_and_no_theme_names() {
+        let titles = appearance_page()
+            .items
+            .into_vec()
+            .into_iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => Some(item.title),
+                SettingsPageItem::DynamicItem(item) => Some(item.discriminant.title),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+
+        assert!(titles.contains(&"Mode"), "{titles:?}");
+        for removed in ["Theme Mode", "Theme Name", "Light Theme", "Dark Theme"] {
+            assert!(!titles.contains(&removed), "{removed:?} is still offered");
+        }
+    }
+
+    /// The Database & Docker font row shows the family in use, falling back
+    /// as the font does, so it never reads as a setting with no default.
+    #[test]
+    fn the_data_tools_font_row_falls_back_to_the_terminal_then_the_buffer() {
+        let page = appearance_page();
+        let field = page
+            .items
+            .iter()
+            .find_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => item
+                    .field
+                    .as_any()
+                    .downcast_ref::<SettingField<settings::FontFamilyName>>()
+                    .filter(|field| field.json_path == Some("data_tools.font_family")),
+                _ => None,
+            })
+            .expect("the Appearance page has a Database & Docker font row");
+        let family =
+            |content: &SettingsContent| (field.pick)(content).map(|family| family.0.to_string());
+
+        let mut content = SettingsContent::default();
+        content.theme.buffer_font_family = Some(settings::FontFamilyName("Iosevka".into()));
+        assert_eq!(family(&content).as_deref(), Some("Iosevka"));
+
+        content.terminal.get_or_insert_default().font_family =
+            Some(settings::FontFamilyName("Menlo".into()));
+        assert_eq!(family(&content).as_deref(), Some("Menlo"));
+
+        (field.write)(
+            &mut content,
+            Some(settings::FontFamilyName("Fira Code".into())),
+        );
+        assert_eq!(family(&content).as_deref(), Some("Fira Code"));
+        assert_eq!(
+            content
+                .data_tools
+                .as_ref()
+                .and_then(|data_tools| data_tools.font_family.as_ref())
+                .map(|family| family.0.as_ref()),
+            Some("Fira Code"),
+            "written under data_tools, never under the terminal"
+        );
     }
 
     #[test]
@@ -9627,6 +9767,25 @@ mod tests {
         );
     }
 
+    /// The per-field reset writes `None` when the default does not name a mode;
+    /// that has to clear the setting rather than leave the old mode in place.
+    #[test]
+    fn the_mode_field_writes_a_mode_and_clears_on_none() {
+        let mut settings = SettingsContent::default();
+        write_theme_mode(&mut settings, Some(settings::ThemeAppearanceMode::Light));
+        assert_eq!(
+            settings.theme.theme,
+            Some(settings::ThemeSelection::Dynamic {
+                mode: settings::ThemeAppearanceMode::Light,
+                light: settings::ThemeName(settings::DEFAULT_LIGHT_THEME.into()),
+                dark: settings::ThemeName(settings::DEFAULT_DARK_THEME.into()),
+            })
+        );
+
+        write_theme_mode(&mut settings, None);
+        assert_eq!(settings.theme.theme, None);
+    }
+
     #[test]
     fn test_write_vim_helix_mode() {
         // Enabling vim mode while `vim_mode` and `helix_mode` are not yet set
@@ -9666,5 +9825,162 @@ mod tests {
         write_vim_mode(&mut settings, Some(true));
         assert_eq!(settings.vim_mode, Some(true));
         assert_eq!(settings.helix_mode, Some(false));
+    }
+
+    /// The "Line Height" row of `page`, with its discriminant field and the
+    /// number field shown under its Custom variant.
+    fn line_height_item<D: 'static>(
+        page: SettingsPage,
+        custom_index: usize,
+    ) -> (DynamicItem, SettingField<D>, SettingField<f32>) {
+        let item = page
+            .items
+            .into_vec()
+            .into_iter()
+            .find_map(|item| match item {
+                SettingsPageItem::DynamicItem(item) if item.discriminant.title == "Line Height" => {
+                    Some(item)
+                }
+                _ => None,
+            })
+            .expect("the page has a Line Height dropdown");
+        let discriminant = *item
+            .discriminant
+            .field
+            .as_any()
+            .downcast_ref::<SettingField<D>>()
+            .expect("the dropdown picks a line height variant");
+        let custom = *item.fields[custom_index]
+            .first()
+            .and_then(|field| field.field.as_any().downcast_ref::<SettingField<f32>>())
+            .expect("Custom shows a number field");
+        (item, discriminant, custom)
+    }
+
+    /// Does what the settings window does: the dropdown writes only a variant
+    /// other than the one shown, and every write goes through the user's file,
+    /// which is then read back as the app would read it.
+    fn choose_custom_then_edit<D: Copy + PartialEq + std::fmt::Debug + 'static>(
+        user_file: &str,
+        (item, discriminant, custom): &(DynamicItem, SettingField<D>, SettingField<f32>),
+        custom_variant: D,
+        custom_index: usize,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            <settings::SettingsStore as gpui::UpdateGlobal>::update_global(cx, |store, cx| {
+                let mut text = user_file.to_string();
+                store
+                    .set_user_settings(&text, cx)
+                    .result()
+                    .expect("the user file parses");
+                let shown: Option<usize> = store
+                    .get_value_from_file(settings::SettingsFile::User, item.pick_discriminant)
+                    .1;
+                if shown != Some(custom_index) {
+                    text = store
+                        .new_text_for_update(text, |content| {
+                            (discriminant.write)(content, Some(custom_variant))
+                        })
+                        .expect("choosing Custom writes the file");
+                    store
+                        .set_user_settings(&text, cx)
+                        .result()
+                        .expect("the file parses");
+                }
+                assert_eq!(
+                    store
+                        .get_value_from_file(settings::SettingsFile::User, item.pick_discriminant)
+                        .1,
+                    Some(custom_index),
+                    "Custom is chosen, from {user_file:?}"
+                );
+                assert!(
+                    store
+                        .get_value_from_file(settings::SettingsFile::User, custom.pick)
+                        .1
+                        .is_some(),
+                    "the number field has a value to show, from {user_file:?}"
+                );
+
+                for (typed, kept) in [(2.5, 2.5), (0.5, 1.0)] {
+                    text = store
+                        .new_text_for_update(text, |content| (custom.write)(content, Some(typed)))
+                        .expect("an edit writes the file");
+                    store
+                        .set_user_settings(&text, cx)
+                        .result()
+                        .expect("the file parses");
+                    assert_eq!(
+                        store
+                            .get_value_from_file(settings::SettingsFile::User, custom.pick)
+                            .1
+                            .copied(),
+                        Some(kept),
+                        "typing {typed} is kept as {kept}, from {user_file:?}: {text}"
+                    );
+                    assert_eq!(
+                        store
+                            .get_value_from_file(
+                                settings::SettingsFile::User,
+                                item.pick_discriminant
+                            )
+                            .1,
+                        Some(custom_index),
+                        "the dropdown still shows Custom"
+                    );
+                }
+                assert!(
+                    !text.contains("00000"),
+                    "the file holds the number as typed: {text}"
+                );
+            });
+            crate::init_renderers(cx);
+            let renderers = cx.default_global::<crate::SettingFieldRenderer>().clone();
+            let renderers = renderers.renderers.borrow();
+            for field in [&item.discriminant, &item.fields[custom_index][0]] {
+                assert!(
+                    renderers.contains_key(&crate::AnySettingField::type_id(field.field.as_ref())),
+                    "{} has a renderer",
+                    field.title
+                );
+                assert!(
+                    field.field.file_set_in(crate::SettingsUiFile::User, cx).1,
+                    "{} has a value to show",
+                    field.title
+                );
+            }
+        });
+    }
+
+    /// Choosing Custom for the buffer's or the terminal's line height shows
+    /// a number field, and what is typed there is written and stays, whether
+    /// the user's file set a line height before or the shipped default did.
+    #[gpui::test]
+    fn a_custom_line_height_can_be_chosen_and_edited(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+        });
+
+        let custom = settings::BufferLineHeightDiscriminants::Custom;
+        let buffer = line_height_item(appearance_page(), custom as usize);
+        for user_file in [
+            "{}",
+            "{\"buffer_line_height\": \"standard\"}",
+            "{\"buffer_line_height\": {\"custom\": 1.2}}",
+        ] {
+            choose_custom_then_edit(user_file, &buffer, custom, custom as usize, cx);
+        }
+
+        let custom = settings::TerminalLineHeightDiscriminants::Custom;
+        let terminal = line_height_item(terminal_page(), custom as usize);
+        for user_file in [
+            "{}",
+            "{\"terminal\": {\"line_height\": \"comfortable\"}}",
+            "{\"terminal\": {\"line_height\": {\"custom\": 1.2}}}",
+        ] {
+            choose_custom_then_edit(user_file, &terminal, custom, custom as usize, cx);
+        }
     }
 }

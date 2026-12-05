@@ -244,6 +244,13 @@ function sign_app_binaries() {
         rm -rf "/Applications/$bundle_name"
         mv "$app_path" "/Applications/$bundle_name"
         echo "Installed application bundle: /Applications/$bundle_name"
+        # LaunchServices keeps the icon of the bundle that was at this path before, so a new
+        # app icon would not show in Finder or the Dock; re-registering drops the cached one.
+        lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+        if [[ -x "$lsregister" ]]; then
+            "$lsregister" -f "/Applications/$bundle_name" ||
+                echo "Could not re-register /Applications/$bundle_name with LaunchServices; its icon may stay stale until the Dock restarts."
+        fi
         if [ "$open_result" = true ]; then
             echo "Opening /Applications/$bundle_name"
             open "/Applications/$bundle_name"

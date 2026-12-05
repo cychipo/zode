@@ -13,6 +13,13 @@ pub trait ThemeSettingsProvider: Send + Sync + 'static {
     /// Returns the font used for buffers and the terminal.
     fn buffer_font<'a>(&'a self, cx: &'a App) -> &'a Font;
 
+    /// Returns the font of the monospace text in the Docker and Database
+    /// views. Defaults to the buffer font for providers that have no such
+    /// setting.
+    fn data_font<'a>(&'a self, cx: &'a App) -> &'a Font {
+        self.buffer_font(cx)
+    }
+
     /// Returns the UI font size in pixels.
     fn ui_font_size(&self, cx: &App) -> Pixels;
 

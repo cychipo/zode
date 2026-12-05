@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use github::{IssueStateFilter, Label as IssueLabel};
+use github::Label as IssueLabel;
 use gpui::{
     AppContext as _, Context, Entity, Hsla, IntoElement, Render, Subscription, Window, px,
     uniform_list,
@@ -8,10 +8,7 @@ use gpui::{
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use time_format::TimestampFormat;
-use ui::{
-    ContextMenu, DropdownMenu, DropdownStyle, IconPosition, ToggleButtonGroup,
-    ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip, prelude::*,
-};
+use ui::{ContextMenu, DropdownMenu, DropdownStyle, IconPosition, Tooltip, prelude::*};
 use ui_input::{ErasedEditorEvent, InputField};
 
 use crate::issues::epic_tree::ListEntry;
@@ -140,31 +137,6 @@ impl IssueList {
         }
     }
 
-    fn render_state_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
-        let current = self.filters().state;
-        let states = [
-            (IssueStateFilter::Open, "Open"),
-            (IssueStateFilter::Closed, "Closed"),
-            (IssueStateFilter::All, "All"),
-        ];
-        let selected = states
-            .iter()
-            .position(|(state, _)| *state == current)
-            .unwrap_or(0);
-        let this = cx.entity().downgrade();
-        let buttons = states.map(|(state, text)| {
-            let this = this.clone();
-            ToggleButtonSimple::new(text, move |_, _window, cx| {
-                this.update(cx, |this, cx| this.set_state(state, cx)).ok();
-            })
-        });
-        ToggleButtonGroup::single_row("github-issues-state", buttons)
-            .style(ToggleButtonGroupStyle::Outlined)
-            .selected_index(selected)
-            .auto_width()
-            .into_any_element()
-    }
-
     fn render_mine_filter(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let current = self.filters().mine;
         let this = cx.entity().downgrade();
@@ -197,7 +169,7 @@ impl IssueList {
             filter_trigger(IconName::Person, None, text, current.is_some()),
             menu,
         )
-        .style(DropdownStyle::Ghost)
+        .style(DropdownStyle::Outlined)
         .trigger_size(ButtonSize::Compact)
         .trigger_tooltip(Tooltip::text("Whose issues"))
         .into_any_element()
@@ -253,7 +225,7 @@ impl IssueList {
             filter_trigger(IconName::Bookmark, dot, text, current.is_some()),
             menu,
         )
-        .style(DropdownStyle::Ghost)
+        .style(DropdownStyle::Outlined)
         .trigger_size(ButtonSize::Compact)
         .trigger_tooltip(Tooltip::text("Filter by label"))
         .into_any_element()
@@ -316,7 +288,7 @@ impl IssueList {
             filter_trigger(IconName::Pin, None, text, current.is_some()),
             menu,
         )
-        .style(DropdownStyle::Ghost)
+        .style(DropdownStyle::Outlined)
         .trigger_size(ButtonSize::Compact)
         .trigger_tooltip(Tooltip::text("Filter by milestone"))
         .into_any_element()
@@ -379,7 +351,7 @@ impl IssueList {
                 filter_trigger(IconName::SquareDot, None, text, active),
                 menu,
             )
-            .style(DropdownStyle::Ghost)
+            .style(DropdownStyle::Outlined)
             .trigger_size(ButtonSize::Compact)
             .trigger_tooltip(Tooltip::text("Filter by issue type"))
             .into_any_element(),
@@ -396,24 +368,9 @@ impl IssueList {
             .border_color(border)
             .child(
                 h_flex()
-                    .h(px(BAR_HEIGHT))
-                    .px_2()
-                    .gap_2()
-                    .child(self.render_state_toggle(cx))
-                    .child(div().flex_1())
-                    .child(self.render_new_issue_button(cx))
-                    .child(
-                        IconButton::new("github-issues-reload", IconName::RotateCw)
-                            .icon_size(IconSize::Small)
-                            .tooltip(Tooltip::text("Reload issues"))
-                            .on_click(cx.listener(|this, _, _window, cx| this.reload(cx))),
-                    ),
-            )
-            .child(
-                h_flex()
                     .min_h(px(BAR_HEIGHT))
                     .px_2()
-                    .pb_1()
+                    .py_1()
                     .gap_1()
                     .flex_wrap()
                     .child(
@@ -440,7 +397,13 @@ impl IssueList {
                     .child(self.render_mine_filter(window, cx))
                     .child(self.render_label_filter(window, cx))
                     .child(self.render_milestone_filter(window, cx))
-                    .children(self.render_type_filter(window, cx)),
+                    .children(self.render_type_filter(window, cx))
+                    .child(
+                        IconButton::new("github-issues-reload", IconName::RotateCw)
+                            .icon_size(IconSize::Small)
+                            .tooltip(Tooltip::text("Reload issues"))
+                            .on_click(cx.listener(|this, _, _window, cx| this.reload(cx))),
+                    ),
             )
             .into_any_element()
     }
@@ -490,7 +453,7 @@ impl Render for IssueList {
             .children(search_caption)
             .children(placeholder.map(|placeholder| div().flex_none().child(placeholder)))
             .child(
-                div().flex_1().min_h_0().child(
+                crate::github_view_render::well(cx).child(
                     uniform_list(
                         "github-issue-rows",
                         line_count,

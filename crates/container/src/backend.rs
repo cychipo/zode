@@ -170,6 +170,36 @@ pub(crate) fn host_command(
         })
 }
 
+/// How many lines of a log are replayed before it is followed: enough to see
+/// what led up to now without reading a long-running container's whole past.
+pub const LOG_TAIL_LINES: usize = 1000;
+
+/// Starts `logs_command`'s words with `flags` placed right after its `-f`,
+/// which every engine's form carries ahead of any `--` separator, and streams
+/// its lines.
+pub(crate) fn follow_log_lines(
+    host: &dyn CommandHost,
+    (program, mut args): (String, Vec<String>),
+    flags: &[String],
+) -> Option<BoxStream<'static, String>> {
+    let follow = args.iter().position(|arg| arg == "-f")?;
+    args.splice(follow + 1..follow + 1, flags.iter().cloned());
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let command = match host_command(host, &program, &words) {
+        Ok(command) => command,
+        Err(error) => {
+            log::warn!("could not start a log stream: {error}");
+            return None;
+        }
+    };
+    crate::event_stream::text_lines(command)
+}
+
+/// The CPU count `docker info --format {{.NCPU}}` printed, when it is one.
+pub(crate) fn parse_cpu_count(output: &str) -> Option<u32> {
+    output.trim().parse::<u32>().ok().filter(|count| *count > 0)
+}
+
 /// Something the panel learned about a resource without asking.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BackendEvent {
@@ -325,6 +355,21 @@ pub trait ContainerBackend: Send + Sync {
     ) -> Result<Option<Inspection>, ContainerError> {
         let _ = (kind, id);
         Ok(None)
+    }
+
+    /// The resource's log as a stream of lines, each led by the engine's own
+    /// RFC 3339 timestamp, starting from the last [`LOG_TAIL_LINES`] and then
+    /// following. The process behind it dies when the stream is dropped.
+    /// `None` where [`Self::logs_command`] is, or when it could not start.
+    fn log_lines(&self, kind: ResourceKind, id: &str) -> Option<BoxStream<'static, String>> {
+        let _ = (kind, id);
+        None
+    }
+
+    /// How many CPUs the engine's machine has, so a container's CPU use can be
+    /// read against all of them. `None` when the engine cannot say.
+    async fn cpu_count(&self) -> Option<u32> {
+        None
     }
 
     /// Whether [`Self::stats`] answers at all.

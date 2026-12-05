@@ -3,7 +3,9 @@ use crate::rail::rail_button;
 use gpui::{AnyElement, Context};
 use release_channel::AppVersion;
 use remote_control::RemoteControlSettings;
+use ui::design_metrics::overlay;
 use ui::{ContextMenu, PopoverMenu, Tooltip, prelude::*};
+use zode_account::AccountUser;
 use zode_account::{Account, AccountStatus};
 
 impl Sidebar {
@@ -46,7 +48,8 @@ impl Sidebar {
                     })
                     .into_any_element()
             }
-            AccountStatus::SignedIn(_) | AccountStatus::Offline(_) => {
+            AccountStatus::SignedIn(user) | AccountStatus::Offline(user) => {
+                let user = user.clone();
                 let tooltip = summary;
                 let offline = matches!(status, AccountStatus::Offline(_));
 
@@ -75,84 +78,14 @@ impl Sidebar {
                                 .as_ref()
                                 .and_then(|account| account.read(cx).plan()),
                         );
+                        let user = user.clone();
                         Some(ContextMenu::build(window, cx, move |menu, _window, cx| {
-                            let remote_control_on = RemoteControlSettings::is_enabled(cx);
-                            let menu = menu
-                                .when_some(plan.line.clone(), |menu, line| menu.label(line))
-                                .when(plan.upgrade, |menu| {
-                                    menu.action(
-                                        "Upgrade\u{2026}",
-                                        Box::new(zode_account_ui::UpgradePlan),
-                                    )
-                                })
-                                .when(plan.manage, |menu| {
-                                    menu.action(
-                                        "Manage Plan\u{2026}",
-                                        Box::new(zode_account_ui::ManagePlan),
-                                    )
-                                })
-                                .separator();
-                            menu.action(
-                                "Sync Settings\u{2026}",
-                                Box::new(zode_actions::account::SyncSettings),
-                            )
-                            .action(
-                                "Show Recovery Key",
-                                Box::new(zode_actions::account::ShowRecoveryKey),
-                            )
-                            .action(
-                                "Enter Recovery Key\u{2026}",
-                                Box::new(zode_actions::account::EnterRecoveryKey),
-                            )
-                            .action(
-                                "Rotate Recovery Key\u{2026}",
-                                Box::new(zode_actions::account::RotateRecoveryKey),
-                            )
-                            .separator()
-                            .action(
-                                "Environment Files\u{2026}",
-                                Box::new(zode_actions::env_sync::OpenEnvVault),
-                            )
-                            .separator()
-                            .toggleable_entry(
-                                "Remote Control",
-                                remote_control_on,
-                                IconPosition::End,
-                                None,
-                                move |window, cx| {
-                                    if remote_control_on {
-                                        window
-                                            .dispatch_action(Box::new(remote_control::Disable), cx)
-                                    } else {
-                                        window.dispatch_action(Box::new(remote_control::Enable), cx)
-                                    }
-                                },
-                            )
-                            // Offered while off too: a lost device is forgotten
-                            // before remote control is turned back on.
-                            .action(
-                                "Pair a Phone with QR Code\u{2026}",
-                                Box::new(remote_control::PairPhoneWithQr),
-                            )
-                            .action(
-                                "Manage Trusted Devices\u{2026}",
-                                Box::new(remote_control::ManageDevices),
-                            )
-                            .action(
-                                "Open a Zode on Your Account\u{2026}",
-                                Box::new(zode_actions::OpenZodeOnAccount),
-                            )
-                            .separator()
-                            .action(
-                                "Account on the Web",
-                                Box::new(zode_actions::account::OpenAccountOnWeb),
-                            )
-                            .separator()
-                            .action("Sign Out", Box::new(zode_actions::account::SignOut))
-                            .separator()
-                            .action(
-                                format!("About Zode (v{})", AppVersion::display(cx)),
-                                Box::new(zode_actions::About),
+                            fill_account_menu(
+                                menu,
+                                &user,
+                                &plan,
+                                RemoteControlSettings::is_enabled(cx),
+                                AppVersion::display(cx),
                             )
                         }))
                     })
@@ -162,15 +95,111 @@ impl Sidebar {
     }
 }
 
+/// The account menu's entries, in order. Separate from the popover so the
+/// entries can be read back in tests.
+fn fill_account_menu(
+    menu: ContextMenu,
+    user: &AccountUser,
+    plan: &zode_account_ui::PlanMenu,
+    remote_control_on: bool,
+    version: impl std::fmt::Display,
+) -> ContextMenu {
+    let about_label = format!("About Zode (v{version})");
+    let menu = menu
+        .row_height(overlay::MENU_ITEM_HEIGHT_LARGE)
+        .min_width(rems_from_px(overlay::ACCOUNT_MENU_WIDTH).into())
+        .custom_row({
+            let user = user.clone();
+            let plan_line = plan.line.clone();
+            move |_window, cx| zode_account_ui::account_menu_header(&user, plan_line.clone(), cx)
+        })
+        .when(plan.upgrade, |menu| {
+            menu.action("Upgrade\u{2026}", Box::new(zode_account_ui::UpgradePlan))
+        })
+        .when(plan.manage, |menu| {
+            menu.action("Manage Plan\u{2026}", Box::new(zode_account_ui::ManagePlan))
+        })
+        .separator();
+    menu.action(
+        "Sync Settings\u{2026}",
+        Box::new(zode_actions::account::SyncSettings),
+    )
+    .action(
+        "Show Recovery Key",
+        Box::new(zode_actions::account::ShowRecoveryKey),
+    )
+    .action(
+        "Enter Recovery Key\u{2026}",
+        Box::new(zode_actions::account::EnterRecoveryKey),
+    )
+    .action(
+        "Rotate Recovery Key\u{2026}",
+        Box::new(zode_actions::account::RotateRecoveryKey),
+    )
+    .separator()
+    .action(
+        "Environment Files\u{2026}",
+        Box::new(zode_actions::env_sync::OpenEnvVault),
+    )
+    .separator()
+    .toggleable_entry(
+        "Remote Control",
+        remote_control_on,
+        IconPosition::End,
+        None,
+        move |window, cx| {
+            if remote_control_on {
+                window.dispatch_action(Box::new(remote_control::Disable), cx)
+            } else {
+                window.dispatch_action(Box::new(remote_control::Enable), cx)
+            }
+        },
+    )
+    // Offered while off too: a lost device is forgotten
+    // before remote control is turned back on.
+    .action(
+        "Pair a Phone with QR Code\u{2026}",
+        Box::new(remote_control::PairPhoneWithQr),
+    )
+    .action(
+        "Manage Trusted Devices\u{2026}",
+        Box::new(remote_control::ManageDevices),
+    )
+    .action(
+        "Open a Zode on Your Account\u{2026}",
+        Box::new(zode_actions::OpenZodeOnAccount),
+    )
+    .separator()
+    .action(
+        "Account on the Web",
+        Box::new(zode_actions::account::OpenAccountOnWeb),
+    )
+    .action("Sign Out", Box::new(zode_actions::account::SignOut))
+    .destructive_entry()
+    .separator()
+    .custom_entry(
+        move |_window, _cx| {
+            div()
+                .debug_selector(|| "account-menu-about".into())
+                .child(Label::new(about_label.clone()).color(Color::Muted))
+                .into_any_element()
+        },
+        |window, cx| window.dispatch_action(Box::new(zode_actions::About), cx),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use crate::Sidebar;
     use crate::sidebar_tests::init_test;
     use fs::FakeFs;
+    use gpui::px;
     use gpui::{AppContext as _, TestAppContext};
     use project::Project;
+    use ui::{h_flex, prelude::*};
     use workspace::MultiWorkspace;
     use zode_account::{Account, AccountStatus, AccountUser};
+    use zode_account_ui::PlanMenu;
 
     /// Draws the rail for real at every account state.
     ///
@@ -245,5 +274,114 @@ mod tests {
     #[gpui::test]
     async fn the_rail_draws_offline(cx: &mut TestAppContext) {
         draw_rail_with(Some(AccountStatus::Offline(a_user())), cx).await;
+    }
+
+    /// The menu is the design's 30px rows, and the one entry that ends the
+    /// session is the only one drawn as destructive.
+    #[gpui::test]
+    async fn only_sign_out_is_destructive_in_the_account_menu(cx: &mut TestAppContext) {
+        use ui::ContextMenu;
+
+        init_test(cx);
+        let cx = cx.add_empty_window();
+        let menu = cx.update(|window, cx| {
+            ContextMenu::build(window, cx, |menu, _, _| {
+                super::fill_account_menu(
+                    menu,
+                    &a_user(),
+                    &zode_account_ui::plan_menu(None),
+                    false,
+                    "1.0.0",
+                )
+            })
+        });
+        menu.update_in(cx, |menu, _, _| {
+            assert_eq!(menu.entry_destructive("Sign Out"), Some(true));
+            for label in ["Sync Settings\u{2026}", "Account on the Web"] {
+                assert_eq!(menu.entry_destructive(label), Some(false), "{label}");
+            }
+        });
+    }
+
+    fn drawn_account_menu<'a>(
+        plan: &zode_account_ui::PlanMenu,
+        cx: &'a mut TestAppContext,
+    ) -> &'a mut gpui::VisualTestContext {
+        use gpui::{AvailableSpace, UpdateGlobal as _, point, size};
+        use ui::ContextMenu;
+
+        init_test(cx);
+        cx.update(|cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(16.0.into());
+                });
+            })
+        });
+        let cx = cx.add_empty_window();
+        let menu = cx.update(|window, cx| {
+            ContextMenu::build(window, cx, |menu, _, _| {
+                super::fill_account_menu(menu, &a_user(), plan, false, "1.0.0")
+            })
+        });
+        cx.draw(
+            point(px(0.), px(0.)),
+            size(
+                AvailableSpace::Definite(px(600.)),
+                AvailableSpace::Definite(px(900.)),
+            ),
+            |_, _| h_flex().child(menu),
+        );
+        cx
+    }
+
+    /// The design opens the menu with the account itself, and that block has to be
+    /// there before the plan has been read too.
+    #[gpui::test]
+    async fn the_account_menu_opens_with_the_account_even_before_the_plan_is_known(
+        cx: &mut TestAppContext,
+    ) {
+        for plan in [
+            zode_account_ui::plan_menu(None),
+            PlanMenu {
+                line: Some("Plan: Pro (lifetime)".into()),
+                upgrade: false,
+                manage: true,
+            },
+        ] {
+            let cx = drawn_account_menu(&plan, cx);
+            let header = cx
+                .debug_bounds("account-menu-header")
+                .expect("the menu starts with the account block");
+            // The row's own 10px of padding sits either side of the block.
+            let row = cx
+                .debug_bounds("MENU_ROW-Sign Out")
+                .expect("the menu is drawn");
+            assert_eq!(row.size.width - header.size.width, px(20.));
+            assert!(row.size.width >= px(248.), "{:?}", row.size.width);
+            let tile = cx
+                .debug_bounds("account-menu-header-tile")
+                .expect("with the avatar tile");
+            assert_eq!((tile.size.width, tile.size.height), (px(30.), px(30.)));
+        }
+    }
+
+    #[gpui::test]
+    async fn sign_out_follows_the_web_link_with_no_rule_between_them(cx: &mut TestAppContext) {
+        let cx = drawn_account_menu(&zode_account_ui::plan_menu(None), cx);
+        let web = cx
+            .debug_bounds("MENU_ROW-Account on the Web")
+            .expect("web row");
+        let sign_out = cx.debug_bounds("MENU_ROW-Sign Out").expect("sign out row");
+        assert_eq!(sign_out.origin.y, web.bottom());
+    }
+
+    #[gpui::test]
+    async fn the_about_row_is_the_only_muted_one(cx: &mut TestAppContext) {
+        let cx = drawn_account_menu(&zode_account_ui::plan_menu(None), cx);
+        assert!(
+            cx.debug_bounds("account-menu-about").is_some(),
+            "About is drawn as its own muted row"
+        );
     }
 }

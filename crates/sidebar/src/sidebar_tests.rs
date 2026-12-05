@@ -4,7 +4,7 @@ use gpui::{AppContext as _, Focusable as _, TestAppContext};
 use project::Project;
 use serde_json::json;
 use settings::Settings as _;
-use workspace::{MultiWorkspace, ToggleWorkspaceSidebar};
+use workspace::{MultiWorkspace, Sidebar as WorkspaceSidebar, ToggleWorkspaceSidebar};
 
 pub(crate) fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -259,6 +259,102 @@ async fn test_sidebar_box_starts_below_the_title_bar(cx: &mut TestAppContext) {
         title_bar_height,
         after.origin.y
     );
+}
+
+/// The grip lights for the length of a drag of the sidebar's edge and goes dark
+/// on release, as the docks' and the panes' grips do.
+#[gpui::test]
+async fn the_sidebar_grip_is_lit_for_the_length_of_a_drag(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "a.txt": "" })).await;
+    let project = Project::test(fs, ["/root".as_ref()], cx).await;
+
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    multi_workspace.update_in(cx, |mw, window, cx| {
+        let mw_entity = cx.entity();
+        let sidebar = cx.new(|cx| Sidebar::new(mw_entity, window, cx));
+        mw.register_sidebar(sidebar, cx);
+        mw.open_sidebar(cx);
+    });
+    cx.run_until_parked();
+
+    let strip = cx
+        .debug_bounds("SPLIT_GRIP")
+        .expect("the resize handle should carry a grip");
+    assert!(!multi_workspace.read_with(cx, |mw, _| mw.test_sidebar_resize_in_progress()));
+
+    cx.simulate_mouse_down(
+        strip.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    let away = gpui::point(strip.center().x + gpui::px(40.), strip.center().y);
+    cx.simulate_mouse_move(away, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(multi_workspace.read_with(cx, |mw, _| mw.test_sidebar_resize_in_progress()));
+
+    cx.simulate_mouse_up(away, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!multi_workspace.read_with(cx, |mw, _| mw.test_sidebar_resize_in_progress()));
+}
+
+/// The resize handle sits wholly inside the panel's right edge, where nothing
+/// drawn later covers it, and carries the same grip as every other split. A
+/// double click right against the seam resets the panel's width.
+#[gpui::test]
+async fn a_double_click_against_the_seam_resets_the_width(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "a.txt": "" })).await;
+    let project = Project::test(fs, ["/root".as_ref()], cx).await;
+
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let sidebar = multi_workspace.update_in(cx, |mw, window, cx| {
+        let mw_entity = cx.entity();
+        let sidebar = cx.new(|cx| Sidebar::new(mw_entity, window, cx));
+        mw.register_sidebar(sidebar.clone(), cx);
+        mw.open_sidebar(cx);
+        sidebar
+    });
+    sidebar.update(cx, |sidebar, cx| {
+        WorkspaceSidebar::set_width(sidebar, Some(gpui::px(400.)), cx)
+    });
+    cx.run_until_parked();
+
+    let container = cx
+        .debug_bounds("sidebar-container")
+        .expect("the sidebar container should be drawn");
+    let grip = cx
+        .debug_bounds("SPLIT_GRIP")
+        .expect("the resize handle should carry a grip");
+    assert_eq!(grip.size.width, gpui::px(6.), "the grip strip is 6px wide");
+    assert_eq!(grip.size.height, container.size.height);
+    assert_eq!(
+        grip.right(),
+        container.right(),
+        "the handle ends on the panel's right edge"
+    );
+
+    let against_the_seam = gpui::point(container.right() - gpui::px(1.), container.center().y);
+    cx.simulate_mouse_move(against_the_seam, None, gpui::Modifiers::none());
+    cx.simulate_event(gpui::MouseUpEvent {
+        position: against_the_seam,
+        modifiers: gpui::Modifiers::none(),
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+    });
+    cx.run_until_parked();
+
+    sidebar.read_with(cx, |sidebar, cx| {
+        assert_eq!(
+            WorkspaceSidebar::width(sidebar, cx),
+            gpui::px(300.),
+            "a double click on the handle against the seam resets the width"
+        );
+    });
 }
 
 /// On Windows and Linux nothing needs the corner above the rail, so the title bar

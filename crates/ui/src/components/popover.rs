@@ -1,3 +1,4 @@
+use crate::design_metrics::overlay;
 use crate::prelude::*;
 use crate::v_flex;
 use gpui::{
@@ -5,8 +6,9 @@ use gpui::{
 };
 use smallvec::SmallVec;
 
-/// Y height added beyond the size of the contents.
-pub const POPOVER_Y_PADDING: Pixels = px(8.);
+/// Y height added beyond the size of the contents: the design's 6px of padding
+/// above and below.
+pub const POPOVER_Y_PADDING: Pixels = px(overlay::MENU_PADDING * 2.);
 
 /// A popover is used to display a menu or show some options.
 ///

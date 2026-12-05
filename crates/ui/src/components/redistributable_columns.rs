@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui::{
     AbsoluteLength, AppContext as _, Bounds, DefiniteLength, DragMoveEvent, Empty, Entity,
-    EntityId, Length, Stateful, WeakEntity,
+    EntityId, Hsla, Length, Stateful, WeakEntity,
 };
 use itertools::intersperse_with;
 
@@ -18,6 +18,31 @@ use crate::{
 
 pub(crate) const RESIZE_COLUMN_WIDTH: f32 = 8.0;
 pub(crate) const RESIZE_DIVIDER_WIDTH: f32 = 1.0;
+
+/// Whether a column divider is drawn all the time or only once the pointer is on
+/// its handle or it is being dragged.
+///
+/// A table whose cells draw their own borders already has a line there, so it
+/// keeps the divider; every other table shows the line only when there is
+/// something to grab.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum ResizeDividerVisibility {
+    Always,
+    OnHover,
+}
+
+pub(crate) fn divider_fill(
+    visibility: ResizeDividerVisibility,
+    highlighted: bool,
+    cx: &App,
+) -> Hsla {
+    let colors = cx.theme().colors();
+    match (visibility, highlighted) {
+        (_, true) => colors.border_focused,
+        (ResizeDividerVisibility::Always, false) => colors.border.opacity(0.8),
+        (ResizeDividerVisibility::OnHover, false) => gpui::transparent_black(),
+    }
+}
 
 /// Drag payload for column resize handles.
 /// Includes the `EntityId` of the owning column state so that
@@ -418,8 +443,25 @@ pub fn bind_redistributable_columns(
         })
 }
 
+/// The resize handles of a redistributable table, with a divider that is always
+/// drawn. See [`render_redistributable_columns_resize_handles_with`] to draw it
+/// only on hover.
 pub fn render_redistributable_columns_resize_handles(
     columns_state: &Entity<RedistributableColumnsState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    render_redistributable_columns_resize_handles_with(
+        columns_state,
+        ResizeDividerVisibility::Always,
+        window,
+        cx,
+    )
+}
+
+pub fn render_redistributable_columns_resize_handles_with(
+    columns_state: &Entity<RedistributableColumnsState>,
+    visibility: ResizeDividerVisibility,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -463,6 +505,7 @@ pub fn render_redistributable_columns_resize_handles(
                     divider,
                     current_column_ix,
                     resize_behavior[current_column_ix].is_resizable(),
+                    visibility,
                     entity_id,
                     on_reset,
                     on_drag_end,
@@ -488,6 +531,7 @@ pub fn render_redistributable_columns_resize_handles(
 /// - `divider`: a pre-positioned divider element (with absolute or relative positioning)
 /// - `col_idx`: which column this divider is for
 /// - `is_resizable`: whether the column supports resizing
+/// - `visibility`: whether the divider line is always drawn or only on hover
 /// - `entity_id`: the `EntityId` of the owning column state (for the drag payload)
 /// - `on_reset`: called on double-click to reset the column to its initial width
 /// - `on_drag_end`: called when the drag ends (e.g. to commit preview widths)
@@ -495,6 +539,7 @@ pub(crate) fn render_column_resize_divider(
     divider: Stateful<Div>,
     col_idx: usize,
     is_resizable: bool,
+    visibility: ResizeDividerVisibility,
     entity_id: EntityId,
     on_reset: Rc<dyn Fn(&mut Window, &mut App)>,
     on_drag_end: Option<Rc<dyn Fn(&mut App)>>,
@@ -502,14 +547,14 @@ pub(crate) fn render_column_resize_divider(
     cx: &mut App,
 ) -> AnyElement {
     window.with_id(col_idx, |window| {
-        let mut resize_divider = divider.w(px(RESIZE_DIVIDER_WIDTH)).h_full().bg(cx
-            .theme()
-            .colors()
-            .border
-            .opacity(0.8));
+        let mut resize_divider = divider
+            .w(px(RESIZE_DIVIDER_WIDTH))
+            .h_full()
+            .bg(divider_fill(visibility, false, cx));
 
         let mut resize_handle = div()
             .id("column-resize-handle")
+            .debug_selector(|| format!("COLUMN_RESIZE_HANDLE-{col_idx}"))
             .absolute()
             .left_neg_0p5()
             .w(px(RESIZE_COLUMN_WIDTH))
@@ -519,7 +564,7 @@ pub(crate) fn render_column_resize_divider(
             let is_highlighted = window.use_state(cx, |_window, _cx| false);
 
             resize_divider = resize_divider.when(*is_highlighted.read(cx), |div| {
-                div.bg(cx.theme().colors().border_focused)
+                div.bg(divider_fill(visibility, true, cx))
             });
 
             resize_handle = resize_handle

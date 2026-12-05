@@ -15,6 +15,8 @@ pub const COMMIT_CIRCLE_STROKE_WIDTH: Pixels = px(1.5);
 pub const LANE_WIDTH: Pixels = px(16.0);
 pub const LEFT_PADDING: Pixels = px(12.0);
 pub const LINE_WIDTH: Pixels = px(1.5);
+/// The `rem_size` the panel's pixel values were drawn at.
+const REFERENCE_REM_SIZE: Pixels = px(16.0);
 /// Extra vertical breathing room added to the UI line height when computing the graph's row
 /// height, so commit dots and lines have space around them.
 pub const ROW_VERTICAL_PADDING: Pixels = px(4.0);
@@ -476,8 +478,76 @@ impl GraphData {
     }
 }
 
-pub fn lane_center_x(bounds: Bounds<Pixels>, lane: f32) -> Pixels {
-    bounds.origin.x + LEFT_PADDING + lane * LANE_WIDTH + LANE_WIDTH / 2.0
+/// Sizes the lane painter draws with. The graph tab keeps the defaults; the git panel scales
+/// every value with the UI font size so the dots and lanes stay in step with rows measured in rems.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct LaneMetrics {
+    pub node_radius: Pixels,
+    /// Width of the ring painted around a node in the surface colour. Zero draws no ring.
+    pub halo_width: Pixels,
+    pub lane_width: Pixels,
+    pub left_padding: Pixels,
+    pub line_width: Pixels,
+    /// Space between the last lane a row uses and where its subject starts.
+    pub text_gap: Pixels,
+}
+
+impl LaneMetrics {
+    pub fn graph_tab() -> Self {
+        Self {
+            node_radius: COMMIT_CIRCLE_RADIUS,
+            halo_width: px(0.),
+            lane_width: LANE_WIDTH,
+            left_padding: LEFT_PADDING,
+            line_width: LINE_WIDTH,
+            text_gap: px(0.),
+        }
+    }
+
+    /// The panel's sizes as drawn at a 16px rem, scaled to `rem_size`.
+    pub fn panel(rem_size: Pixels) -> Self {
+        let scale = rem_size / REFERENCE_REM_SIZE;
+        Self {
+            node_radius: px(4.) * scale,
+            halo_width: px(3.) * scale,
+            lane_width: px(16.) * scale,
+            left_padding: px(16.) * scale,
+            line_width: px(1.5) * scale,
+            text_gap: px(6.) * scale,
+        }
+    }
+
+    /// Distance from the left edge of the lane canvas to the middle of a lane.
+    pub fn lane_center_offset(&self, lane: f32) -> Pixels {
+        self.left_padding + lane * self.lane_width + self.lane_width / 2.0
+    }
+
+    /// Where a subject starts on a row that draws `lanes` lanes.
+    pub fn subject_indent(&self, lanes: usize) -> Pixels {
+        self.left_padding + self.lane_width * lanes.max(1) as f32 + self.text_gap
+    }
+}
+
+/// The colours for lanes in the git panel: the two the design names first, then the theme's
+/// accents so a log with more branches still tells them apart.
+pub fn panel_palette(muted: Hsla, accent: Hsla, accents: &[Hsla]) -> Vec<Hsla> {
+    let mut palette = Vec::with_capacity(accents.len() + 2);
+    palette.push(muted);
+    palette.push(accent);
+    palette.extend_from_slice(accents);
+    palette
+}
+
+/// Colour of a commit's dot and of the lines leaving it.
+pub fn palette_color(palette: &[Hsla], color_idx: usize) -> Hsla {
+    palette
+        .get(color_idx % palette.len().max(1))
+        .copied()
+        .unwrap_or_default()
+}
+
+pub fn lane_center_x(bounds: Bounds<Pixels>, lane: f32, metrics: &LaneMetrics) -> Pixels {
+    bounds.origin.x + metrics.lane_center_offset(lane)
 }
 
 pub fn to_row_center(
@@ -489,9 +559,13 @@ pub fn to_row_center(
     bounds.origin.y + to_row as f32 * row_height + row_height / 2.0 - scroll_offset
 }
 
-pub fn draw_commit_circle(center_x: Pixels, center_y: Pixels, color: Hsla, window: &mut Window) {
-    let radius = COMMIT_CIRCLE_RADIUS;
-
+pub fn draw_commit_circle(
+    center_x: Pixels,
+    center_y: Pixels,
+    radius: Pixels,
+    color: Hsla,
+    window: &mut Window,
+) {
     let mut builder = PathBuilder::fill();
 
     // Start at the rightmost point of the circle
@@ -532,7 +606,15 @@ pub struct LanePaint {
     pub row_height: Pixels,
     pub hovered_entry_idx: Option<usize>,
     pub selected_entry_idx: Option<usize>,
-    pub accent_colors: AccentColors,
+    /// Colour per branch, indexed by the colour a lane was given when `GraphData` laid it out, so
+    /// `GraphData::new` has to be told this palette's length.
+    pub palette: Vec<Hsla>,
+    /// Paints the dot of the row at `head_row` instead of the lane's own colour.
+    pub head_color: Option<Hsla>,
+    pub head_row: Option<usize>,
+    /// The colour of the surface the graph sits on, used for the ring around each dot.
+    pub halo_color: Hsla,
+    pub metrics: LaneMetrics,
     pub hover_bg: Hsla,
     pub selected_bg: Hsla,
 }
@@ -546,7 +628,11 @@ pub fn paint_lanes(params: LanePaint, bounds: Bounds<Pixels>, window: &mut Windo
         row_height,
         hovered_entry_idx,
         selected_entry_idx,
-        accent_colors,
+        palette,
+        head_color,
+        head_row,
+        halo_color,
+        metrics,
         hover_bg,
         selected_bg,
     } = params;
@@ -575,16 +661,6 @@ pub fn paint_lanes(params: LanePaint, bounds: Bounds<Pixels>, window: &mut Windo
             }
         }
 
-        for (row_idx, row) in rows.into_iter().enumerate() {
-            let row_color = accent_colors.color_for_index(row.color_idx as u32);
-            let row_y_center = bounds.origin.y + row_idx as f32 * row_height + row_height / 2.0
-                - vertical_scroll_offset;
-
-            let commit_x = lane_center_x(bounds, row.lane as f32);
-
-            draw_commit_circle(commit_x, row_y_center, row_color, window);
-        }
-
         for line in commit_lines {
             let Some((start_segment_idx, start_column)) =
                 line.get_first_visible_segment_idx(first_visible_row)
@@ -592,23 +668,23 @@ pub fn paint_lanes(params: LanePaint, bounds: Bounds<Pixels>, window: &mut Windo
                 continue;
             };
 
-            let line_x = lane_center_x(bounds, start_column as f32);
+            let line_x = lane_center_x(bounds, start_column as f32, &metrics);
 
             let start_row = line.full_interval.start as i32 - first_visible_row as i32;
 
             let from_y = bounds.origin.y + start_row as f32 * row_height + row_height / 2.0
                 - vertical_scroll_offset
-                + COMMIT_CIRCLE_RADIUS;
+                + metrics.node_radius;
 
             let mut current_row = from_y;
             let mut current_column = line_x;
 
-            let mut builder = PathBuilder::stroke(LINE_WIDTH);
+            let mut builder = PathBuilder::stroke(metrics.line_width);
             builder.move_to(point(line_x, from_y));
 
             let segments = &line.segments[start_segment_idx..];
             let desired_curve_height = row_height / 3.0;
-            let desired_curve_width = LANE_WIDTH / 3.0;
+            let desired_curve_width = metrics.lane_width / 3.0;
 
             for (segment_idx, segment) in segments.iter().enumerate() {
                 let is_last = segment_idx + 1 == segments.len();
@@ -622,7 +698,7 @@ pub fn paint_lanes(params: LanePaint, bounds: Bounds<Pixels>, window: &mut Windo
                             bounds,
                         );
                         if is_last {
-                            dest_row -= COMMIT_CIRCLE_RADIUS;
+                            dest_row -= metrics.node_radius;
                         }
 
                         let dest_point = point(current_column, dest_row);
@@ -636,7 +712,7 @@ pub fn paint_lanes(params: LanePaint, bounds: Bounds<Pixels>, window: &mut Windo
                         on_row,
                         curve_kind,
                     } => {
-                        let mut to_column = lane_center_x(bounds, *to_column as f32);
+                        let mut to_column = lane_center_x(bounds, *to_column as f32, &metrics);
 
                         let mut to_row = to_row_center(
                             *on_row - first_visible_row,
@@ -648,9 +724,9 @@ pub fn paint_lanes(params: LanePaint, bounds: Bounds<Pixels>, window: &mut Windo
                         // This means that this branch was a checkout
                         let going_right = to_column > current_column;
                         let column_shift = if going_right {
-                            COMMIT_CIRCLE_RADIUS + COMMIT_CIRCLE_STROKE_WIDTH
+                            metrics.node_radius + metrics.line_width
                         } else {
-                            -COMMIT_CIRCLE_RADIUS - COMMIT_CIRCLE_STROKE_WIDTH
+                            -metrics.node_radius - metrics.line_width
                         };
 
                         match curve_kind {
@@ -681,12 +757,12 @@ pub fn paint_lanes(params: LanePaint, bounds: Bounds<Pixels>, window: &mut Windo
                             }
                             CurveKind::Merge => {
                                 if is_last {
-                                    to_row -= COMMIT_CIRCLE_RADIUS;
+                                    to_row -= metrics.node_radius;
                                 }
 
                                 let merge_start = point(
                                     current_column + column_shift,
-                                    current_row - COMMIT_CIRCLE_RADIUS,
+                                    current_row - metrics.node_radius,
                                 );
                                 let available_curve_width = (to_column - merge_start.x).abs();
                                 let available_curve_height = (to_row - merge_start.y).abs();
@@ -722,7 +798,7 @@ pub fn paint_lanes(params: LanePaint, bounds: Bounds<Pixels>, window: &mut Windo
         }
 
         for (color_idx, builders) in lines {
-            let line_color = accent_colors.color_for_index(color_idx as u32);
+            let line_color = palette_color(&palette, color_idx);
 
             for builder in builders {
                 if let Ok(path) = builder.build() {
@@ -734,6 +810,37 @@ pub fn paint_lanes(params: LanePaint, bounds: Bounds<Pixels>, window: &mut Windo
                 }
             }
         }
+
+        // After the lines, so a ring cuts whatever passes behind its dot.
+        window.paint_layer(bounds, |window| {
+            for (row_idx, row) in rows.into_iter().enumerate() {
+                let is_head = head_row == Some(first_visible_row + row_idx);
+                let row_color = match head_color {
+                    Some(color) if is_head => color,
+                    _ => palette_color(&palette, row.color_idx),
+                };
+                let row_y_center = bounds.origin.y + row_idx as f32 * row_height + row_height / 2.0
+                    - vertical_scroll_offset;
+                let commit_x = lane_center_x(bounds, row.lane as f32, &metrics);
+
+                if metrics.halo_width > px(0.) {
+                    draw_commit_circle(
+                        commit_x,
+                        row_y_center,
+                        metrics.node_radius + metrics.halo_width,
+                        halo_color,
+                        window,
+                    );
+                }
+                draw_commit_circle(
+                    commit_x,
+                    row_y_center,
+                    metrics.node_radius,
+                    row_color,
+                    window,
+                );
+            }
+        });
     })
 }
 
@@ -826,6 +933,124 @@ mod tests {
             joined.lanes >= 2,
             "the second branch arrives on this row, so its lane must be counted: {:?}",
             data.commits.iter().map(|c| c.lanes).collect::<Vec<_>>()
+        );
+    }
+
+    fn bounds_at_origin() -> Bounds<Pixels> {
+        Bounds::new(point(px(0.), px(0.)), gpui::size(px(300.), px(300.)))
+    }
+
+    #[test]
+    fn the_panel_puts_lane_dots_where_the_design_draws_them() {
+        let metrics = LaneMetrics::panel(px(16.));
+
+        assert_eq!(lane_center_x(bounds_at_origin(), 0.0, &metrics), px(24.));
+        assert_eq!(lane_center_x(bounds_at_origin(), 1.0, &metrics), px(40.));
+        assert_eq!(metrics.node_radius, px(4.));
+        assert_eq!(metrics.halo_width, px(3.));
+    }
+
+    #[test]
+    fn the_panel_subject_starts_after_the_lanes_of_its_own_row() {
+        let metrics = LaneMetrics::panel(px(16.));
+
+        assert_eq!(metrics.subject_indent(1), px(38.));
+        assert_eq!(metrics.subject_indent(2), px(54.));
+        assert_eq!(
+            metrics.subject_indent(0),
+            metrics.subject_indent(1),
+            "a row with no lane still reserves the first one"
+        );
+    }
+
+    #[test]
+    fn panel_metrics_scale_with_the_font_size_in_both_directions() {
+        for (rem, factor) in [(13., 13. / 16.), (20., 20. / 16.), (16., 1.)] {
+            let metrics = LaneMetrics::panel(px(rem));
+            let reference = LaneMetrics::panel(px(16.));
+
+            assert_eq!(
+                metrics.lane_width,
+                reference.lane_width * factor,
+                "rem {rem}"
+            );
+            assert_eq!(
+                metrics.node_radius,
+                reference.node_radius * factor,
+                "rem {rem}"
+            );
+            assert_eq!(
+                metrics.left_padding,
+                reference.left_padding * factor,
+                "rem {rem}"
+            );
+            assert_eq!(
+                metrics.line_width,
+                reference.line_width * factor,
+                "rem {rem}"
+            );
+            assert_eq!(
+                metrics.subject_indent(3),
+                reference.subject_indent(3) * factor,
+                "rem {rem}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_subject_never_overlaps_a_node_or_its_ring_at_any_font_size() {
+        for rem in [13., 16., 20.] {
+            let metrics = LaneMetrics::panel(px(rem));
+            for lanes in [1usize, 2, 7] {
+                let last_lane_edge =
+                    lane_center_x(bounds_at_origin(), (lanes - 1) as f32, &metrics)
+                        + metrics.node_radius
+                        + metrics.halo_width;
+                assert!(
+                    metrics.subject_indent(lanes) >= last_lane_edge,
+                    "rem {rem}, {lanes} lanes: subject at {:?} runs into the ring ending at {:?}",
+                    metrics.subject_indent(lanes),
+                    last_lane_edge
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_graph_tab_keeps_the_original_sizes() {
+        let metrics = LaneMetrics::graph_tab();
+
+        assert_eq!(metrics.lane_width, px(16.));
+        assert_eq!(metrics.left_padding, px(12.));
+        assert_eq!(metrics.node_radius, px(3.5));
+        assert_eq!(metrics.halo_width, px(0.));
+    }
+
+    #[test]
+    fn the_panel_palette_leads_with_muted_then_accent_then_the_theme_accents() {
+        let muted = gpui::hsla(0., 0., 0.5, 1.);
+        let accent = gpui::hsla(0.6, 0.9, 0.7, 1.);
+        let theme_accents = [gpui::hsla(0.1, 1., 0.5, 1.), gpui::hsla(0.3, 1., 0.5, 1.)];
+
+        let palette = panel_palette(muted, accent, &theme_accents);
+
+        assert_eq!(
+            palette.len(),
+            4,
+            "the lane colour count must include both leads"
+        );
+        assert_eq!(palette[0], muted);
+        assert_eq!(palette[1], accent);
+        assert_eq!(&palette[2..], &theme_accents);
+        assert_eq!(
+            palette_color(&palette, 5),
+            palette[1],
+            "indices wrap around"
+        );
+        assert_eq!(
+            palette_color(&[], 3),
+            Hsla::default(),
+            "an empty palette must not panic"
         );
     }
 }

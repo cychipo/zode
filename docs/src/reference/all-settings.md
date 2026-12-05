@@ -9,6 +9,8 @@ This is the complete reference for all Zode settings.
 
 You may also want to change your [theme](../themes.md), configure your [key bindings](../key-bindings.md), set up [tasks](../tasks.md), or install [extensions](../extensions.md).
 
+To put every setting back to the defaults, see [Reset All Settings](../configuring-zode.md#reset-all-settings).
+
 # Settings
 
 The sections below document supported Zode settings.
@@ -312,7 +314,7 @@ Note that a save will be triggered when an unsaved tab is closed, even if this i
 
 - Description: The name of a font to use for rendering text in the editor.
 - Setting: `buffer_font_family`
-- Default: `SF Mono` on macOS, part of the system; `JetBrains Mono`, which ships with Zode, elsewhere.
+- Default: `JetBrains Mono`, which ships with Zode.
 
 **Options**
 
@@ -370,7 +372,7 @@ For example, to use `Nerd Font` as a fallback, add the following to your setting
 
 - Description: The default font size for text in the editor.
 - Setting: `buffer_font_size`
-- Default: `15`
+- Default: `13`
 
 **Options**
 
@@ -390,7 +392,7 @@ A font size from `6` to `100` pixels (inclusive)
 
 - Description: The default line height for text in the editor.
 - Setting: `buffer_line_height`
-- Default: `"comfortable"`
+- Default: `{ "custom": 1.75 }`
 
 **Options**
 
@@ -748,7 +750,7 @@ List of `string` values
     "runnables": true,
     "breakpoints": true,
     "folds": true,
-    "min_line_number_digits": 4
+    "min_line_number_digits": 2
   }
 }
 ```
@@ -2504,7 +2506,7 @@ Example:
 ```
 
 3. Enable indent aware coloring ("rainbow indentation").
-   The colors that are used for different indentation levels are defined in the theme (theme key: `accents`). They can be customized by using theme overrides.
+   The colors that are used for different indentation levels are defined in the theme (theme key: `accents`). They come from the built-in themes and cannot be changed.
 
 ```json [settings]
 {
@@ -2516,7 +2518,7 @@ Example:
 ```
 
 4. Enable indent aware background coloring ("rainbow indentation").
-   The colors that are used for different indentation levels are defined in the theme (theme key: `accents`). They can be customized by using theme overrides.
+   The colors that are used for different indentation levels are defined in the theme (theme key: `accents`). They come from the built-in themes and cannot be changed.
 
 ```json [settings]
 {
@@ -2570,9 +2572,9 @@ Example:
 
 ## Icon Theme
 
-- Description: The icon theme setting can be specified in two forms - either as the name of an icon theme or as an object containing the `mode`, `dark`, and `light` icon themes for files/folders inside Zode. **This build ignores the value**: file and folder icons are fixed to the Material Icon Theme, in colour, and no name written here changes them. The key stays in the schema because it is resolved unconditionally at startup — see [Icon Themes](../icon-themes.md).
+- Description: The icon theme setting can be specified in two forms - either as the name of an icon theme or as an object containing the `mode`, `dark`, and `light` icon themes for files/folders inside Zode. **This build ignores the value**: file and folder icons are fixed to Zode Icons, in colour, and no name written here changes them. The key stays in the schema because it is resolved unconditionally at startup — see [Icon Themes](../icon-themes.md).
 - Setting: `icon_theme`
-- Default: `Material Icon Theme`
+- Default: `Zode Icons`
 
 ### Icon Theme Object
 
@@ -2584,8 +2586,8 @@ Example:
 {
   "icon_theme": {
     "mode": "system",
-    "dark": "Material Icon Theme",
-    "light": "Material Icon Theme"
+    "dark": "Zode Icons",
+    "light": "Zode Icons"
   }
 }
 ```
@@ -2600,13 +2602,13 @@ Example:
 
 - Description: The name of the dark icon theme. Has no effect in this build (see above).
 - Setting: `dark`
-- Default: `Material Icon Theme`
+- Default: `Zode Icons`
 
 ### Light
 
 - Description: The name of the light icon theme. Has no effect in this build (see above).
 - Setting: `light`
-- Default: `Material Icon Theme`
+- Default: `Zode Icons`
 
 ## Image Viewer
 
@@ -3052,13 +3054,13 @@ Examples:
       "settings": {
         "buffer_font_size": 20,
         "ui_font_size": 18,
-        "theme": "One Light"
+        "theme": { "mode": "light", "light": "Zode Light", "dark": "Zode Dark" }
       }
     },
     "Clean Slate": {
       "base": "default",
       "settings": {
-        "theme": "Ayu Dark"
+        "theme": { "mode": "dark", "light": "Zode Light", "dark": "Zode Dark" }
       }
     }
   }
@@ -3960,10 +3962,10 @@ List of `integer` column numbers
       }
     },
     "env": {},
-    "font_family": null,
-    "font_features": null,
-    "font_size": null,
-    "line_height": "comfortable",
+    "font_family": "JetBrains Mono",
+    "font_features": { "calt": false },
+    "font_size": 12,
+    "line_height": { "custom": 1.6 },
     "minimum_contrast": 45,
     "option_as_meta": false,
     "button": true,
@@ -4167,7 +4169,7 @@ List of `integer` column numbers
 
 - Description: What font size to use for the terminal. When not set defaults to matching the editor's font size
 - Setting: `font_size`
-- Default: `null`
+- Default: `12`
 
 **Options**
 
@@ -4185,7 +4187,7 @@ List of `integer` column numbers
 
 - Description: What font to use for the terminal. When not set, defaults to matching the editor's font.
 - Setting: `font_family`
-- Default: `SF Mono` on macOS, `JetBrains Mono NL` elsewhere
+- Default: `JetBrains Mono`
 
 **Options**
 
@@ -4203,7 +4205,7 @@ The name of any font family installed on the user's system
 
 - Description: What font features to use for the terminal. When not set, defaults to matching the editor's font features.
 - Setting: `font_features`
-- Default: `null`
+- Default: `{ "calt": false }` (ligatures off)
 - Platform: macOS and Windows.
 
 **Options**
@@ -4225,7 +4227,7 @@ See Buffer Font Features
 
 - Description: Set the terminal's line height.
 - Setting: `line_height`
-- Default: `standard`
+- Default: `{ "custom": 1.6 }`
 
 **Options**
 
@@ -4575,9 +4577,9 @@ Example command to set the title: `echo -e "\e]2;New Title\007";`
 
 ## Theme
 
-- Description: The theme setting can be specified in two forms - either as the name of a theme or as an object containing the `mode`, `dark`, and `light` themes for the Zode UI.
+- Description: The theme setting can be specified in two forms - either as the name of a theme or as an object containing the `mode`, `dark`, and `light` themes for the Zode UI. Zode has two built-in themes, `Zode Dark` and `Zode Light`; any other name falls back to the theme that matches the current appearance. See [Themes](../themes.md).
 - Setting: `theme`
-- Default: `Dark 2026`
+- Default: the object below
 
 ### Theme Object
 
@@ -4589,8 +4591,8 @@ Example command to set the title: `echo -e "\e]2;New Title\007";`
 {
   "theme": {
     "mode": "system",
-    "dark": "Dark 2026",
-    "light": "Light 2026"
+    "dark": "Zode Dark",
+    "light": "Zode Light"
   }
 }
 ```
@@ -4609,8 +4611,8 @@ Example command to set the title: `echo -e "\e]2;New Title\007";`
 {
   "theme": {
     "mode": "dark",
-    "dark": "One Dark",
-    "light": "One Light"
+    "dark": "Zode Dark",
+    "light": "Zode Light"
   }
 }
 ```
@@ -4621,8 +4623,8 @@ Example command to set the title: `echo -e "\e]2;New Title\007";`
 {
   "theme": {
     "mode": "light",
-    "dark": "One Dark",
-    "light": "One Light"
+    "dark": "Zode Dark",
+    "light": "Zode Light"
   }
 }
 ```
@@ -4633,8 +4635,8 @@ Example command to set the title: `echo -e "\e]2;New Title\007";`
 {
   "theme": {
     "mode": "system",
-    "dark": "One Dark",
-    "light": "One Light"
+    "dark": "Zode Dark",
+    "light": "Zode Light"
   }
 }
 ```
@@ -4643,21 +4645,21 @@ Example command to set the title: `echo -e "\e]2;New Title\007";`
 
 - Description: The name of the dark Zode theme to use for the UI.
 - Setting: `dark`
-- Default: `One Dark`
+- Default: `Zode Dark`
 
 **Options**
 
-Run the {#action theme_selector::Toggle} action in the command palette to see a current list of valid themes names.
+`Zode Dark` or `Zode Light`. These are the only themes there are.
 
 ### Light
 
 - Description: The name of the light Zode theme to use for the UI.
 - Setting: `light`
-- Default: `One Light`
+- Default: `Zode Light`
 
 **Options**
 
-Run the {#action theme_selector::Toggle} action in the command palette to see a current list of valid themes names.
+`Zode Dark` or `Zode Light`. These are the only themes there are.
 
 ## Title Bar
 
@@ -4745,7 +4747,7 @@ Run the {#action theme_selector::Toggle} action in the command palette to see a 
     "file_icons": true,
     "folder_icons": true,
     "git_status": true,
-    "indent_size": 20,
+    "indent_size": 16,
     "auto_reveal_entries": true,
     "auto_fold_dirs": true,
     "bold_folder_labels": false,
@@ -4926,7 +4928,7 @@ Run the {#action theme_selector::Toggle} action in the command palette to see a 
 
 - Description: Amount of indentation (in pixels) for nested items.
 - Setting: `indent_size`
-- Default: `20`
+- Default: `16`
 
 ### Indent Guides: Show
 
@@ -5330,7 +5332,7 @@ You can define these in user or project settings; project settings are merged on
 
 `boolean` values
 
-The colors that are used for different indentation levels are defined in the theme (theme key: `accents`). They can be customized by using theme overrides.
+The colors that are used for different indentation levels are defined in the theme (theme key: `accents`). They come from the built-in themes and cannot be changed.
 
 ## Unnecessary Code Fade
 
@@ -5408,7 +5410,7 @@ The path of an image file on this machine; `~/` is expanded. The image is read f
 
 - Description: The name of the font to use for text in the UI.
 - Setting: `ui_font_family`
-- Default: `SF Pro` on macOS, part of the system; elsewhere [Inter](https://rsms.me/inter/), which ships with Zode, so the default works on a machine with no fonts installed.
+- Default: [Inter](https://rsms.me/inter/), which ships with Zode, so the default works on a machine with no fonts installed.
 
 **Options**
 
@@ -5508,21 +5510,24 @@ Example:
     "Presenting (Dark)": {
       "settings": {
         "buffer_font_size": 18.0,
-        "theme": "One Dark",
+        "theme": { "mode": "dark", "light": "Zode Light", "dark": "Zode Dark" },
         "ui_font_size": 18.0
       }
     },
     "Presenting (Light)": {
       "settings": {
         "buffer_font_size": 18.0,
-        "theme": "One Light",
+        "theme": {
+          "mode": "light",
+          "light": "Zode Light",
+          "dark": "Zode Dark"
+        },
         "ui_font_size": 18.0
       }
     },
     "Writing": {
       "settings": {
         "buffer_font_size": 15.0,
-        "theme": "Catppuccin Frappé - No Italics",
         "ui_font_size": 15.0,
         "tab_bar": { "show": false },
         "toolbar": { "breadcrumbs": false }
@@ -5539,7 +5544,7 @@ To preview and enable a settings profile, open the command palette via {#kb comm
 ```json [settings]
 // ~/.config/zode/settings.json
 {
-  "theme": "cave-light",
+  "theme": { "mode": "light", "light": "Zode Light", "dark": "Zode Dark" },
   "tab_size": 2,
   "preferred_line_length": 80,
   "soft_wrap": "none",

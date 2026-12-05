@@ -36,6 +36,12 @@ pub fn fake_pull_request_details(pull_request: PullRequest) -> PullRequestDetail
             delete_branch_on_merge: false,
             default_branch: Some("main".to_string()),
         },
+        created_at: None,
+        author_avatar_url: None,
+        commits_total: 0,
+        commits: Vec::new(),
+        labels: Vec::new(),
+        linked_issues: Vec::new(),
         pull_request,
     }
 }

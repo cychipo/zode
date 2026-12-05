@@ -2,13 +2,20 @@ use crate::database_panel::DatabasePanel;
 use crate::panel_layout::{DraggedSplit, Split};
 use crate::panel_queries::RunScope;
 use crate::query::QueryState;
-use gpui::{Context, DragMoveEvent, Window, uniform_list};
-use ui::{ContextMenu, PopoverMenu, Tab, Tooltip, prelude::*};
+use gpui::{Context, DragMoveEvent, FontWeight, Window, uniform_list};
+use ui::design_metrics::database as database_metrics;
+use ui::design_metrics::empty_state as metrics;
+use ui::{ContextMenu, PopoverMenu, Tooltip, icon_tile, prelude::*};
 use zode_actions::database as actions;
+
+/// The SQL box's text, from the design.
+const SQL_FONT_SIZE: f32 = 12.5;
+const SQL_LINE_HEIGHT: f32 = 1.6;
 
 impl DatabasePanel {
     fn render_contents(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_result_columns(cx);
+        self.sync_sql_editor_font(cx);
         // No surface card here. `Dock::render` draws one -- the inset, the
         // rounding, the border and the background -- around *every* dock,
         // own columns included, and full screen still goes through it
@@ -139,7 +146,7 @@ impl DatabasePanel {
             .child(self.render_header(cx))
             .map(|element| {
                 if self.connections.is_empty() {
-                    element.child(self.render_empty())
+                    element.child(self.render_empty(cx))
                 } else if self.side_by_side() {
                     element.child(self.render_side_by_side(window, cx))
                 } else {
@@ -224,13 +231,23 @@ impl DatabasePanel {
                 };
                 // The table whose rows are on screen, else the one described
                 // in the tree: a table opened for its data has no `open_table`.
-                let table = match &self.query {
-                    QueryState::Done(page) => {
-                        page.browse.as_ref().map(|browse| browse.table.clone())
-                    }
+                let place = match &self.query {
+                    QueryState::Done(page) => page
+                        .browse
+                        .as_ref()
+                        .map(|browse| (Some(browse.schema.clone()), browse.table.clone())),
                     _ => None,
                 }
-                .or_else(|| self.open_table.as_ref().map(|open| open.table.clone()));
+                .or_else(|| {
+                    self.open_table
+                        .as_ref()
+                        .map(|open| (None, open.table.clone()))
+                });
+                let slash = || {
+                    Label::new("/")
+                        .size(LabelSize::Small)
+                        .color(Color::Disabled)
+                };
                 h_flex()
                     .min_w_0()
                     .gap_1p5()
@@ -238,19 +255,27 @@ impl DatabasePanel {
                     .child(
                         Label::new(node.config.name.clone())
                             .size(LabelSize::Small)
+                            .weight(FontWeight::MEDIUM)
                             .truncate(),
                     )
-                    .when_some(table, |location, table| {
+                    .when_some(place, |location, (schema, table)| {
                         location
-                            .child(
-                                Icon::new(IconName::ChevronRight)
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Disabled),
+                            .when_some(
+                                schema.filter(|schema| !schema.is_empty()),
+                                |location, schema| {
+                                    location.child(slash()).child(
+                                        Label::new(schema)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Custom(ui::brand_text_secondary(cx)))
+                                            .truncate(),
+                                    )
+                                },
                             )
+                            .child(slash())
                             .child(
                                 Label::new(table)
                                     .size(LabelSize::Small)
-                                    .color(Color::Muted)
+                                    .weight(FontWeight::MEDIUM)
                                     .truncate(),
                             )
                     })
@@ -258,13 +283,13 @@ impl DatabasePanel {
         h_flex()
             .flex_none()
             .w_full()
-            .h(Tab::container_height(cx))
-            .px_2()
+            .h(rems_from_px(database_metrics::TOOLBAR_HEIGHT))
+            .px(rems_from_px(database_metrics::STATUS_BAR_PADDING_X))
             .gap_2()
             .justify_between()
-            .bg(colors.tab_bar_background)
+            .bg(colors.panel_background)
             .border_b_1()
-            .border_color(colors.border_variant)
+            .border_color(colors.border)
             .child(h_flex().flex_1().min_w_0().children(location))
             .child(
                 h_flex()
@@ -281,6 +306,11 @@ impl DatabasePanel {
                                     .start_icon(
                                         Icon::new(IconName::PlayFilled).size(IconSize::XSmall),
                                     )
+                                    .key_binding(ui::KeyBinding::for_action_in(
+                                        &actions::RunQuery,
+                                        &self.focus_handle,
+                                        cx,
+                                    ))
                                     .loading(running)
                                     .tooltip(|_window, cx| {
                                         Tooltip::for_action("Run Statement", &actions::RunQuery, cx)
@@ -289,13 +319,18 @@ impl DatabasePanel {
                                         this.run_query(RunScope::Statement, window, cx);
                                     })),
                             )
-                            .child(div().w_px().h_4().mx_1().bg(colors.border_variant))
+                            .child(div().w_px().h_4().mx_1().bg(colors.border))
                     })
                     .when(can_run, |element| {
                         element.child(
                             IconButton::new("database-history", IconName::Clock)
                                 .icon_size(IconSize::Small)
                                 .toggle_state(self.history_popover.is_some())
+                                // Bordered while its popover is open, so the
+                                // popover reads as coming from this button.
+                                .when(self.history_popover.is_some(), |button| {
+                                    button.style(ButtonStyle::Outlined)
+                                })
                                 .tooltip(|_window, cx| {
                                     Tooltip::for_action(
                                         "Query History",
@@ -380,55 +415,68 @@ impl DatabasePanel {
             )
     }
 
-    fn render_empty(&self) -> impl IntoElement {
+    fn render_empty(&self, cx: &App) -> impl IntoElement {
         v_flex()
+            .debug_selector(|| "database-empty".into())
             .size_full()
             .items_center()
             .justify_center()
             .p_4()
-            .gap_1()
+            .gap(px(metrics::GAP))
             .child(
-                Icon::new(IconName::Database)
-                    .size(IconSize::XLarge)
-                    .color(Color::Muted),
+                icon_tile(
+                    IconName::Database,
+                    px(metrics::TILE),
+                    px(metrics::TILE_RADIUS),
+                    metrics::TILE_ICON,
+                    cx,
+                )
+                .debug_selector(|| "database-empty-tile".into()),
             )
-            .child(Label::new("No database connections").color(Color::Muted))
             .child(
                 v_flex()
-                    .pt_1()
-                    .gap_1()
                     .items_center()
+                    .gap(px(metrics::TEXT_GAP))
                     .child(
-                        Button::new("database-empty-add", "Add a Connection")
-                            .style(ButtonStyle::Filled)
-                            .start_icon(Icon::new(IconName::Plus).size(IconSize::Small))
+                        Label::new("No database connections")
+                            .size(LabelSize::Custom(rems_from_px(metrics::TITLE_SIZE)))
+                            .weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        Label::new("Connect a database to browse its tables and run queries.")
+                            .size(LabelSize::Custom(rems_from_px(metrics::BODY_SIZE)))
+                            .color(Color::Muted),
+                    ),
+            )
+            .child(
+                Button::new("database-empty-add", "Add a Connection")
+                    .style(ButtonStyle::Brand)
+                    .size(ButtonSize::Large)
+                    .start_icon(Icon::new(IconName::Plus).size(IconSize::Small))
+                    .on_click(|_event, window, cx| {
+                        window.dispatch_action(Box::new(actions::AddConnection), cx)
+                    }),
+            )
+            .child(
+                h_flex()
+                    .gap(px(metrics::BUTTON_GAP))
+                    .child(
+                        Button::new("database-empty-open-file", "Open File…")
+                            .style(ButtonStyle::Outlined)
+                            .size(ButtonSize::Medium)
+                            .start_icon(Icon::new(IconName::File).size(IconSize::Small))
                             .on_click(|_event, window, cx| {
-                                window.dispatch_action(Box::new(actions::AddConnection), cx)
+                                window.dispatch_action(Box::new(actions::OpenDatabaseFile), cx)
                             }),
                     )
                     .child(
-                        h_flex()
-                            .gap_1()
-                            .child(
-                                Button::new("database-empty-open-file", "Open File…")
-                                    .start_icon(Icon::new(IconName::File).size(IconSize::Small))
-                                    .on_click(|_event, window, cx| {
-                                        window.dispatch_action(
-                                            Box::new(actions::OpenDatabaseFile),
-                                            cx,
-                                        )
-                                    }),
-                            )
-                            .child(
-                                Button::new("database-empty-open-folder", "Open Folder…")
-                                    .start_icon(Icon::new(IconName::Folder).size(IconSize::Small))
-                                    .on_click(|_event, window, cx| {
-                                        window.dispatch_action(
-                                            Box::new(actions::OpenDatabaseFolder),
-                                            cx,
-                                        )
-                                    }),
-                            ),
+                        Button::new("database-empty-open-folder", "Open Folder…")
+                            .style(ButtonStyle::Outlined)
+                            .size(ButtonSize::Medium)
+                            .start_icon(Icon::new(IconName::Folder).size(IconSize::Small))
+                            .on_click(|_event, window, cx| {
+                                window.dispatch_action(Box::new(actions::OpenDatabaseFolder), cx)
+                            }),
                     ),
             )
     }
@@ -472,6 +520,7 @@ impl DatabasePanel {
                     ))
                     .h_full()
                     .flex_none()
+                    .bg(cx.theme().colors().panel_background)
                     .border_r_1()
                     .border_color(cx.theme().colors().border)
                 } else if self.active.is_some() {
@@ -535,10 +584,25 @@ impl DatabasePanel {
             .child(
                 div()
                     .size_full()
-                    .p_1()
+                    .pt_1()
                     .overflow_hidden()
                     .child(self.sql_editor.clone()),
             )
+    }
+
+    /// Draws the statement in the data font at the design's 12.5px, following
+    /// the setting when it changes: an embedded editor otherwise takes the
+    /// buffer font.
+    fn sync_sql_editor_font(&mut self, cx: &mut Context<Self>) {
+        let style = ui::data_font_text_style(px(SQL_FONT_SIZE), SQL_LINE_HEIGHT, cx);
+        if self.sql_editor_style.as_ref() == Some(&style) {
+            return;
+        }
+        self.sql_editor_style = Some(style.clone());
+        self.sql_editor.update(cx, |editor, cx| {
+            editor.set_text_style_refinement(style);
+            cx.notify();
+        });
     }
 
     /// `divider_above` because the same region sits under the scratch buffer in

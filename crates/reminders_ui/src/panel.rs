@@ -9,7 +9,8 @@ use reminders::{FocusPhase, FocusState, ReminderEvent, ReminderKind, ReminderSty
 use settings::{RemindersContent, update_settings_file};
 use ui::{
     Button, ButtonSize, ButtonStyle, CircularProgress, Headline, HeadlineSize, Icon, IconButton,
-    IconName, IconSize, Label, LabelSize, Switch, TintColor, ToggleState, prelude::*,
+    IconName, IconSize, Label, LabelSize, Switch, ToggleState, prelude::*, segment_button,
+    segmented_track_style,
 };
 
 use crate::status_item::countdown;
@@ -22,6 +23,10 @@ const MAX_MINUTES: u32 = 480;
 const PAUSE_FOR: Duration = Duration::from_secs(60 * 60);
 const RING_SIZE: Pixels = px(120.);
 const REMINDER_RING_SIZE: Pixels = px(36.);
+const CARD_RADIUS: f32 = 12.;
+const SURFACE_RADIUS: f32 = 16.;
+const STEPPER_RADIUS: f32 = 7.;
+const SEGMENT_HEIGHT: f32 = 32.;
 
 /// `current` moved one step up or down, kept within 1..=480. Moving down from a
 /// value that is not a multiple of the step lands on the multiple below it, so
@@ -114,7 +119,7 @@ fn reminder_content(
 fn phase_color(phase: Option<FocusPhase>, cx: &App) -> gpui::Hsla {
     match phase {
         Some(FocusPhase::ShortBreak | FocusPhase::LongBreak) => cx.theme().status().success,
-        _ => ui::brand_accent(cx),
+        _ => crate::ring_progress(cx),
     }
 }
 
@@ -208,7 +213,7 @@ impl RemindersPanel {
         v_flex()
             .p_3()
             .gap_3()
-            .rounded_xl()
+            .rounded(px(CARD_RADIUS))
             .border_1()
             .border_color(crate::card_border(cx))
             .bg(crate::card_fill(cx))
@@ -218,11 +223,20 @@ impl RemindersPanel {
     fn stepper(
         id: &'static str,
         value: u32,
+        bordered: bool,
         on_change: impl Fn(bool, &mut App) + Clone + 'static,
+        cx: &App,
     ) -> impl IntoElement {
         let down = on_change.clone();
+        let colors = cx.theme().colors();
         h_flex()
-            .gap_0p5()
+            .when(bordered, |stepper| {
+                stepper
+                    .rounded(px(STEPPER_RADIUS))
+                    .border_1()
+                    .border_color(colors.border_selected)
+                    .bg(colors.element_background)
+            })
             .child(
                 IconButton::new(SharedString::from(format!("{id}-down")), IconName::Dash)
                     .icon_size(IconSize::XSmall)
@@ -261,12 +275,14 @@ impl RemindersPanel {
                     .gap_2p5()
                     .child(
                         div()
-                            .size(px(32.))
+                            .size(px(36.))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded_lg()
-                            .bg(ui::brand_solid(cx))
+                            .rounded(px(10.))
+                            .bg(ui::brand_primary_gradient(cx))
+                            .border_1()
+                            .border_color(cx.theme().colors().border_selected)
                             .child(
                                 Icon::new(IconName::CountdownTimer)
                                     .size(IconSize::Medium)
@@ -275,7 +291,7 @@ impl RemindersPanel {
                     )
                     .child(
                         v_flex()
-                            .child(Headline::new("Reminders").size(HeadlineSize::XSmall))
+                            .child(Label::new("Reminders").weight(FontWeight::SEMIBOLD))
                             .child(
                                 Label::new(status)
                                     .size(LabelSize::XSmall)
@@ -428,6 +444,7 @@ impl RemindersPanel {
                             .child(Self::stepper(
                                 "focus-length",
                                 minutes_of(settings.focus.focus),
+                                true,
                                 {
                                     let shown = minutes_of(settings.focus.focus);
                                     move |up, cx| {
@@ -443,6 +460,7 @@ impl RemindersPanel {
                                         })
                                     }
                                 },
+                                cx,
                             )),
                     )
                     .child(
@@ -456,6 +474,7 @@ impl RemindersPanel {
                             .child(Self::stepper(
                                 "break-length",
                                 minutes_of(settings.focus.short_break),
+                                true,
                                 {
                                     let shown = minutes_of(settings.focus.short_break);
                                     move |up, cx| {
@@ -471,6 +490,7 @@ impl RemindersPanel {
                                         })
                                     }
                                 },
+                                cx,
                             )),
                     ),
             );
@@ -513,7 +533,7 @@ impl RemindersPanel {
         )
         .icon_size(IconSize::XSmall)
         .size(ButtonSize::Compact)
-        .when(!running, |button| button.style(ButtonStyle::Brand))
+        .style(ButtonStyle::Filled)
         .on_click(move |_, _, cx| {
             entity.update(cx, |reminders, cx| {
                 if running {
@@ -529,6 +549,7 @@ impl RemindersPanel {
         };
         let id = reminder_id(kind);
         let ring = div()
+            .debug_selector(|| format!("reminder-ring-{id}"))
             .relative()
             .size(REMINDER_RING_SIZE)
             .flex_none()
@@ -536,7 +557,7 @@ impl RemindersPanel {
                 CircularProgress::new(progress, 1., REMINDER_RING_SIZE, cx)
                     .stroke_width(px(3.))
                     .bg_color(crate::ring_track(cx))
-                    .progress_color(ui::brand_accent(cx)),
+                    .progress_color(crate::ring_progress(cx)),
             )
             .child(
                 div()
@@ -555,6 +576,7 @@ impl RemindersPanel {
             );
         h_flex()
             .gap_2p5()
+            .p(px(8.))
             .child(ring)
             .child(
                 v_flex()
@@ -569,9 +591,13 @@ impl RemindersPanel {
             )
             .when(enabled, |row| row.child(start_stop))
             .when_some(interval, |row, interval| {
-                row.child(Self::stepper(id, minutes_of(interval), move |up, cx| {
-                    step_interval(kind, minutes_of(interval), up, cx)
-                }))
+                row.child(Self::stepper(
+                    id,
+                    minutes_of(interval),
+                    false,
+                    move |up, cx| step_interval(kind, minutes_of(interval), up, cx),
+                    cx,
+                ))
             })
             .child(
                 Switch::new(
@@ -590,7 +616,7 @@ impl RemindersPanel {
     fn reminders_card(&self, reminders: &Entity<Reminders>, cx: &App) -> impl IntoElement {
         let paused = self.paused(cx);
         let entity = reminders.clone();
-        let mut rows = v_flex().gap_3();
+        let mut rows = v_flex();
         for kind in ReminderKind::ALL {
             rows = rows.child(self.reminder_row(kind, reminders, cx));
         }
@@ -620,20 +646,26 @@ impl RemindersPanel {
                         }),
                     ),
             )
-            .child(self.card(cx).child(rows))
+            .child(
+                self.card(cx)
+                    .p(px(6.))
+                    .gap_0()
+                    .debug_selector(|| "reminders-card".into())
+                    .child(rows),
+            )
     }
 
     fn style_row(&self, style: ReminderStyle, cx: &App) -> impl IntoElement {
         let option =
             |id: &'static str, label: &'static str, icon: IconName, value: ReminderStyle| {
-                Button::new(id, label)
-                    .start_icon(Icon::new(icon).size(IconSize::XSmall))
-                    .size(ButtonSize::Medium)
-                    .label_size(LabelSize::Small)
-                    .full_width()
-                    .toggle_state(style == value)
-                    .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                    .on_click(move |_, _, cx| write(cx, move |content| content.style = Some(value)))
+                div().flex_1().child(
+                    segment_button(id, label, Some(icon), style == value, LabelSize::Small)
+                        .height(px(SEGMENT_HEIGHT).into())
+                        .full_width()
+                        .on_click(move |_, _, cx| {
+                            write(cx, move |content| content.style = Some(value))
+                        }),
+                )
             };
         v_flex()
             .gap_2()
@@ -646,25 +678,19 @@ impl RemindersPanel {
                 ),
             )
             .child(
-                h_flex()
-                    .p_1()
-                    .gap_1()
-                    .rounded_lg()
-                    .bg(crate::card_fill(cx))
-                    .border_1()
-                    .border_color(crate::card_border(cx))
-                    .child(div().flex_1().child(option(
+                segmented_track_style(h_flex().gap_1(), cx)
+                    .child(option(
                         "style-bubble",
                         "Bubble",
                         IconName::ToolNotification,
                         ReminderStyle::Bubble,
-                    )))
-                    .child(div().flex_1().child(option(
+                    ))
+                    .child(option(
                         "style-system",
                         "Notification",
                         IconName::Envelope,
                         ReminderStyle::System,
-                    ))),
+                    )),
             )
     }
 
@@ -747,7 +773,7 @@ impl Render for RemindersPanel {
             .size_full()
             .gap_4()
             .p_4()
-            .rounded_xl()
+            .rounded(px(SURFACE_RADIUS))
             .border_1()
             .border_color(crate::surface_border(cx))
             .bg(crate::surface_fill(cx))

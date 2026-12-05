@@ -1,20 +1,26 @@
 use super::*;
-use git_graph_core::{GraphData, LANE_WIDTH, LEFT_PADDING, LanePaint, accent_colors_count};
-use gpui::Bounds;
+use git_graph_core::{GraphData, LaneMetrics, LanePaint, panel_palette};
+use gpui::{Bounds, Hsla};
 
 /// The narrowest a subject is squeezed to beside its lanes before the rows grow wider than the
 /// panel and the list scrolls sideways instead.
 const MIN_SUBJECT_WIDTH: Pixels = px(120.);
 
-/// Where a row's subject starts: clear of the lanes drawn *on that row*.
-///
-/// Takes the row's own count, never `max_lanes`. Sized to the log's deepest merge, every subject
-/// in the repository was pushed out by the single most tangled commit in it — a commit sitting
-/// alone on the first lane was indented as if five branches ran beside it. Per row, a subject sits
-/// against the lane it belongs to, which is also what makes the graph readable as a shape: the
-/// text steps in and out with the branches instead of standing off in one column.
-fn subject_indent(lanes: usize) -> Pixels {
-    LEFT_PADDING + LANE_WIDTH * lanes.max(1) as f32
+/// Sideways room between the panel edge and a row's highlight, the design's list inset.
+const ROW_INSET: Pixels = px(10.);
+/// Corner radius of a row's highlight.
+const ROW_RADIUS: Pixels = px(6.);
+/// Space between a subject and the right end of its highlight.
+const ROW_END_PADDING: Pixels = px(6.);
+
+/// Lane colours: grey for the first branch, blue for the second, then the theme's accents.
+fn graph_palette(cx: &App) -> Vec<Hsla> {
+    let colors = cx.theme().colors();
+    panel_palette(
+        colors.text_muted,
+        colors.text_accent,
+        &cx.theme().accents().0,
+    )
 }
 
 /// Present only once the Graph section has been expanded at least once. Absence is the laziness:
@@ -67,15 +73,19 @@ impl GraphSectionState {
 }
 
 impl GitPanel {
+    fn head_oid(&self, cx: &App) -> Option<git::Oid> {
+        self.head_commit(cx)?.sha.parse().ok()
+    }
+
     /// Only ever called from the expand path, the status updates and the invalidation, never from
     /// `render` — `Repository::graph_data` starts the fetch.
     pub(super) fn ensure_graph_loaded(&mut self, cx: &mut Context<Self>) {
         let Some(repository) = self.active_repository.clone() else {
             return;
         };
-        let accents = accent_colors_count(cx.theme().accents());
+        let color_count = graph_palette(cx).len();
         self.graph_section.get_or_insert_with(|| GraphSectionState {
-            graph_data: GraphData::new(accents),
+            graph_data: GraphData::new(color_count),
             follows_head: true,
             log_source: None,
             consumed_commits: 0,
@@ -320,7 +330,8 @@ impl GitPanel {
 
         // The canvas alone is sized to the whole log: it is absolutely positioned, so its width
         // only bounds where lines may be painted and costs the subjects nothing.
-        let lane_column_width = subject_indent(state.graph_data.max_lanes);
+        let metrics = LaneMetrics::panel(window.rem_size());
+        let lane_column_width = metrics.subject_indent(state.graph_data.max_lanes);
         // The widest row decides how far the list scrolls sideways: its lanes plus the least room
         // a subject is given beside them.
         let widest_row = state
@@ -339,7 +350,6 @@ impl GitPanel {
             .relative()
             .size_full()
             .overflow_hidden()
-            .child(self.render_lane_canvas(lane_column_width, window, cx))
             .child(
                 uniform_list(
                     "git-panel-graph",
@@ -348,6 +358,7 @@ impl GitPanel {
                         let Some(repository) = this.active_repository.clone() else {
                             return Vec::new();
                         };
+                        let head_oid = this.head_oid(cx);
                         let rows = this
                             .graph_section
                             .as_ref()
@@ -369,7 +380,8 @@ impl GitPanel {
                                 this.render_graph_row(
                                     range.start + offset,
                                     sha,
-                                    subject_indent(lanes),
+                                    metrics.subject_indent(lanes),
+                                    head_oid == Some(sha),
                                     &repository,
                                     window,
                                     cx,
@@ -383,6 +395,9 @@ impl GitPanel {
                 .with_width_from_item(widest_row)
                 .track_scroll(&state.scroll_handle),
             )
+            // After the list, so the dots and lines paint over a hovered row's highlight instead
+            // of under it.
+            .child(self.render_lane_canvas(lane_column_width, window, cx))
             .custom_scrollbars(
                 Scrollbars::for_settings::<GitPanelScrollbarAccessor>()
                     .tracked_scroll_handle(&state.scroll_handle)
@@ -440,7 +455,15 @@ impl GitPanel {
             .cloned()
             .collect::<Vec<_>>();
 
-        let accent_colors = cx.theme().accents().clone();
+        let palette = graph_palette(cx);
+        let head_color = cx.theme().colors().text;
+        let halo_color = cx.theme().colors().panel_background;
+        let head_row = self.head_oid(cx).and_then(|head_oid| {
+            rows.iter()
+                .position(|row| row.data.sha == head_oid)
+                .map(|position| first_visible_row + position)
+        });
+        let metrics = LaneMetrics::panel(window.rem_size());
         let hover_bg = cx.theme().colors().element_hover.opacity(0.6);
         let selected_bg = cx.theme().colors().element_selected;
 
@@ -463,10 +486,14 @@ impl GitPanel {
                                 vertical_scroll_offset,
                                 row_height,
                                 // The panel does not track hover or selection on graph rows; the
-                                // row list above handles its own highlighting.
+                                // row list handles its own highlighting.
                                 hovered_entry_idx: None,
                                 selected_entry_idx: None,
-                                accent_colors,
+                                palette,
+                                head_color: Some(head_color),
+                                head_row,
+                                halo_color,
+                                metrics,
                                 hover_bg,
                                 selected_bg,
                             },
@@ -485,20 +512,28 @@ impl GitPanel {
         ix: usize,
         sha: git::Oid,
         subject_indent: Pixels,
+        is_head: bool,
         repository: &Entity<Repository>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let row_inset = ROW_INSET * (window.rem_size() / px(16.));
         let data = repository.update(cx, |repository, cx| {
             repository.fetch_commit_data(sha, cx).clone()
         });
         let (subject, subject_color) = match &data {
-            project::git_store::CommitDataState::Loaded(data) => {
-                (data.subject.clone(), Color::Default)
-            }
-            project::git_store::CommitDataState::Loading => {
-                (SharedString::from("…"), Color::Default)
-            }
+            project::git_store::CommitDataState::Loaded(data) => (
+                data.subject.clone(),
+                if is_head {
+                    Color::Default
+                } else {
+                    Color::Custom(ui::brand_text_secondary(cx))
+                },
+            ),
+            project::git_store::CommitDataState::Loading => (
+                SharedString::from("…"),
+                Color::Custom(ui::brand_text_secondary(cx)),
+            ),
             project::git_store::CommitDataState::Failed(_) => {
                 (SharedString::from("Unavailable"), Color::Muted)
             }
@@ -508,68 +543,65 @@ impl GitPanel {
         let repo = repository.downgrade();
 
         h_flex()
-            .id(("graph-row", ix))
             .h(panel_row_height(window))
             .w_full()
-            .items_center()
-            .pr_2()
-            .cursor_pointer()
-            .hover(|this| this.bg(cx.theme().colors().element_hover))
-            .on_click({
-                move |_, window, cx| {
-                    CommitView::open(
-                        sha.to_string(),
-                        repo.clone(),
-                        workspace.clone(),
-                        None,
-                        None,
-                        window,
-                        cx,
-                    );
-                }
-            })
-            // The subject starts where *this row's* lanes end, so it sits against its own
-            // branch rather than against the deepest one in the log.
-            .child(div().flex_none().w(subject_indent))
+            .px(row_inset)
             .child(
-                div()
+                h_flex()
+                    .id(("graph-row", ix))
+                    .h_full()
                     .flex_1()
-                    .min_w(MIN_SUBJECT_WIDTH)
-                    .overflow_hidden()
+                    .min_w_0()
+                    .items_center()
+                    .pr(ROW_END_PADDING)
+                    .rounded(ROW_RADIUS)
+                    .cursor_pointer()
+                    .hover(|this| this.bg(cx.theme().colors().ghost_element_hover))
+                    .on_click({
+                        move |_, window, cx| {
+                            CommitView::open(
+                                sha.to_string(),
+                                repo.clone(),
+                                workspace.clone(),
+                                None,
+                                None,
+                                window,
+                                cx,
+                            );
+                        }
+                    })
+                    // The subject starts where *this row's* lanes end, so it sits against its own
+                    // branch rather than against the deepest one in the log. The row's own left
+                    // inset is already part of that distance.
                     .child(
-                        Label::new(subject)
-                            .size(LabelSize::Small)
-                            .color(subject_color)
-                            .single_line()
-                            .truncate(),
+                        div()
+                            .flex_none()
+                            .w((subject_indent - row_inset).max(px(0.))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(MIN_SUBJECT_WIDTH)
+                            .overflow_hidden()
+                            .child(
+                                Label::new(subject)
+                                    .size(LabelSize::Default)
+                                    .color(subject_color)
+                                    .single_line()
+                                    .truncate(),
+                            ),
                     ),
             )
             .into_any_element()
     }
 
-    /// The section's top rule, with a hit area straddling it so the boundary itself is grabbable.
-    fn render_graph_resize_handle(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("graph-section-resize-container")
-            .relative()
-            .w_full()
-            .flex_none()
-            .h(px(1.))
-            .bg(cx.theme().colors().border_variant)
-            .child(
-                div()
-                    .id("graph-section-resize-handle")
-                    .absolute()
-                    .top(px(-3.))
-                    .w_full()
-                    .h(px(7.))
-                    .cursor_row_resize()
-                    .block_mouse_except_scroll()
-                    .on_drag(DraggedGraphSectionHandle, |_, _, _, cx| {
-                        cx.new(|_| gpui::Empty)
-                    }),
-            )
-            .into_any_element()
+    /// The seam above the section, grabbable along its whole strip.
+    fn render_graph_resize_handle(&self, _cx: &mut Context<Self>) -> AnyElement {
+        section_resize_handle(
+            "graph-section-resize-handle",
+            self.graph_resize_drag_start.is_some(),
+            DraggedGraphSectionHandle,
+        )
     }
 
     pub(super) fn resize_graph_section(
@@ -590,22 +622,5 @@ impl GitPanel {
     pub(super) fn end_graph_section_resize(&mut self, cx: &mut Context<Self>) {
         self.graph_resize_drag_start = None;
         self.serialize(cx);
-    }
-}
-
-#[cfg(test)]
-mod subject_indent_tests {
-    use super::*;
-
-    /// A capped indent put every lane past the cap underneath the subjects. However deep the
-    /// tangle, the subject starts past the last lane on its row; the list scrolls instead.
-    #[test]
-    fn a_subject_starts_clear_of_every_lane_on_its_row() {
-        for lanes in [1, 7, 40] {
-            assert!(
-                subject_indent(lanes) >= LEFT_PADDING + LANE_WIDTH * lanes as f32,
-                "{lanes} lanes: the subject must start past the last lane drawn on its row"
-            );
-        }
     }
 }

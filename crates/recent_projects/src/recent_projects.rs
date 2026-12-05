@@ -2207,6 +2207,46 @@ mod tests {
             .unwrap();
     }
 
+    /// The other-Zodes dialog is 530 wide; every other mode of the same
+    /// window keeps its own width.
+    #[gpui::test]
+    async fn the_zodes_on_the_account_are_listed_in_a_530_wide_dialog(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/project"), json!({ "main.rs": "fn main() {}" }))
+            .await;
+        cx.update(|cx| {
+            use gpui::UpdateGlobal as _;
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(settings::FontSize(16.));
+                });
+            });
+            open_paths(
+                &[PathBuf::from(path!("/project"))],
+                app_state,
+                workspace::OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+        let multi_workspace = cx.update(|cx| cx.windows()[0].downcast::<MultiWorkspace>().unwrap());
+        cx.run_until_parked();
+        cx.dispatch_action(*multi_workspace, OpenZodeOnAccount);
+        cx.run_until_parked();
+
+        let cx = &mut gpui::VisualTestContext::from_window(*multi_workspace, cx);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let modal = cx
+            .debug_bounds("remote-servers-modal")
+            .expect("the dialog is drawn");
+        assert_eq!(modal.size.width, gpui::px(530.));
+    }
+
     #[gpui::test]
     async fn test_open_dev_container_action_with_single_config(cx: &mut TestAppContext) {
         let app_state = init_test(cx);

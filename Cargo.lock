@@ -142,6 +142,7 @@ dependencies = [
  "db",
  "editor",
  "fs",
+ "futures 0.3.32",
  "gpui",
  "log",
  "menu",
@@ -150,11 +151,13 @@ dependencies = [
  "project",
  "release_channel",
  "remote",
+ "remote_connection",
  "rpc",
  "semver",
  "serde",
  "serde_json",
  "settings",
+ "smol",
  "task",
  "tempfile",
  "terminal",
@@ -186,6 +189,8 @@ dependencies = [
  "serde_json",
  "settings",
  "smol",
+ "theme",
+ "theme_settings",
  "ui",
  "util",
  "which 6.0.3",
@@ -2435,6 +2440,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "chrono",
  "container",
  "dunce",
  "editor",
@@ -8954,9 +8960,7 @@ dependencies = [
  "markdown",
  "project",
  "serde_json",
- "settings",
  "tempfile",
- "theme_settings",
  "ui",
  "urlencoding",
  "util",
@@ -9819,6 +9823,9 @@ version = "0.1.0"
 dependencies = [
  "component",
  "gpui",
+ "settings",
+ "theme",
+ "theme_settings",
  "ui",
  "workspace",
  "zode_actions",
@@ -12186,6 +12193,8 @@ dependencies = [
  "process_footprint",
  "project",
  "settings",
+ "theme",
+ "theme_settings",
  "ui",
  "util",
  "workspace",
@@ -14517,6 +14526,7 @@ name = "settings_ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "component",
  "editor",
  "feature_flags",
@@ -14544,6 +14554,7 @@ dependencies = [
  "settings",
  "strum",
  "telemetry",
+ "tempfile",
  "theme",
  "theme_settings",
  "title_bar",
@@ -15533,8 +15544,6 @@ name = "syntax_theme"
 version = "0.1.0"
 dependencies = [
  "gpui",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -15972,6 +15981,7 @@ name = "theme"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "assets",
  "collections",
  "gpui",
  "log",
@@ -16022,29 +16032,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "theme_selector"
-version = "0.1.0"
-dependencies = [
- "editor",
- "fs",
- "fuzzy",
- "gpui",
- "log",
- "picker",
- "project",
- "serde",
- "serde_json",
- "settings",
- "telemetry",
- "theme",
- "theme_settings",
- "ui",
- "util",
- "workspace",
- "zode_actions",
-]
-
-[[package]]
 name = "theme_settings"
 version = "0.1.0"
 dependencies = [
@@ -16054,7 +16041,6 @@ dependencies = [
  "gpui_util",
  "log",
  "palette",
- "refineable",
  "schemars",
  "serde",
  "serde_json",
@@ -20977,7 +20963,6 @@ dependencies = [
  "terminal_view",
  "theme",
  "theme_extension",
- "theme_selector",
  "theme_settings",
  "time",
  "title_bar",

@@ -156,10 +156,23 @@ impl BrowserView {
     }
 
     pub fn shows_page(&self) -> bool {
-        self.page.is_some()
+        self.native_view_wanted()
+            && self.page.is_some()
             && self
                 .native_state
                 .is_some_and(|state| state.shows_native_view())
+    }
+
+    /// A blank tab has nothing for the web view to show, and a web view in front
+    /// of the new-tab page would hide it behind a white rectangle.
+    fn native_view_wanted(&self) -> bool {
+        self.url != BLANK_URL
+    }
+
+    fn sync_page_visibility(&self) {
+        if let (Some(page), Some(state)) = (&self.page, self.native_state) {
+            page.set_visible(state.shows_native_view() && self.native_view_wanted());
+        }
     }
 
     fn native_state_changed(
@@ -180,8 +193,8 @@ impl BrowserView {
         }
         if let Some(page) = &self.page {
             page.set_bounds(self.page_bounds(state));
-            page.set_visible(state.shows_native_view());
         }
+        self.sync_page_visibility();
         if was_showing != self.shows_page() {
             cx.notify();
         }
@@ -204,6 +217,7 @@ impl BrowserView {
                     page.focus();
                 }
                 self.page = Some(page);
+                self.sync_page_visibility();
             }
             Err(error) => {
                 log::error!("failed to create the in-IDE browser page: {error:#}");
@@ -323,6 +337,7 @@ impl BrowserView {
             return;
         }
         self.url = url;
+        self.sync_page_visibility();
         if !self.address_bar.focus_handle(cx).is_focused(window) {
             self.show_url_in_address_bar(window, cx);
         }
@@ -365,6 +380,7 @@ impl BrowserView {
     pub fn navigate(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         self.url = url;
         self.error = None;
+        self.sync_page_visibility();
         self.show_url_in_address_bar(window, cx);
         if let Some(page) = &self.page {
             page.load_url(&self.url);

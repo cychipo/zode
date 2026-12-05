@@ -344,6 +344,109 @@ async fn a_region_cannot_be_dragged_away_to_nothing(cx: &mut TestAppContext) {
     });
 }
 
+/// Presses the handle `selector` names and moves it down by `delta`, through the
+/// real pointer path rather than `drag_split`.
+fn drag_split_handle(
+    cx: &mut gpui::VisualTestContext,
+    selector: &'static str,
+    delta: gpui::Pixels,
+) {
+    use gpui::{Modifiers, MouseButton, point, px};
+
+    let start = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("the {selector} handle is drawn"))
+        .center();
+    let modifiers = Modifiers::default();
+    cx.simulate_mouse_move(start, None, modifiers);
+    cx.simulate_mouse_down(start, MouseButton::Left, modifiers);
+    // The move past GPUI's drag threshold starts the drag, and the first
+    // drag-move after it only sets the reference the rest measure against.
+    let past_threshold = point(start.x, start.y + px(3.));
+    cx.simulate_mouse_move(past_threshold, MouseButton::Left, modifiers);
+    let origin = point(start.x, past_threshold.y + px(1.));
+    cx.simulate_mouse_move(origin, MouseButton::Left, modifiers);
+    let end = point(start.x, origin.y + delta);
+    cx.simulate_mouse_move(end, MouseButton::Left, modifiers);
+    cx.simulate_mouse_up(end, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+}
+
+/// Side by side, the statement sits under the rows, so its handle is on its
+/// top edge: dragging that handle down must shrink the statement and give the
+/// rows the room, the way it reads on screen. Stored as the statement's own
+/// height, a drag applied the column's way round grew it instead.
+#[gpui::test]
+async fn dragging_the_statement_handle_down_side_by_side_shrinks_the_statement(
+    cx: &mut TestAppContext,
+) {
+    use gpui::px;
+
+    let (_workspace, panel, cx) = workspace_with_panel(cx).await;
+    set_connections(cx, &[("local", "/tmp/a.sqlite")]);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(
+        panel.read_with(cx, |panel, _| panel.side_by_side()),
+        "the test window is wide enough to stand the regions side by side"
+    );
+
+    let statement_height = |cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds("database-query-input")
+            .expect("the statement box is drawn")
+            .size
+            .height
+    };
+    let before = statement_height(cx);
+    let handle_before = cx
+        .debug_bounds("database-split-sql")
+        .expect("the statement handle is drawn")
+        .center()
+        .y;
+
+    drag_split_handle(cx, "database-split-sql", px(40.));
+
+    assert_eq!(
+        statement_height(cx),
+        before - px(40.),
+        "dragging the handle above the statement down shrinks the statement"
+    );
+    assert_eq!(
+        cx.debug_bounds("database-split-sql")
+            .expect("the statement handle is drawn")
+            .center()
+            .y,
+        handle_before + px(40.),
+        "and the handle follows the pointer"
+    );
+
+    drag_split_handle(cx, "database-split-sql", px(-60.));
+    assert_eq!(
+        statement_height(cx),
+        before + px(20.),
+        "dragging it up grows the statement again"
+    );
+}
+
+/// Stacked, the statement sits above its handle, so the same drag down grows
+/// it: the sign depends on which side of the handle the statement is drawn.
+#[gpui::test]
+async fn dragging_the_statement_handle_down_stacked_grows_the_statement(cx: &mut TestAppContext) {
+    use crate::panel_layout::Split;
+    use gpui::px;
+
+    let (_workspace, panel, cx) = workspace_with_panel(cx).await;
+
+    panel.update(cx, |panel, cx| {
+        panel.note_measured_width(px(400.), cx);
+        assert!(!panel.side_by_side());
+        let start = panel.sql_height;
+        panel.drag_split(Split::SqlAndResults, px(300.), cx);
+        panel.drag_split(Split::SqlAndResults, px(340.), cx);
+        assert_eq!(panel.sql_height, start + px(40.));
+    });
+}
+
 /// The one boundary here that is a vertical line. It is measured on the
 /// pointer's x, and a drag that read y instead would move the table list by
 /// however far the pointer happened to fall down the screen.
@@ -1087,6 +1190,32 @@ fn bounds_of(
 ) -> gpui::Bounds<gpui::Pixels> {
     cx.debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} must be drawn"))
+}
+
+/// The dialog is the design's 600px card under a 38px title bar, at the
+/// design's 16px UI size.
+#[gpui::test]
+async fn the_dialog_is_600_wide_under_a_38px_title_bar(cx: &mut TestAppContext) {
+    let (_modal, cx) = drawn_dialog(cx).await;
+    cx.update(|_, cx| {
+        use gpui::UpdateGlobal as _;
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(settings::FontSize(16.));
+            });
+        });
+    });
+    draw_again(cx);
+
+    let dialog = bounds_of(cx, "database-dialog");
+    assert_eq!(dialog.size.width, gpui::px(600.));
+    let title_bar = bounds_of(cx, "database-title-bar");
+    assert_eq!(title_bar.size.height, gpui::px(38.));
+    assert_eq!(
+        title_bar.size.width,
+        dialog.size.width - gpui::px(2.),
+        "the bar spans the card inside its 1px border"
+    );
 }
 
 /// An engine row's name and description sat in a column that was given no
@@ -8302,4 +8431,16 @@ mod grid_editing_ui {
         assert!(page_is_shown(&panel, cx));
         assert_eq!(staged(&panel, cx).len(), 1);
     }
+}
+
+/// The empty page puts its icon in a 52 pixel tile, as the design draws it.
+#[gpui::test]
+async fn with_no_connections_the_panel_draws_a_52_pixel_icon_tile(cx: &mut TestAppContext) {
+    let (_workspace, _panel, cx) = workspace_with_panel(cx).await;
+    cx.run_until_parked();
+
+    let tile = cx
+        .debug_bounds("database-empty-tile")
+        .expect("a panel with no connections draws the empty page");
+    assert_eq!(tile.size, gpui::size(gpui::px(52.), gpui::px(52.)));
 }

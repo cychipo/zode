@@ -15,13 +15,14 @@ use gpui::{
 };
 use language::LanguageRegistry;
 use markdown::{
-    CodeBlockRenderer, CopyButtonVisibility, Markdown, MarkdownElement, MarkdownFont,
-    MarkdownOptions, MarkdownStyle,
+    CodeBlockRenderer, CopyButtonVisibility, Markdown, MarkdownElement, MarkdownOptions,
+    MarkdownStyle,
 };
 use project::search::SearchQuery;
-use settings::Settings;
-use theme_settings::ThemeSettings;
-use ui::{ContextMenu, WithScrollbar, prelude::*, right_click_menu};
+use ui::{
+    ContextMenu, WithScrollbar, design_metrics::markdown as markdown_metrics, prelude::*,
+    right_click_menu,
+};
 use util::markdown::split_local_url_fragment;
 use util::normalize_path;
 use workspace::item::{Item, ItemBufferKind, ItemHandle};
@@ -562,9 +563,8 @@ impl MarkdownPreviewView {
         }
     }
 
-    fn line_scroll_amount(&self, cx: &App) -> Pixels {
-        let settings = ThemeSettings::get_global(cx);
-        settings.buffer_font_size(cx) * settings.buffer_line_height.value()
+    fn line_scroll_amount(&self, window: &Window, cx: &App) -> Pixels {
+        MarkdownStyle::document_line_height(window, cx)
     }
 
     fn scroll_by_amount(&self, distance: Pixels) {
@@ -609,7 +609,7 @@ impl MarkdownPreviewView {
             let scroll_height = min(item_height, max_height);
             self.scroll_by_amount(-scroll_height);
         } else {
-            let scroll_height = self.line_scroll_amount(cx);
+            let scroll_height = self.line_scroll_amount(window, cx);
             if !scroll_height.is_zero() {
                 self.scroll_by_amount(-scroll_height);
             }
@@ -628,7 +628,7 @@ impl MarkdownPreviewView {
             let scroll_height = min(item_height, max_height);
             self.scroll_by_amount(scroll_height);
         } else {
-            let scroll_height = self.line_scroll_amount(cx);
+            let scroll_height = self.line_scroll_amount(window, cx);
             if !scroll_height.is_zero() {
                 self.scroll_by_amount(scroll_height);
             }
@@ -699,41 +699,39 @@ impl MarkdownPreviewView {
             }
         }
 
-        let mut markdown_element = MarkdownElement::new(
-            self.markdown.clone(),
-            MarkdownStyle::themed(MarkdownFont::Editor, window, cx),
-        )
-        .code_block_renderer(CodeBlockRenderer::Default {
-            copy_button_visibility: CopyButtonVisibility::VisibleOnHover,
-            border: false,
-        })
-        .scroll_handle(self.scroll_handle.clone())
-        .show_root_block_markers()
-        .image_resolver({
-            let base_directory = self.base_directory.clone();
-            move |dest_url| {
-                resolve_preview_image(
-                    dest_url,
-                    base_directory.as_deref(),
-                    workspace_directory.as_deref(),
-                )
-            }
-        })
-        .on_url_click({
-            let view_handle = cx.entity().downgrade();
-            let workspace = self.workspace.clone();
-            let base_directory = self.base_directory.clone();
-            move |url, window, cx| {
-                handle_url_click(
-                    url,
-                    &view_handle,
-                    base_directory.clone(),
-                    &workspace,
-                    window,
-                    cx,
-                );
-            }
-        });
+        let mut markdown_element =
+            MarkdownElement::new(self.markdown.clone(), MarkdownStyle::document(window, cx))
+                .code_block_renderer(CodeBlockRenderer::Default {
+                    copy_button_visibility: CopyButtonVisibility::VisibleOnHover,
+                    border: false,
+                })
+                .scroll_handle(self.scroll_handle.clone())
+                .show_root_block_markers()
+                .image_resolver({
+                    let base_directory = self.base_directory.clone();
+                    move |dest_url| {
+                        resolve_preview_image(
+                            dest_url,
+                            base_directory.as_deref(),
+                            workspace_directory.as_deref(),
+                        )
+                    }
+                })
+                .on_url_click({
+                    let view_handle = cx.entity().downgrade();
+                    let workspace = self.workspace.clone();
+                    let base_directory = self.base_directory.clone();
+                    move |url, window, cx| {
+                        handle_url_click(
+                            url,
+                            &view_handle,
+                            base_directory.clone(),
+                            &workspace,
+                            window,
+                            cx,
+                        );
+                    }
+                });
 
         if let Some(active_editor) = active_editor {
             let editor_for_checkbox = active_editor.clone();
@@ -1121,11 +1119,10 @@ impl Render for MarkdownPreviewView {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
-                    .p_4()
                     .child({
                         let markdown_element = self.render_markdown_element(window, cx);
                         let markdown = self.markdown.clone();
-                        right_click_menu("markdown-preview-context-menu")
+                        let article = right_click_menu("markdown-preview-context-menu")
                             .trigger(move |_, _, _| markdown_element)
                             .menu(move |window, cx| {
                                 let focus = window.focused(cx);
@@ -1141,7 +1138,12 @@ impl Render for MarkdownPreviewView {
                                             })
                                         })
                                 })
-                            })
+                            });
+                        div()
+                            .mx_auto()
+                            .max_w(px(markdown_metrics::ARTICLE_MAX_WIDTH))
+                            .p(px(markdown_metrics::ARTICLE_PADDING))
+                            .child(article)
                     }),
             )
             .vertical_scrollbar_for(&self.scroll_handle, window, cx)

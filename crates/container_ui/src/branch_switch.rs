@@ -414,9 +414,8 @@ impl ContainerPanel {
         }
     }
 
-    /// What the checkout is on, and the button that moves it -- or, while a
-    /// switch is running, what it is doing.
-    pub(crate) fn render_checkout_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// What the checkout is on, as a chip for the detail header.
+    pub(crate) fn render_checkout_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let checkout = self.switchable_checkout()?;
         let label = checkout.state.label();
         let colour = if checkout.state.points_nowhere() {
@@ -424,62 +423,66 @@ impl ContainerPanel {
         } else {
             Color::Default
         };
-        let stage = self.branch_switch;
-
+        let colors = cx.theme().colors();
         Some(
             h_flex()
                 .debug_selector(|| "container-checkout-row".into())
                 .flex_none()
-                .px_2()
-                .py_1()
-                .gap_1p5()
-                .justify_between()
-                .border_b_1()
-                .border_color(cx.theme().colors().border)
+                .gap_1()
+                .px_1p5()
+                .py_px()
+                .rounded_md()
+                .bg(colors.element_background)
+                .border_1()
+                .border_color(colors.border)
                 .child(
-                    h_flex()
-                        .gap_1()
-                        .min_w_0()
-                        .child(
-                            Icon::new(IconName::GitBranch)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        )
-                        .child(
-                            div()
-                                .debug_selector(|| "container-checkout-state".into())
-                                .child(Label::new(label).size(LabelSize::Small).color(colour)),
-                        ),
+                    Icon::new(IconName::GitBranch)
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
                 )
-                .child(match stage {
-                    Some(stage) => h_flex()
-                        .debug_selector(|| "container-switch-busy".into())
-                        .gap_1()
-                        .child(
-                            Icon::new(IconName::LoadCircle)
-                                .size(IconSize::Small)
-                                .color(Color::Accent)
-                                .with_keyed_rotate_animation("container-switch-spinner", 2),
-                        )
-                        .child(
-                            Label::new(stage.label())
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .into_any_element(),
-                    None => div()
-                        .debug_selector(|| "container-switch-branch".into())
-                        .child(
-                            Button::new("container-switch-branch-button", "Switch Branch\u{2026}")
-                                .label_size(LabelSize::Small)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_branch_picker(window, cx)
-                                })),
-                        )
-                        .into_any_element(),
-                })
+                .child(
+                    div()
+                        .debug_selector(|| "container-checkout-state".into())
+                        .child(Label::new(label).size(LabelSize::Small).color(colour)),
+                )
                 .into_any_element(),
         )
+    }
+
+    /// The button that moves the checkout -- or, while a switch is running,
+    /// what it is doing.
+    pub(crate) fn render_switch_branch(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.switchable_checkout()?;
+        Some(match self.branch_switch {
+            Some(stage) => h_flex()
+                .debug_selector(|| "container-switch-busy".into())
+                .flex_none()
+                .gap_1()
+                .child(
+                    Icon::new(IconName::LoadCircle)
+                        .size(IconSize::Small)
+                        .color(Color::Accent)
+                        .with_keyed_rotate_animation("container-switch-spinner", 2),
+                )
+                .child(
+                    Label::new(stage.label())
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+                .into_any_element(),
+            None => div()
+                .debug_selector(|| "container-switch-branch".into())
+                .flex_none()
+                .child(
+                    Button::new("container-switch-branch-button", "Switch Branch\u{2026}")
+                        .style(ButtonStyle::Outlined)
+                        .label_size(LabelSize::Small)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_branch_picker(window, cx)),
+                        ),
+                )
+                .into_any_element(),
+        })
     }
 }
 

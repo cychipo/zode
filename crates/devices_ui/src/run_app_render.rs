@@ -32,7 +32,7 @@ impl DevicesPanel {
             div()
                 .id("devices-run-note")
                 .debug_selector(|| "devices-run-note".to_string())
-                .px_3()
+                .px(rems_from_px(ui::design_metrics::panel::SECTION_PADDING_X))
                 .pb_1()
                 .child(Label::new(note).size(LabelSize::Small).color(Color::Muted))
                 .into_any_element(),

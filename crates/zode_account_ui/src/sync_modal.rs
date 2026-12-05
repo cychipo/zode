@@ -1,6 +1,7 @@
 use extension_host::ExtensionStore;
 use gpui::{App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Window};
-use ui::{Modal, ModalFooter, ModalHeader, Tooltip, prelude::*};
+use ui::design_metrics::dialog;
+use ui::{Modal, ModalFooter, ModalHeader, Section, Tooltip, dialog_card, prelude::*};
 use workspace::ModalView;
 use zode_sync::{Kind, SyncSession, SyncStatus};
 
@@ -73,9 +74,8 @@ impl SyncModal {
                 .px_3()
                 .py_2()
                 .gap_1()
-                .bg(colors.editor_background)
                 .border_t_1()
-                .border_color(colors.border_variant)
+                .border_color(colors.border)
                 .child(
                     Label::new(format!(
                         "{count} extension(s) in your account are not installed here"
@@ -108,31 +108,48 @@ impl SyncModal {
         &self,
         kind: Kind,
         busy: bool,
-        border: gpui::Hsla,
+        rule_above: Option<gpui::Hsla>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let colors = cx.theme().colors().clone();
+        let pull_push = |label: &'static str, icon: IconName, id: &'static str| {
+            Button::new((id, kind as usize), label)
+                .style(ButtonStyle::Transparent)
+                .size(ButtonSize::Default)
+                .label_size(LabelSize::Small)
+                .color(Color::Default)
+                .start_icon(Icon::new(icon).size(IconSize::XSmall))
+                .disabled(busy)
+        };
         h_flex()
             .w_full()
-            .px_3()
-            .py_2()
-            .gap_2()
-            .justify_between()
+            .px(rems_from_px(dialog::ROW_PADDING_X))
+            .py(rems_from_px(dialog::ROW_PADDING_Y))
+            .gap(rems_from_px(dialog::ROW_GAP))
             .items_center()
-            .border_t_1()
-            .border_color(border)
+            .when_some(rule_above, |row, rule| row.border_t_1().border_color(rule))
             .child(
-                v_flex().child(Label::new(title_for(kind))).child(
-                    Label::new(subtitle_for(kind))
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted),
-                ),
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(Label::new(title_for(kind)).weight(gpui::FontWeight::MEDIUM))
+                    .child(
+                        Label::new(subtitle_for(kind))
+                            .size(LabelSize::Caption)
+                            .color(Color::Muted),
+                    ),
             )
             .child(
                 h_flex()
-                    .gap_1()
+                    .flex_none()
+                    .overflow_hidden()
+                    .rounded(px(dialog::SEGMENT_PAIR_RADIUS))
+                    .border_1()
+                    .border_color(colors.border_selected)
+                    .bg(colors.element_background)
                     .child(
-                        Button::new(("sync-pull", kind as usize), "Pull")
-                            .disabled(busy)
+                        pull_push("Pull", IconName::ArrowDown, "sync-pull")
                             .tooltip(Tooltip::text(
                                 "Fetch the stored copy and show what would change",
                             ))
@@ -151,10 +168,9 @@ impl SyncModal {
                                 }
                             })),
                     )
+                    .child(div().w(px(1.)).h_full().bg(colors.border_selected))
                     .child(
-                        Button::new(("sync-push", kind as usize), "Push")
-                            .style(ButtonStyle::Filled)
-                            .disabled(busy)
+                        pull_push("Push", IconName::ArrowUp, "sync-push")
                             .tooltip(Tooltip::text("Send this machine's copy"))
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 if kind == Kind::Extensions {
@@ -231,7 +247,8 @@ impl Render for SyncModal {
         let disabled = busy || !has_key;
         let mut rows: Vec<_> = Kind::ALL
             .into_iter()
-            .map(|kind| self.row(kind, disabled, colors.border_variant, cx))
+            .enumerate()
+            .map(|(index, kind)| self.row(kind, disabled, (index > 0).then_some(colors.border), cx))
             .collect();
         rows.extend(self.missing_extensions_row(cx));
 
@@ -240,7 +257,7 @@ impl Render for SyncModal {
             .track_focus(&self.focus_handle)
             .elevation_3(cx)
             .occlude()
-            .w(rems(40.))
+            .w(rems_from_px(dialog::KEY_WIDTH))
             .max_h(rems(40.))
             .debug_selector(|| "account-sync-modal".into())
             .on_action(cx.listener(|_, _: &menu::Cancel, _window, cx| cx.emit(DismissEvent)))
@@ -253,28 +270,27 @@ impl Render for SyncModal {
                                 "Encrypted on this machine. The server never sees the contents.",
                             ),
                     )
-                    // Each row carries the rule above it, so the last one does not
-                    // stack its own rule on the footer's.
+                    // Each row carries the rule above it, so the first has none.
                     //
                     // Built before the container so the borrow of `cx` ends
                     // before the container's own styling reads the theme.
-                    .child(v_flex().children(rows)),
-            )
-            .child(
-                // `ModalFooter` has no fill of its own, so this band gives it the
-                // editor background the body above it uses.
-                div().w_full().bg(colors.editor_background).child(
-                    ModalFooter::new()
-                        .start_slot(Label::new(message).size(LabelSize::XSmall).color(tone))
-                        .end_slot(
-                            h_flex()
-                                .gap_1()
-                                .when(plan_limited, |this| this.children(plan_buttons()))
-                                .child(Button::new("sync-close", "Close").on_click(
-                                    cx.listener(|_, _, _window, cx| cx.emit(DismissEvent)),
-                                )),
-                        ),
-                ),
+                    .section(Section::new().child(dialog_card(cx).children(rows)))
+                    .footer(
+                        ModalFooter::new()
+                            .start_slot(Label::new(message).size(LabelSize::XSmall).color(tone))
+                            .end_slot(
+                                h_flex()
+                                    .gap_1()
+                                    .when(plan_limited, |this| this.children(plan_buttons()))
+                                    .child(
+                                        Button::new("sync-close", "Close")
+                                            .style(ButtonStyle::Filled)
+                                            .on_click(cx.listener(|_, _, _window, cx| {
+                                                cx.emit(DismissEvent)
+                                            })),
+                                    ),
+                            ),
+                    ),
             )
     }
 }
@@ -330,10 +346,11 @@ mod tests {
         draw_with(SyncStatus::Idle, cx);
     }
 
-    /// A window of rows is the medium tier of modal widths.
+    /// The window is the design's 500px, at the design's 16px UI size.
     #[gpui::test]
-    fn the_window_is_the_medium_width(cx: &mut TestAppContext) {
+    fn the_window_is_500_wide(cx: &mut TestAppContext) {
         init_theme(cx);
+        crate::test_support::use_design_ui_size(cx);
         let session = session(cx);
         let (_modal, cx) = cx.add_window_view(|_window, cx| SyncModal::new(session, cx));
         cx.run_until_parked();
@@ -343,8 +360,7 @@ mod tests {
         let bounds = cx
             .debug_bounds("account-sync-modal")
             .expect("the modal must be drawn");
-        let medium = cx.update(|window, _| rems(40.).to_pixels(window.rem_size()));
-        assert_eq!(bounds.size.width, medium);
+        assert_eq!(bounds.size.width, px(500.));
     }
 
     #[gpui::test]

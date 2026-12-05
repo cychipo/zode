@@ -12,8 +12,7 @@ use db::kvp::KeyValueStore;
 use gpui::{
     Action, Anchor, AnyView, App, Axis, Context, Entity, EntityId, EventEmitter, FocusHandle,
     Focusable, IntoElement, KeyContext, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
-    Render, SharedString, StyleRefinement, Styled, Subscription, WeakEntity, Window, deferred, div,
-    px,
+    Render, SharedString, StyleRefinement, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use gpui::{Bounds, Pixels};
 use parking_lot::Mutex;
@@ -21,12 +20,30 @@ use serde::{Deserialize, Serialize};
 use settings::{Settings, SettingsStore};
 use std::sync::Arc;
 use ui::{
-    ContextMenu, CountBadge, Divider, DividerColor, IconButton, Tab, Tooltip, prelude::*,
-    right_click_menu,
+    ContextMenu, CountBadge, Divider, DividerColor, IconButton, SplitGrip, Tab, Tooltip,
+    prelude::*, right_click_menu,
 };
 use util::ResultExt as _;
 
 pub(crate) const RESIZE_HANDLE_SIZE: Pixels = px(6.);
+
+/// Whether the drag a resize handle started is still going.
+///
+/// The strip is 6px wide, so the pointer is off it within a frame of the drag
+/// starting and hover cannot say the drag is on. The drag's own view lives
+/// exactly as long as the drag does, which is what this watches.
+#[derive(Default)]
+pub(crate) struct HandleDrag(Option<gpui::AnyWeakEntity>);
+
+impl HandleDrag {
+    pub(crate) fn begin<T: 'static>(&mut self, view: &Entity<T>) {
+        self.0 = Some(view.downgrade().into());
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.0.as_ref().is_some_and(|view| view.is_upgradable())
+    }
+}
 
 /// Element-id space for a dock's stack, kept clear of the centre pane group's
 /// bases (which start at 0 and grow by `(basis + ix) * 10` as it nests).
@@ -70,6 +87,11 @@ pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
     }
     fn icon(&self, window: &Window, cx: &App) -> Option<ui::IconName>;
     fn icon_tooltip(&self, window: &Window, cx: &App) -> Option<&'static str>;
+    /// The name the dock's header strip writes beside its panel buttons while this
+    /// panel is the one showing. `None` writes nothing.
+    fn header_title(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
+        None
+    }
     fn toggle_action(&self) -> Box<dyn Action>;
     fn icon_label(&self, _window: &Window, _: &App) -> Option<String> {
         None
@@ -137,6 +159,7 @@ pub trait PanelHandle: Send + Sync {
     fn set_flexible_size(&self, flexible: bool, window: &mut Window, cx: &mut App);
     fn icon(&self, window: &Window, cx: &App) -> Option<ui::IconName>;
     fn icon_tooltip(&self, window: &Window, cx: &App) -> Option<&'static str>;
+    fn header_title(&self, window: &Window, cx: &App) -> Option<&'static str>;
     fn toggle_action(&self, window: &Window, cx: &App) -> Box<dyn Action>;
     fn icon_label(&self, window: &Window, cx: &App) -> Option<String>;
     fn panel_focus_handle(&self, cx: &App) -> FocusHandle;
@@ -263,6 +286,10 @@ where
         self.read(cx).icon_tooltip(window, cx)
     }
 
+    fn header_title(&self, window: &Window, cx: &App) -> Option<&'static str> {
+        self.read(cx).header_title(window, cx)
+    }
+
     fn toggle_action(&self, _: &Window, cx: &App) -> Box<dyn Action> {
         self.read(cx).toggle_action()
     }
@@ -337,6 +364,7 @@ pub struct Dock {
     /// grows, and shares that position with the tool dock beside it. Storage
     /// keys, element id space and resize-handle routing all read this instead.
     column: DockColumn,
+    resize_drag: HandleDrag,
     /// How the panels showing at once divide the dock's *length*.
     ///
     /// A second axis from `PanelEntry::size_state`, which measures the dock's
@@ -579,6 +607,7 @@ impl Dock {
                 active_panel_index: None,
                 serialized_stack: None,
                 column: DockColumn::Tool,
+                resize_drag: HandleDrag::default(),
                 stack_flexes: Default::default(),
                 stack_bounding_boxes: Default::default(),
                 stack_drop_gap: None,
@@ -1992,9 +2021,6 @@ impl Dock {
     /// that re-docks a panel and switches it between flexible and fixed width
     /// comes along with them. Nothing about them changes except that they now
     /// stand on top of what they open instead of a window's width away from it.
-    ///
-    /// Called before the resize-handle closure in `render`, which holds a borrow
-    /// of `self` and `cx` for as long as it lives.
     fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !dock_header_draws_panel(self.position) {
             return None;
@@ -2038,6 +2064,10 @@ impl Dock {
             return None;
         }
 
+        let title = self
+            .visible_entry()
+            .and_then(|entry| entry.panel.header_title(window, cx));
+
         Some(
             h_flex()
                 .id("dock-header")
@@ -2053,6 +2083,15 @@ impl Dock {
                 .border_b_1()
                 .border_color(cx.theme().colors().border)
                 .children(buttons)
+                .children(title.map(|title| {
+                    div()
+                        .id("dock-header-title")
+                        .debug_selector(|| "dock-header-title".into())
+                        .flex_none()
+                        .ml_auto()
+                        .px_2()
+                        .child(Label::panel_title(title))
+                }))
                 .into_any_element(),
         )
     }
@@ -2123,80 +2162,100 @@ impl Dock {
     }
 }
 
+impl Dock {
+    /// The strip on the dock's inner edge that resizes it, or `None` while
+    /// there is nothing open to resize.
+    ///
+    /// Drawn by the workspace beside the dock rather than by the dock itself,
+    /// and in line rather than `deferred`. The right and bottom strips straddle
+    /// the seam, so they have to escape the dock's clip; `deferred` did that by
+    /// painting them after everything else in the window -- over the floating
+    /// window, the zoomed pane and the notifications too, and taking their
+    /// presses. Next to the dock's clipped box a strip escapes the clip and
+    /// still paints in the dock's own place in the stack, so whatever floats
+    /// over the dock floats over it as well.
+    ///
+    /// The left strip stays wholly inside the dock instead. The centre is drawn
+    /// after the left dock, so any part of the strip past the seam lies under
+    /// the editor: the press there reaches the editor too, and the pointer
+    /// shows the editor's cursor rather than the resize one.
+    pub(crate) fn render_resize_handle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.visible_entry().is_none() || !self.resizable(cx) {
+            return None;
+        }
+        let position = self.position;
+        let column = self.column;
+        let resize_dragging = self.resize_drag.is_active();
+        let weak_dock = cx.weak_entity();
+        let handle = div()
+            .id("resize-handle")
+            .debug_selector(move || format!("dock-resize-handle:{position:?}"))
+            .on_drag(DraggedDock { position, column }, move |dock, _, _, cx| {
+                cx.stop_propagation();
+                let view = cx.new(|_| *dock);
+                weak_dock
+                    .update(cx, |dock, _| dock.resize_drag.begin(&view))
+                    .log_err();
+                view
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|dock, e: &MouseUpEvent, window, cx| {
+                    if e.click_count == 2 {
+                        dock.resize_active_panel(None, None, window, cx);
+                        dock.workspace
+                            .update(cx, |workspace, cx| {
+                                workspace.serialize_workspace(window, cx);
+                            })
+                            .ok();
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .occlude()
+            .absolute();
+        let handle = match position {
+            DockPosition::Left => handle
+                .right_0()
+                .top(px(0.))
+                .h_full()
+                .w(RESIZE_HANDLE_SIZE)
+                .cursor_col_resize()
+                .child(SplitGrip::new(Axis::Horizontal).highlighted(resize_dragging)),
+            DockPosition::Bottom => handle
+                .top(-RESIZE_HANDLE_SIZE / 2.)
+                .left(px(0.))
+                .w_full()
+                .h(RESIZE_HANDLE_SIZE)
+                .cursor_row_resize()
+                .child(SplitGrip::new(Axis::Vertical).highlighted(resize_dragging)),
+            DockPosition::Right => handle
+                .top(px(0.))
+                .left(-RESIZE_HANDLE_SIZE / 2.)
+                .h_full()
+                .w(RESIZE_HANDLE_SIZE)
+                .cursor_col_resize()
+                .child(SplitGrip::new(Axis::Horizontal).highlighted(resize_dragging)),
+        };
+        Some(handle.into_any_element())
+    }
+}
+
 impl Render for Dock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dispatch_context = Self::dispatch_context();
-        // Built before the resize-handle closure below, which borrows `self`
-        // and `cx` for as long as it lives; drawing the panels needs both
-        // mutably.
         let showing = self
             .visible_entry()
             .is_some()
             .then(|| self.render_showing(window, cx));
         if let Some(showing) = showing {
-            // Built here, before the resize-handle closure below takes its own
-            // borrow of `self` and `cx`.
             let header = self.render_header(window, cx);
-            let position = self.position;
-            let column = self.column;
-            let create_resize_handle = || {
-                let handle = div()
-                    .id("resize-handle")
-                    .on_drag(DraggedDock { position, column }, |dock, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.new(|_| *dock)
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|dock, e: &MouseUpEvent, window, cx| {
-                            if e.click_count == 2 {
-                                dock.resize_active_panel(None, None, window, cx);
-                                dock.workspace
-                                    .update(cx, |workspace, cx| {
-                                        workspace.serialize_workspace(window, cx);
-                                    })
-                                    .ok();
-                                cx.stop_propagation();
-                            }
-                        }),
-                    )
-                    .occlude();
-                match self.position() {
-                    DockPosition::Left => deferred(
-                        handle
-                            .absolute()
-                            .right(-RESIZE_HANDLE_SIZE / 2.)
-                            .top(px(0.))
-                            .h_full()
-                            .w(RESIZE_HANDLE_SIZE)
-                            .cursor_col_resize(),
-                    ),
-                    DockPosition::Bottom => deferred(
-                        handle
-                            .absolute()
-                            .top(-RESIZE_HANDLE_SIZE / 2.)
-                            .left(px(0.))
-                            .w_full()
-                            .h(RESIZE_HANDLE_SIZE)
-                            .cursor_row_resize(),
-                    ),
-                    DockPosition::Right => deferred(
-                        handle
-                            .absolute()
-                            .top(px(0.))
-                            .left(-RESIZE_HANDLE_SIZE / 2.)
-                            .h_full()
-                            .w(RESIZE_HANDLE_SIZE)
-                            .cursor_col_resize(),
-                    ),
-                }
-            };
 
             div()
                 .id("dock-panel")
@@ -2254,9 +2313,6 @@ impl Render for Dock {
                             }),
                     ),
                 )
-                .when(self.resizable(cx), |this| {
-                    this.child(create_resize_handle())
-                })
         } else {
             div()
                 .id("dock-panel")
@@ -3220,5 +3276,265 @@ mod dockable_position_tests {
                 );
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod resize_grip_tests {
+    use super::*;
+    use crate::{Workspace, dock::test::TestPanel};
+    use gpui::{Modifiers, MouseButton, TestAppContext};
+    use project::{FakeFs, Project};
+
+    /// The grip's bar on `position`'s resize strip: its size, once the dock is
+    /// open and drawn.
+    async fn grip_bar_size(position: DockPosition, cx: &mut TestAppContext) -> gpui::Size<Pixels> {
+        crate::tests::init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(position, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            workspace.dock_at_position(position).update(cx, |dock, cx| {
+                dock.show_panel(0, window, cx);
+                dock.set_open(true, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.debug_bounds("SPLIT_GRIP_BAR")
+            .expect("the open dock's edge carries a grip")
+            .size
+    }
+
+    /// Every edge that can be pulled shows the design's grip: a 36 by 2 bar,
+    /// standing upright on the side docks' vertical seam.
+    #[gpui::test]
+    async fn the_side_docks_edge_carries_an_upright_grip(cx: &mut TestAppContext) {
+        for position in [DockPosition::Left, DockPosition::Right] {
+            let size = grip_bar_size(position, cx).await;
+            assert_eq!(size, gpui::size(px(2.), px(36.)), "{position:?}");
+        }
+    }
+
+    /// The grip stays lit for the whole drag, though the pointer leaves the
+    /// 6px strip at once, and goes dark again when the button is released.
+    #[gpui::test]
+    async fn the_grip_is_lit_for_the_length_of_a_drag(cx: &mut TestAppContext) {
+        crate::tests::init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let dock = workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            let dock = workspace.dock_at_position(DockPosition::Left).clone();
+            dock.update(cx, |dock, cx| {
+                dock.show_panel(0, window, cx);
+                dock.set_open(true, window, cx);
+            });
+            dock
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let strip = cx
+            .debug_bounds("SPLIT_GRIP")
+            .expect("the open dock's edge carries a grip");
+        assert!(!dock.read_with(cx, |dock, _| dock.resize_drag.is_active()));
+
+        cx.simulate_mouse_down(strip.center(), MouseButton::Left, Modifiers::none());
+        let away = gpui::point(strip.center().x + px(40.), strip.center().y);
+        cx.simulate_mouse_move(away, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert!(
+            dock.read_with(cx, |dock, _| dock.resize_drag.is_active()),
+            "the drag is on while the button is held, wherever the pointer is"
+        );
+
+        cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert!(!dock.read_with(cx, |dock, _| dock.resize_drag.is_active()));
+    }
+
+    /// The strip lies wholly on the dock's side of the seam, because the
+    /// centre is drawn after the dock and would cover any part past it. A
+    /// press right against the seam is the strip's.
+    #[gpui::test]
+    async fn the_left_docks_strip_takes_a_press_against_the_seam(cx: &mut TestAppContext) {
+        crate::tests::init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let dock = workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            let dock = workspace.dock_at_position(DockPosition::Left).clone();
+            dock.update(cx, |dock, cx| {
+                dock.show_panel(0, window, cx);
+                dock.set_open(true, window, cx);
+            });
+            dock
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let seam = cx
+            .debug_bounds("dock-panel")
+            .expect("the left dock is open")
+            .right();
+        let strip = cx
+            .debug_bounds("dock-resize-handle:Left")
+            .expect("the open dock's edge carries a strip");
+        assert_eq!(strip.right(), seam, "the strip ends on the seam");
+        let press = gpui::point(seam - px(1.), px(200.));
+        cx.simulate_mouse_move(press, None, Modifiers::none());
+        cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::none());
+        let away = gpui::point(press.x + px(40.), press.y);
+        cx.simulate_mouse_move(away, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert!(
+            dock.read_with(cx, |dock, _| dock.resize_drag.is_active()),
+            "a press 1px inside the dock's edge is on its resize strip"
+        );
+        cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn the_bottom_docks_edge_carries_a_wide_grip(cx: &mut TestAppContext) {
+        let size = grip_bar_size(DockPosition::Bottom, cx).await;
+        assert_eq!(size, gpui::size(px(36.), px(2.)));
+    }
+
+    /// Presses at `start`, moves the pointer down by `delta` in steps the way a
+    /// hand does, and releases.
+    fn drag_vertically(
+        start: gpui::Point<Pixels>,
+        delta: Pixels,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        let modifiers = Modifiers::none();
+        cx.simulate_mouse_move(start, None, modifiers);
+        cx.simulate_mouse_down(start, MouseButton::Left, modifiers);
+        let mut end = start;
+        for fraction in [0.25, 0.5, 0.75, 1.0] {
+            end = gpui::point(start.x, start.y + delta * fraction);
+            cx.simulate_mouse_move(end, MouseButton::Left, modifiers);
+        }
+        cx.simulate_mouse_up(end, MouseButton::Left, modifiers);
+        cx.run_until_parked();
+    }
+
+    /// The bottom dock's handle is on its top edge, so pulling it up makes the
+    /// dock taller and pushing it down makes it shorter.
+    #[gpui::test]
+    async fn the_bottom_dock_grows_when_its_top_edge_is_pulled_up(cx: &mut TestAppContext) {
+        crate::tests::init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Bottom, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            workspace
+                .dock_at_position(DockPosition::Bottom)
+                .update(cx, |dock, cx| {
+                    dock.show_panel(0, window, cx);
+                    dock.set_open(true, window, cx);
+                });
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let dock_height = |cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds("dock-panel")
+                .expect("the open bottom dock is drawn")
+                .size
+                .height
+        };
+        let before = dock_height(cx);
+        let strip = cx
+            .debug_bounds("SPLIT_GRIP")
+            .expect("the open dock's edge carries a grip");
+
+        drag_vertically(strip.center(), px(-80.), cx);
+        let pulled_up = dock_height(cx);
+        assert!(
+            pulled_up > before + px(70.),
+            "pulling the top edge up by 80 grows the dock by about as much, \
+             went from {before:?} to {pulled_up:?}"
+        );
+
+        let strip = cx
+            .debug_bounds("SPLIT_GRIP")
+            .expect("the open dock's edge carries a grip");
+        drag_vertically(strip.center(), px(60.), cx);
+        let pushed_down = dock_height(cx);
+        assert!(
+            pushed_down < pulled_up - px(50.),
+            "pushing it down by 60 shrinks it by about as much, \
+             went from {pulled_up:?} to {pushed_down:?}"
+        );
+    }
+
+    /// Two sections stacked in a side dock: moving the seam between them down
+    /// grows the upper one and shrinks the lower one. The same `pane_axis`
+    /// handle splits panes, terminals and the debugger's views.
+    #[gpui::test]
+    async fn moving_a_stacked_seam_down_grows_the_section_above_it(cx: &mut TestAppContext) {
+        crate::tests::init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            for priority in [100, 101] {
+                let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, priority, cx));
+                workspace.add_panel(panel, window, cx);
+            }
+            workspace.left_dock().update(cx, |dock, cx| {
+                dock.set_open(true, window, cx);
+                dock.show_panel(0, window, cx);
+                dock.show_panel(1, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        const UPPER: &str = "dock-stacked-panel:0";
+        const LOWER: &str = "dock-stacked-panel:1";
+        let section_height = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is drawn"))
+                .size
+                .height
+        };
+        let upper_before = section_height(UPPER, cx);
+        let lower_before = section_height(LOWER, cx);
+        let upper = cx.debug_bounds(UPPER).expect("the upper section is drawn");
+        let lower = cx.debug_bounds(LOWER).expect("the lower section is drawn");
+        // The strip fills the gap the two sections leave between them.
+        let seam = gpui::point(upper.center().x, (upper.bottom() + lower.top()) / 2.);
+
+        drag_vertically(seam, px(40.), cx);
+
+        let upper_after = section_height(UPPER, cx);
+        let lower_after = section_height(LOWER, cx);
+        assert!(
+            upper_after > upper_before + px(30.) && lower_after < lower_before - px(30.),
+            "moving the seam down by 40 grows the upper section and shrinks the lower one, \
+             went from {upper_before:?}/{lower_before:?} to {upper_after:?}/{lower_after:?}"
+        );
     }
 }

@@ -18,7 +18,7 @@
 
 use gpui::{App, Context, Entity, Window};
 use settings::{SettingsContent, update_settings_file};
-use ui::{ContextMenu, IconPosition};
+use ui::{ContextMenu, IconPosition, rems_from_px};
 
 use crate::status_bar::StatusBar;
 pub use crate::status_bar::StatusBarSide;
@@ -128,6 +128,10 @@ pub(crate) fn build_item_menu(
         // outright -- each open gets its own clone to consume instead.
         let rows = rows.clone();
         ContextMenu::build(window, cx, move |menu, _window, cx| {
+            let menu = menu
+                .min_width(rems_from_px(220.).into())
+                .row_height(28.)
+                .reserve_check_column(true);
             let has_left = rows.iter().any(|row| row.side == StatusBarSide::Left);
             let has_right = rows.iter().any(|row| row.side == StatusBarSide::Right);
             let menu = append_side_rows(menu, "Left", StatusBarSide::Left, &rows, cx);

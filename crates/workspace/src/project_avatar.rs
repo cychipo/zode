@@ -24,7 +24,13 @@ use ui::prelude::*;
 /// rail, the avatar's own default, and the ghost that follows the pointer while
 /// a project is dragged. One constant, because a ghost a pixel off the square it
 /// left reads as a different object.
-pub const PROJECT_SQUARE_SIZE: Pixels = px(32.);
+pub const PROJECT_SQUARE_SIZE: Pixels = px(36.);
+
+/// The corner radius of the square the rail and the drag ghost draw; the
+/// avatar inside it sits one border width in.
+pub const PROJECT_SQUARE_RADIUS: f32 = 10.;
+
+const DEFAULT_CORNER_RADIUS: f32 = 6.;
 
 /// The debug selector on the element drawn when a logo is present, whether or
 /// not it decodes.
@@ -42,6 +48,9 @@ pub struct ProjectAvatar {
     size: Pixels,
     background: Hsla,
     muted_initials: bool,
+    initials_colour: Option<Hsla>,
+    large_initials: bool,
+    corner_radius: Pixels,
 }
 
 impl ProjectAvatar {
@@ -57,6 +66,9 @@ impl ProjectAvatar {
             size: PROJECT_SQUARE_SIZE,
             background: gpui::transparent_black(),
             muted_initials: false,
+            initials_colour: None,
+            large_initials: false,
+            corner_radius: px(DEFAULT_CORNER_RADIUS),
         }
     }
 
@@ -69,6 +81,28 @@ impl ProjectAvatar {
     /// and the rest at rest.
     pub fn muted_initials(mut self, muted: bool) -> Self {
         self.muted_initials = muted;
+        self
+    }
+
+    /// Draws the initials in exactly this colour, over everything else that
+    /// would have chosen one.
+    pub fn initials_colour(mut self, colour: Hsla) -> Self {
+        self.initials_colour = Some(colour);
+        self
+    }
+
+    /// The rail tile's lettering: 12px bold, the one place the design uses the
+    /// 700 weight, rather than the small label.
+    pub fn large_initials(mut self, large: bool) -> Self {
+        self.large_initials = large;
+        self
+    }
+
+    /// How round the avatar's own corners are. A tile that draws a border round
+    /// the avatar passes its radius less the border, so a logo is clipped to the
+    /// tile and never pokes out of its corners.
+    pub fn corner_radius(mut self, radius: Pixels) -> Self {
+        self.corner_radius = radius;
         self
     }
 
@@ -89,26 +123,37 @@ impl RenderOnce for ProjectAvatar {
         let initials = self.initials;
         let label_colour = self.colour;
         let muted_initials = self.muted_initials;
+        let initials_colour = self.initials_colour;
+        let large_initials = self.large_initials;
+        let corner_radius = self.corner_radius;
 
         let initials_element = move || {
             div()
                 .debug_selector(|| INITIALS_DEBUG_SELECTOR.to_string())
-                .child(Label::new(initials.clone()).size(LabelSize::Small).color(
-                    match label_colour {
-                        Some(colour) => {
-                            Color::Custom(crate::project_appearance::label_colour_for(colour))
-                        }
-                        None if muted_initials => Color::Muted,
-                        None => Color::Default,
-                    },
-                ))
+                .child(
+                    Label::new(initials.clone())
+                        .size(if large_initials {
+                            LabelSize::Custom(rems_from_px(12.))
+                        } else {
+                            LabelSize::Small
+                        })
+                        .when(large_initials, |label| label.weight(gpui::FontWeight::BOLD))
+                        .color(match (initials_colour, label_colour) {
+                            (Some(colour), _) => Color::Custom(colour),
+                            (None, Some(colour)) => {
+                                Color::Custom(crate::project_appearance::label_colour_for(colour))
+                            }
+                            (None, None) if muted_initials => Color::Muted,
+                            (None, None) => Color::Default,
+                        }),
+                )
                 .into_any_element()
         };
 
         let content = match self.logo {
             Some(logo) => img(logo)
                 .size_full()
-                .rounded_md()
+                .rounded(corner_radius)
                 .debug_selector(|| LOGO_DEBUG_SELECTOR.to_string())
                 .with_fallback(initials_element)
                 .into_any_element(),
@@ -117,7 +162,7 @@ impl RenderOnce for ProjectAvatar {
 
         div()
             .size(self.size)
-            .rounded_md()
+            .rounded(corner_radius)
             .bg(background)
             .flex()
             .items_center()

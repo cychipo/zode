@@ -152,12 +152,12 @@ impl Icon {
     }
 
     /// Create an icon from a path. Uses a heuristic to determine if it's embedded or external:
-    /// - Paths under `theme::MATERIAL_ICON_PREFIX` are treated as embedded, full-colour images
+    /// - Paths under `theme::FILE_ICON_PREFIX` are treated as embedded, full-colour images
     /// - Other paths starting with "icons/" are treated as embedded monochrome SVGs
     /// - Other paths are treated as external raster images (from icon themes)
     pub fn from_path(path: impl Into<SharedString>) -> Self {
         let path = path.into();
-        let source = if path.starts_with(theme::MATERIAL_ICON_PREFIX) {
+        let source = if path.starts_with(theme::FILE_ICON_PREFIX) {
             IconSource::EmbeddedColor(path)
         } else if path.starts_with("icons/") {
             IconSource::Embedded(path)
@@ -302,14 +302,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn from_path_routes_material_icons_to_embedded_color() {
-        let icon = Icon::from_path(format!("{}rust.svg", theme::MATERIAL_ICON_PREFIX));
+    fn from_path_routes_file_icons_to_embedded_color() {
+        let icon = Icon::from_path(format!("{}dark/rust.svg", theme::FILE_ICON_PREFIX));
         assert!(matches!(icon.source, IconSource::EmbeddedColor(_)));
     }
 
     #[test]
+    fn from_path_routes_both_appearances_of_the_file_icons_to_embedded_color() {
+        for appearance in ["dark", "light"] {
+            let icon = Icon::from_path(format!("icons/file_icons/zode/{appearance}/rust.svg"));
+            assert!(
+                matches!(icon.source, IconSource::EmbeddedColor(_)),
+                "{appearance}"
+            );
+        }
+    }
+
+    #[test]
     fn from_path_routes_other_embedded_icons_to_monochrome() {
-        // Today's non-Material bundled icons (e.g. zode's own chevrons) must keep
+        // The other bundled icons (e.g. zode's own chevrons) must keep
         // rendering exactly as they do now: as a monochrome `svg()` mask, not `img()`.
         let icon = Icon::from_path("icons/file_icons/chevron_right.svg");
         assert!(matches!(icon.source, IconSource::Embedded(_)));

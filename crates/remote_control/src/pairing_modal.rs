@@ -1,11 +1,9 @@
 //! The question put to the person at this screen when another device asks to
 //! be trusted: here are six digits, are they the same over there?
 
-use gpui::{
-    App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Subscription,
-    Window,
-};
-use ui::{Modal, ModalFooter, ModalHeader, Section, prelude::*};
+use gpui::{App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Window};
+use ui::design_metrics::dialog;
+use ui::{Modal, ModalFooter, ModalHeader, Section, code_boxes, prelude::*};
 use workspace::ModalView;
 
 use crate::{pairing_flow::PendingDecision, remote_host::RemoteHost};
@@ -127,8 +125,9 @@ impl Render for PairingModal {
             .track_focus(&self.focus_handle)
             .elevation_3(cx)
             .occlude()
-            .w(rems(28.))
+            .w(rems_from_px(dialog::DEVICES_WIDTH))
             .max_h(rems(40.))
+            .debug_selector(|| "remote-pairing-modal".into())
             .on_action(cx.listener(|this, _: &menu::Cancel, _window, cx| this.answer(false, cx)))
             .child(
                 Modal::new("remote-pairing", None)
@@ -182,12 +181,7 @@ impl Render for PairingModal {
                                             .py_4()
                                             .gap_1p5()
                                             .items_center()
-                                            .child(
-                                                Label::new(self.code.clone())
-                                                    .size(LabelSize::Large)
-                                                    .weight(FontWeight::MEDIUM)
-                                                    .buffer_font(cx),
-                                            ),
+                                            .child(code_boxes(&self.code, cx)),
                                     )
                             }),
                     )
@@ -202,6 +196,7 @@ impl Render for PairingModal {
                                         .debug_selector(|| "remote-pairing-reject".into())
                                         .child(
                                             Button::new("remote-pairing-reject", reject_label)
+                                                .style(ButtonStyle::Filled)
                                                 .on_click(cx.listener(|this, _, _window, cx| {
                                                     this.answer(false, cx)
                                                 })),
@@ -212,7 +207,7 @@ impl Render for PairingModal {
                                         .debug_selector(|| "remote-pairing-trust".into())
                                         .child(
                                             Button::new("remote-pairing-trust", trust_label)
-                                                .style(ButtonStyle::Filled)
+                                                .style(ButtonStyle::Brand)
                                                 .on_click(cx.listener(|this, _, _window, cx| {
                                                     this.answer(true, cx)
                                                 })),

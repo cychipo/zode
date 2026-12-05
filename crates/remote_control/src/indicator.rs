@@ -7,7 +7,8 @@
 //! screen for as long as a device is in control.
 
 use gpui::{Anchor, AnyElement, App, Entity, Notification, Subscription, WeakEntity, Window};
-use ui::{ButtonLike, ContextMenu, PopoverMenu, Tooltip, prelude::*};
+use ui::design_metrics::overlay;
+use ui::{ButtonLike, ContextMenu, Indicator, PopoverMenu, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{MultiWorkspace, StatusItemView, Toast, Workspace, notifications::NotificationId};
 
@@ -94,6 +95,20 @@ pub(crate) fn idle_status(state: &HostState) -> Option<(String, Color)> {
         HostState::Halted(_) => (problem_message(state)?, Color::Error),
     };
     Some(status)
+}
+
+/// The words and the dot colour the menu opens with: whether remote control is
+/// on, said in a line instead of a sentence.
+pub(crate) fn menu_headline(state: &HostState) -> (&'static str, Color) {
+    match state {
+        HostState::Disabled => ("Remote control is off", Color::Muted),
+        HostState::Online => ("Remote control is on", Color::Success),
+        HostState::Starting => ("Remote control is starting\u{2026}", Color::Muted),
+        HostState::Reconnecting => ("Reconnecting\u{2026}", Color::Warning),
+        HostState::SignedOut => ("Signed out", Color::Warning),
+        HostState::Halted(_) => ("Remote control stopped", Color::Error),
+        HostState::Failed(_) => ("Remote control could not start", Color::Error),
+    }
 }
 
 /// Whether the window that is looking at this decides it is the one to speak.
@@ -400,7 +415,7 @@ impl RemoteControlIndicator {
         cx.post_notification(pairing_notification(session_id, &pending.peer_name));
     }
 
-    fn menu(
+    pub(crate) fn menu(
         host: Entity<RemoteHost>,
         workspace: WeakEntity<Workspace>,
         anyone_connected: bool,
@@ -409,12 +424,34 @@ impl RemoteControlIndicator {
     ) -> Entity<ContextMenu> {
         let push_needs_upgrade = host.read(cx).push_needs_upgrade();
         let upgrade = upgrade_offered(host.read(cx).state()) || push_needs_upgrade;
+        let (headline, dot_color) = menu_headline(host.read(cx).state());
         ContextMenu::build(window, cx, move |menu, _window, _cx| {
             let disconnect_host = host.clone();
             let manage_host = host.clone();
             let pair_host = host.clone();
             let pair_workspace = workspace.clone();
-            menu.when(push_needs_upgrade, |menu| menu.label(PUSH_NEEDS_PRO))
+            menu.row_height(overlay::MENU_ITEM_HEIGHT_REMOTE)
+                .min_width(rems_from_px(overlay::REMOTE_MENU_WIDTH).into())
+                .custom_row(move |_window, _cx| {
+                    h_flex()
+                        .gap(px(overlay::REMOTE_MENU_HEADER_GAP))
+                        .px(px(overlay::MENU_ITEM_PADDING_X))
+                        .py(px(8.))
+                        .items_center()
+                        .child({
+                            let dot = Indicator::dot()
+                                .size(overlay::REMOTE_MENU_DOT)
+                                .color(dot_color);
+                            if dot_color == Color::Success {
+                                dot.glow()
+                            } else {
+                                dot
+                            }
+                        })
+                        .child(Label::new(headline).weight(gpui::FontWeight::SEMIBOLD))
+                        .into_any_element()
+                })
+                .when(push_needs_upgrade, |menu| menu.label(PUSH_NEEDS_PRO))
                 .when(upgrade, |menu| {
                     menu.entry("Upgrade\u{2026}", None, |_window, cx| {
                         cx.open_url(&zode_account::pricing_url());
@@ -429,6 +466,7 @@ impl RemoteControlIndicator {
                 .entry("Turn Off Remote Control", None, |_window, cx| {
                     crate::disable_remote_control(cx);
                 })
+                .destructive_entry()
                 .separator()
                 .entry(
                     "Pair a Phone with QR Code\u{2026}",
@@ -482,6 +520,7 @@ impl RemoteControlIndicator {
             .anchor(Anchor::BottomRight)
             .trigger_with_tooltip(
                 IconButton::new("remote-control-idle-trigger", IconName::Screen)
+                    .size(ButtonSize::None)
                     .icon_size(IconSize::Small)
                     .icon_color(color),
                 Tooltip::text(tooltip),
@@ -568,6 +607,7 @@ impl RemoteControlIndicator {
             .trigger_with_tooltip(
                 ButtonLike::new("remote-control-trigger")
                     .style(ButtonStyle::Subtle)
+                    .size(ButtonSize::None)
                     .child(
                         h_flex()
                             .gap_1()
@@ -578,7 +618,7 @@ impl RemoteControlIndicator {
                             )
                             .child(
                                 Label::new(label.clone())
-                                    .size(LabelSize::Small)
+                                    .size(LabelSize::Caption)
                                     .color(Color::Warning),
                             ),
                     ),

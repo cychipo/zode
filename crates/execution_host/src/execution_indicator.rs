@@ -145,7 +145,7 @@ impl Render for ExecutionIndicator {
                     )
                     .child(
                         Label::new(label.text)
-                            .size(LabelSize::Small)
+                            .size(LabelSize::Caption)
                             .color(if failed { Color::Error } else { Color::Muted }),
                     )
                     .tooltip(Tooltip::text(tooltip))

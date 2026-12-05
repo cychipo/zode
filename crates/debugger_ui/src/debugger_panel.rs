@@ -1815,6 +1815,8 @@ impl Render for DebugPanel {
                         .gap_2()
                         .child(
                             Button::new("spawn-new-session-empty-state", "New Session")
+                                .style(ButtonStyle::Brand)
+                                .size(ButtonSize::Medium)
                                 .start_icon(
                                     Icon::new(IconName::Plus)
                                         .size(IconSize::Small)
@@ -1825,42 +1827,54 @@ impl Render for DebugPanel {
                                 }),
                         )
                         .child(
-                            Button::new("edit-debug-settings", "Edit debug.json")
-                                .start_icon(
-                                    Icon::new(IconName::Code)
-                                        .size(IconSize::Small)
-                                        .color(Color::Muted),
+                            h_flex()
+                                .gap_1p5()
+                                .flex_wrap()
+                                .justify_center()
+                                .child(
+                                    Button::new("edit-debug-settings", "Edit debug.json")
+                                        .style(ButtonStyle::Filled)
+                                        .label_size(LabelSize::Small)
+                                        .start_icon(
+                                            Icon::new(IconName::Code)
+                                                .size(IconSize::Small)
+                                                .color(Color::Muted),
+                                        )
+                                        .on_click(|_, window, cx| {
+                                            window.dispatch_action(
+                                                zode_actions::OpenProjectDebugTasks.boxed_clone(),
+                                                cx,
+                                            );
+                                        }),
                                 )
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(
-                                        zode_actions::OpenProjectDebugTasks.boxed_clone(),
-                                        cx,
-                                    );
-                                }),
-                        )
-                        .child(
-                            Button::new("open-debugger-docs", "Debugger Docs")
-                                .start_icon(
-                                    Icon::new(IconName::Book)
-                                        .size(IconSize::Small)
-                                        .color(Color::Muted),
+                                .child(
+                                    Button::new("open-debugger-docs", "Debugger Docs")
+                                        .style(ButtonStyle::Filled)
+                                        .label_size(LabelSize::Small)
+                                        .start_icon(
+                                            Icon::new(IconName::Book)
+                                                .size(IconSize::Small)
+                                                .color(Color::Muted),
+                                        )
+                                        .on_click(|_, _, cx| {
+                                            cx.open_url("https://zodekit.com/docs/debugger")
+                                        }),
                                 )
-                                .on_click(|_, _, cx| {
-                                    cx.open_url("https://zodekit.com/docs/debugger")
-                                }),
-                        )
-                        .child(
-                            Button::new(
-                                "spawn-new-session-install-extensions",
-                                "Debugger Extensions",
-                            )
-                            .start_icon(
-                                Icon::new(IconName::Blocks)
-                                    .size(IconSize::Small)
-                                    .color(Color::Muted),
-                            )
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(
+                                .child(
+                                    Button::new(
+                                        "spawn-new-session-install-extensions",
+                                        "Debugger Extensions",
+                                    )
+                                    .style(ButtonStyle::Filled)
+                                    .label_size(LabelSize::Small)
+                                    .start_icon(
+                                        Icon::new(IconName::Blocks)
+                                            .size(IconSize::Small)
+                                            .color(Color::Muted),
+                                    )
+                                    .on_click(
+                                        |_, window, cx| {
+                                            window.dispatch_action(
                                     zode_actions::Extensions {
                                         category_filter: Some(
                                             zode_actions::ExtensionCategoryFilter::DebugAdapters,
@@ -1870,7 +1884,9 @@ impl Render for DebugPanel {
                                     .boxed_clone(),
                                     cx,
                                 );
-                            }),
+                                        },
+                                    ),
+                                ),
                         );
 
                     let has_breakpoints = self
@@ -1886,19 +1902,30 @@ impl Render for DebugPanel {
                         .group("base-breakpoint-list")
                         .when_else(
                             docked_to_bottom,
-                            |this| this.min_w_1_3().h_full(),
+                            |this| this.w(rems_from_px(300.)).flex_none().h_full(),
                             |this| this.size_full().h_2_3(),
                         )
+                        .debug_selector(|| "debug-breakpoints-pane".into())
                         .child(
                             h_flex()
                                 .track_focus(&self.breakpoint_list.focus_handle(cx))
+                                .debug_selector(|| "debug-breakpoints-header".into())
                                 .h(Tab::container_height(cx))
-                                .p_1p5()
+                                .px(rems_from_px(14.))
                                 .w_full()
                                 .justify_between()
                                 .border_b_1()
-                                .border_color(cx.theme().colors().border_variant)
-                                .child(Label::new("Breakpoints").size(LabelSize::Small))
+                                .border_color(cx.theme().colors().border)
+                                .child(
+                                    div()
+                                        .debug_selector(|| "debug-breakpoints-title".into())
+                                        .child(
+                                            Label::new("BREAKPOINTS")
+                                                .size(LabelSize::XSmall)
+                                                .weight(gpui::FontWeight::SEMIBOLD)
+                                                .color(Color::Muted),
+                                        ),
+                                )
                                 .child(
                                     h_flex().visible_on_hover("base-breakpoint-list").child(
                                         self.breakpoint_list.read(cx).render_control_strip(),
@@ -1911,7 +1938,7 @@ impl Render for DebugPanel {
                         .when(!has_breakpoints, |this| {
                             this.child(
                                 v_flex().size_full().items_center().justify_center().child(
-                                    Label::new("No Breakpoints Set")
+                                    Label::new("No breakpoints set")
                                         .size(LabelSize::Small)
                                         .color(Color::Muted),
                                 ),

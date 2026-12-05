@@ -1,3 +1,4 @@
+use crate::design_metrics::badge as metrics;
 use crate::prelude::*;
 use gpui::{AnyElement, AnyView, Hsla, IntoElement, ParentElement, Styled};
 
@@ -101,16 +102,19 @@ impl RenderOnce for Chip {
             .bg_color
             .unwrap_or(cx.theme().colors().element_background);
 
-        let border_color = self.border_color.unwrap_or(cx.theme().colors().border);
+        let border_color = self
+            .border_color
+            .unwrap_or(cx.theme().colors().border_selected);
 
         h_flex()
             .when_some(self.height, |this, h| this.h(h))
             .when(self.truncate, |this| this.min_w_0())
             .when(!self.truncate, |this| this.flex_none())
             .gap_0p5()
-            .px_1()
+            .px(px(7.))
+            .py(px(1.))
             .border_1()
-            .rounded_sm()
+            .rounded(px(metrics::CHIP_RADIUS))
             .border_color(border_color)
             .bg(bg_color)
             .overflow_hidden()

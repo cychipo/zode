@@ -64,12 +64,6 @@ pub struct AgentHistoryPanel {
     pub(crate) filter_editor: Entity<Editor>,
     /// Which agent sections are closed.
     pub(crate) collapsed_agents: collections::HashSet<AgentKind>,
-    /// Which project sections are closed, keyed by the agent they sit under.
-    ///
-    /// The pair matters: the same project appears under every agent the user ran
-    /// there, and keying by path alone would make closing it under Claude close it
-    /// under Codex too.
-    pub(crate) collapsed_groups: collections::HashSet<(AgentKind, PathBuf)>,
     pub(crate) expanded_rows: collections::HashSet<Arc<str>>,
     pub(crate) loading: bool,
     /// A bulk delete is in flight.
@@ -154,7 +148,6 @@ impl AgentHistoryPanel {
             cwd_check: None,
             menu_handles: HashMap::default(),
             collapsed_agents: Default::default(),
-            collapsed_groups: Default::default(),
             expanded_rows: Default::default(),
             loading: false,
             deleting: false,
@@ -440,6 +433,12 @@ impl Panel for AgentHistoryPanel {
 
     fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
         Some("Agent History")
+    }
+
+    /// Named in the dock's own header strip, beside the panel switcher, as the
+    /// project panel is; the panel draws no second strip of its own.
+    fn header_title(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
+        Some("Sessions")
     }
 
     fn toggle_action(&self) -> Box<dyn gpui::Action> {

@@ -30,8 +30,8 @@ use settings::Settings;
 use theme::ActiveTheme;
 use title_bar_settings::TitleBarSettings;
 use ui::{
-    ButtonLike, IconWithIndicator, Indicator, PopoverMenu, TintColor, Tooltip, prelude::*,
-    utils::platform_title_bar_height,
+    ButtonLike, IconWithIndicator, Indicator, KeyBinding, KeybindingHint, PopoverMenu, TintColor,
+    Tooltip, design_metrics::overlay, prelude::*, utils::platform_title_bar_height,
 };
 use util::ResultExt;
 use workspace::{MultiWorkspace, ToggleWorktreeSecurity, Workspace, dock::DockPosition};
@@ -173,47 +173,46 @@ impl Render for TitleBar {
             }
         }
 
-        children.push(
-            h_flex()
-                .h_full()
-                .gap_0p5()
-                .map(|title_bar| {
-                    let mut render_project_items = title_bar_settings.show_branch_name
-                        || title_bar_settings.show_project_items;
-                    title_bar
-                        .when_some(
-                            self.application_menu.clone().filter(|_| !show_menus),
-                            |title_bar, menu| {
-                                render_project_items &=
-                                    !menu.update(cx, |menu, cx| menu.hides_project_items(cx));
-                                title_bar.child(menu)
-                            },
-                        )
-                        .children(self.render_restricted_mode(cx))
-                        .when(render_project_items, |title_bar| {
-                            title_bar
-                                .when(title_bar_settings.show_project_items, |title_bar| {
-                                    title_bar
-                                        .children(self.render_project_host(cx))
-                                        .child(self.render_project_name(project_name, window, cx))
-                                })
-                                .when_some(
-                                    repository.filter(|_| title_bar_settings.show_branch_name),
-                                    |title_bar, repository| {
-                                        title_bar.children(self.render_project_branch(
-                                            repository,
-                                            linked_worktree_name,
-                                            cx,
-                                        ))
-                                    },
-                                )
-                        })
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .into_any_element(),
-        );
+        let left_group = h_flex()
+            .h_full()
+            .gap_0p5()
+            .map(|title_bar| {
+                let mut render_project_items =
+                    title_bar_settings.show_branch_name || title_bar_settings.show_project_items;
+                title_bar
+                    .when_some(
+                        self.application_menu.clone().filter(|_| !show_menus),
+                        |title_bar, menu| {
+                            render_project_items &=
+                                !menu.update(cx, |menu, cx| menu.hides_project_items(cx));
+                            title_bar.child(menu)
+                        },
+                    )
+                    .children(self.render_restricted_mode(cx))
+                    .when(render_project_items, |title_bar| {
+                        title_bar
+                            .when(title_bar_settings.show_project_items, |title_bar| {
+                                title_bar
+                                    .children(self.render_project_host(cx))
+                                    .child(self.render_project_name(project_name, window, cx))
+                            })
+                            .when_some(
+                                repository.filter(|_| title_bar_settings.show_branch_name),
+                                |title_bar, repository| {
+                                    title_bar.children(self.render_project_branch(
+                                        repository,
+                                        linked_worktree_name,
+                                        cx,
+                                    ))
+                                },
+                            )
+                    })
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
-        children.push(self.render_search_bar(cx));
+        children.push(left_group.into_any_element());
+
+        children.push(self.render_search_bar(window, cx));
         children.push(self.render_layout_controls(cx));
 
         if title_bar_settings.show_onboarding_banner {
@@ -361,7 +360,7 @@ impl TitleBar {
     /// title bar that opens the file finder. Wrapped in a flexible spacer so
     /// it stays centred as the project/branch group on its left changes
     /// width.
-    fn render_search_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_search_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors();
         // VS Code's command centre shows the folder name rather than a search
         // prompt, and opens quick-open on click -- which is what this does.
@@ -375,6 +374,8 @@ impl TitleBar {
                     .map(|name| name.to_string())
             })
             .unwrap_or_else(|| "Search".to_string());
+
+        let search_hint = KeyBinding::for_action(&workspace::ToggleFileFinder::default(), cx);
 
         div()
             .flex_1()
@@ -400,17 +401,15 @@ impl TitleBar {
                 h_flex()
                     .id("title-bar-search")
                     .debug_selector(|| "title-bar-search".into())
-                    // The height of the buttons either side of it, taken from the
-                    // same token so resizing one cannot leave the other behind.
-                    .h(ButtonSize::Default.rems())
-                    .w(rems_from_px(360.))
+                    .h(rems_from_px(overlay::SEARCH_PILL_HEIGHT))
+                    .w(rems_from_px(overlay::SEARCH_PILL_WIDTH))
                     .max_w_full()
                     .px_2()
                     .gap_1p5()
-                    .rounded_sm()
+                    .rounded(px(overlay::SEARCH_PILL_RADIUS))
                     .border_1()
                     .border_color(colors.border)
-                    .bg(colors.editor_background)
+                    .bg(colors.panel_background)
                     .cursor_pointer()
                     .hover(|style| style.bg(colors.element_hover))
                     .child(
@@ -419,11 +418,16 @@ impl TitleBar {
                             .color(Color::Muted),
                     )
                     .child(
-                        Label::new(label)
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .truncate(),
+                        div().flex_1().min_w_0().child(
+                            Label::new(label)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
                     )
+                    .when(search_hint.has_binding(window), |this| {
+                        this.child(KeybindingHint::new(search_hint, colors.panel_background))
+                    })
                     .on_click(|_, window, cx| {
                         window
                             .dispatch_action(Box::new(workspace::ToggleFileFinder::default()), cx);
@@ -628,7 +632,7 @@ impl TitleBar {
                 })
                 .trigger_with_tooltip(
                     ButtonLike::new("remote_project")
-                        .selected_style(ButtonStyle::Tinted(TintColor::Accent))
+                        .selected_style(ButtonStyle::Selected)
                         .child(
                             h_flex()
                                 .gap_2()
@@ -821,7 +825,7 @@ impl TitleBar {
                                 .color(Color::Muted),
                         )
                     })
-                    .selected_style(ButtonStyle::Tinted(TintColor::Accent))
+                    .selected_style(ButtonStyle::Selected)
                     .when(!is_project_selected, |s| s.color(Color::Muted)),
                 move |_window, cx| {
                     Tooltip::for_action(
@@ -878,7 +882,7 @@ impl TitleBar {
                                 .color(Color::Muted),
                         )
                     })
-                    .selected_style(ButtonStyle::Tinted(TintColor::Accent))
+                    .selected_style(ButtonStyle::Selected)
                     .when(!is_project_selected, |s| s.color(Color::Muted)),
                 move |_window, cx| {
                     Tooltip::for_action(
@@ -978,7 +982,7 @@ impl TitleBar {
                 })
                 .trigger_with_tooltip(
                     Button::new("worktree_picker_trigger", display_label)
-                        .selected_style(ButtonStyle::Tinted(TintColor::Accent))
+                        .selected_style(ButtonStyle::Selected)
                         .label_size(LabelSize::Small)
                         .color(Color::Muted)
                         .loading(is_creating)
@@ -1008,7 +1012,7 @@ impl TitleBar {
 
         let trigger = if is_detached_head {
             Button::new("project_branch_trigger", "Create Branch")
-                .selected_style(ButtonStyle::Tinted(TintColor::Accent))
+                .selected_style(ButtonStyle::Selected)
                 .label_size(LabelSize::Small)
                 .start_icon(
                     Icon::new(IconName::GitBranchPlus)
@@ -1017,7 +1021,7 @@ impl TitleBar {
                 )
         } else {
             Button::new("project_branch_trigger", branch_name)
-                .selected_style(ButtonStyle::Tinted(TintColor::Accent))
+                .selected_style(ButtonStyle::Selected)
                 .label_size(LabelSize::Small)
                 .color(Color::Muted)
                 .start_icon(
@@ -1075,7 +1079,8 @@ impl TitleBar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
+    use settings::SettingsStore;
     use std::{cell::Cell, rc::Rc};
     use workspace::{
         AppState,
@@ -1187,11 +1192,23 @@ mod tests {
         assert_eq!(lit(cx), [true, false, true]);
     }
 
-    /// The search field is the height of the buttons beside it. Both read the
-    /// same token, so changing one size moves the other with it.
+    /// The search field is the design's pill: 420 wide, 26 high, and no taller than
+    /// the nav buttons beside it.
     #[gpui::test]
-    async fn the_search_field_is_as_tall_as_the_nav_buttons(cx: &mut TestAppContext) {
+    async fn the_search_field_is_the_design_pill(cx: &mut TestAppContext) {
         let (_workspace, _title_bar, cx) = workspace_with_title_bar(cx).await;
+        // The design's pixel sizes are written for the app's 16px UI size; the test
+        // settings store starts at 14.
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(16.0.into());
+                });
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
 
         let search = cx
             .debug_bounds("title-bar-search")
@@ -1199,6 +1216,8 @@ mod tests {
         let go_back = cx
             .debug_bounds("ICON-ArrowLeft")
             .expect("and its back button");
-        assert_eq!(search.size.height, go_back.size.height);
+        assert_eq!(search.size.height, px(26.));
+        assert_eq!(search.size.width, px(420.));
+        assert!(search.size.height <= go_back.size.height);
     }
 }

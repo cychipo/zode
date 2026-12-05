@@ -11,6 +11,7 @@ use settings::Settings;
 use smallvec::SmallVec;
 use std::mem;
 use ui::{
+    design_metrics::overlay,
     prelude::*,
     utils::{TRAFFIC_LIGHT_PADDING, platform_title_bar_height},
 };
@@ -239,7 +240,7 @@ impl Render for PlatformTitleBar {
             })
             .map(
                 |this| match leading_edge(self.platform_style, window.is_fullscreen(), &sidebar) {
-                    LeadingEdge::Padding => this.pl_2(),
+                    LeadingEdge::Padding => this.pl(rems_from_px(overlay::TITLE_BAR_PADDING_X)),
                     LeadingEdge::TrafficLightInset(inset) => this.pl(inset),
                     LeadingEdge::WindowControls => match render_left_window_controls(
                         button_layout,
@@ -247,12 +248,15 @@ impl Render for PlatformTitleBar {
                         window,
                     ) {
                         Some(controls) => this.child(controls),
-                        None => this.pl_2(),
+                        None => this.pl(rems_from_px(overlay::TITLE_BAR_PADDING_X)),
                     },
                 },
             )
             .map(|el| match decorations {
-                Decorations::Server => el,
+                // Under client-side decorations the bar already draws a border in its own
+                // colour to hide the gap in the rounded corners, and a border has one
+                // colour, so only the server-decorated bar gets its bottom hairline.
+                Decorations::Server => el.border_b_1().border_color(cx.theme().colors().border),
                 Decorations::Client { tiling, .. } => el
                     .when(!(tiling.top || tiling.right), |el| {
                         el.rounded_tr(theme::CLIENT_SIDE_DECORATION_ROUNDING)
@@ -281,7 +285,7 @@ impl Render for PlatformTitleBar {
                     // otherwise sit flush against the window edge. Absolute px,
                     // like the traffic-light inset above: the gap to a window edge
                     // should not shrink with the UI font.
-                    .pr(px(8.))
+                    .pr(px(overlay::TITLE_BAR_PADDING_X))
                     .children(children),
             )
             .when(!window.is_fullscreen(), |title_bar| {

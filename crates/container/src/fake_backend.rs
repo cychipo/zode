@@ -94,6 +94,25 @@ pub struct FakeBackend {
     force_withheld: bool,
     /// Every write-side request, in order.
     requests: parking_lot::Mutex<Vec<Request>>,
+    /// What `log_lines` replays before it waits forever, like a follow does.
+    log_lines: Vec<String>,
+    /// How many log streams handed out are still alive, so a test can prove
+    /// one died with the view that read it.
+    open_log_streams: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// How many log streams `log_lines` has handed out in all, alive or not.
+    log_streams_opened: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Whether a log stream ends after its lines, as a stopped container's does.
+    log_ends: bool,
+    cpu_count: Option<u32>,
+}
+
+/// Counts a log stream as open for as long as it lives.
+struct OpenLogStream(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for OpenLogStream {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 const DOCKER_KINDS: &[ResourceKind] = &[
@@ -138,6 +157,11 @@ impl FakeBackend {
             withheld: Vec::new(),
             force_withheld: false,
             requests: parking_lot::Mutex::new(Vec::new()),
+            log_lines: Vec::new(),
+            open_log_streams: Default::default(),
+            log_streams_opened: Default::default(),
+            log_ends: false,
+            cpu_count: None,
         }
     }
 
@@ -157,6 +181,11 @@ impl FakeBackend {
             withheld: Vec::new(),
             force_withheld: false,
             requests: parking_lot::Mutex::new(Vec::new()),
+            log_lines: Vec::new(),
+            open_log_streams: Default::default(),
+            log_streams_opened: Default::default(),
+            log_ends: false,
+            cpu_count: None,
         }
     }
 
@@ -183,6 +212,37 @@ impl FakeBackend {
     pub fn with_stats(mut self, stats: Vec<Stats>) -> Self {
         self.stats = stats;
         self
+    }
+
+    /// The same fake, replaying `lines` as every log it is asked to follow.
+    pub fn with_log_lines(mut self, lines: &[&str]) -> Self {
+        self.log_lines = lines.iter().map(|line| line.to_string()).collect();
+        self
+    }
+
+    /// The same fake, whose log streams end after their lines instead of
+    /// waiting forever, the way a stopped container's follow does.
+    pub fn with_ending_logs(mut self) -> Self {
+        self.log_ends = true;
+        self
+    }
+
+    /// The same fake, on a machine with `count` CPUs.
+    pub fn with_cpu_count(mut self, count: u32) -> Self {
+        self.cpu_count = Some(count);
+        self
+    }
+
+    /// How many streams `log_lines` handed out are still alive.
+    pub fn open_log_streams(&self) -> usize {
+        self.open_log_streams
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// How many streams `log_lines` has handed out, whether or not they live.
+    pub fn log_streams_opened(&self) -> usize {
+        self.log_streams_opened
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The same fake, saying `users` are the containers using `id`.
@@ -642,6 +702,38 @@ impl ContainerBackend for FakeBackend {
     fn exec_command(&self, kind: ResourceKind, id: &str) -> Option<(String, Vec<String>)> {
         (kind == ResourceKind::Container)
             .then(|| ("fake".to_string(), vec!["exec".into(), id.to_string()]))
+    }
+
+    fn log_lines(
+        &self,
+        kind: ResourceKind,
+        id: &str,
+    ) -> Option<futures::stream::BoxStream<'static, String>> {
+        use futures::StreamExt as _;
+        self.logs_command(kind, id)?;
+        self.open_log_streams
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.log_streams_opened
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let open = OpenLogStream(self.open_log_streams.clone());
+        let tail = if self.log_ends {
+            futures::stream::empty().left_stream()
+        } else {
+            futures::stream::pending().right_stream()
+        };
+        Some(
+            futures::stream::iter(self.log_lines.clone())
+                .chain(tail)
+                .map(move |line| {
+                    let _still_open = &open;
+                    line
+                })
+                .boxed(),
+        )
+    }
+
+    async fn cpu_count(&self) -> Option<u32> {
+        self.cpu_count
     }
 }
 

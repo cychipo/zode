@@ -1,23 +1,28 @@
 use std::sync::Arc;
 
-use gpui::{FontStyle, FontWeight, HighlightStyle, Hsla, WindowBackgroundAppearance, hsla};
+use gpui::{FontStyle, FontWeight, HighlightStyle, Hsla, WindowBackgroundAppearance, rgb};
 
 use crate::{
-    AccentColors, Appearance, DEFAULT_DARK_THEME, PlayerColors, StatusColors,
+    AccentColors, Appearance, DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, PlayerColors, StatusColors,
     StatusColorsRefinement, SyntaxTheme, SystemColors, Theme, ThemeColors, ThemeColorsRefinement,
     ThemeFamily, ThemeStyles, default_color_scales,
 };
 
-/// The default theme family for Zode.
+/// The compile-time copy of the two Zode themes.
 ///
-/// This is used to construct the default theme fallback values, as well as to
-/// have a theme available at compile time for tests.
-pub fn zed_default_themes() -> ThemeFamily {
+/// Carries the core tokens of the design only (surfaces, borders, text, link and
+/// status colours); the full themes are the bundled asset file, which replaces
+/// these once loaded. This is what a failed asset load, and every test that does
+/// not load assets, runs on.
+pub fn zode_fallback_themes() -> ThemeFamily {
     ThemeFamily {
-        id: "zed-default".to_string(),
-        name: "Zode Default".into(),
+        id: "zode-fallback".to_string(),
+        name: "Zode".into(),
         author: "".into(),
-        themes: vec![zed_default_dark()],
+        themes: vec![
+            fallback_theme(Appearance::Dark),
+            fallback_theme(Appearance::Light),
+        ],
         scales: default_color_scales(),
     }
 }
@@ -57,330 +62,208 @@ pub fn apply_theme_color_defaults(
     }
 }
 
-pub(crate) fn zed_default_dark() -> Theme {
-    let bg = hsla(215. / 360., 12. / 100., 15. / 100., 1.);
-    let editor = hsla(220. / 360., 12. / 100., 18. / 100., 1.);
-    let elevated_surface = hsla(225. / 360., 12. / 100., 17. / 100., 1.);
-    let hover = hsla(225.0 / 360., 11.8 / 100., 26.7 / 100., 1.0);
+/// The design's core tokens for one appearance, as `0xRRGGBB`.
+struct Palette {
+    chrome: u32,
+    editor: u32,
+    panel: u32,
+    raised: u32,
+    active: u32,
+    border: u32,
+    border_strong: u32,
+    text: u32,
+    text_secondary: u32,
+    muted: u32,
+    faint: u32,
+    link: u32,
+    success: u32,
+    error: u32,
+    warning: u32,
+    purple: u32,
+    cyan: u32,
+    string: u32,
+}
 
-    let blue = hsla(207.8 / 360., 81. / 100., 66. / 100., 1.0);
-    let gray = hsla(218.8 / 360., 10. / 100., 40. / 100., 1.0);
-    let green = hsla(95. / 360., 38. / 100., 62. / 100., 1.0);
-    let orange = hsla(29. / 360., 54. / 100., 61. / 100., 1.0);
-    let purple = hsla(286. / 360., 51. / 100., 64. / 100., 1.0);
-    let red = hsla(355. / 360., 65. / 100., 65. / 100., 1.0);
-    let teal = hsla(187. / 360., 47. / 100., 55. / 100., 1.0);
-    let yellow = hsla(39. / 360., 67. / 100., 69. / 100., 1.0);
+const DARK: Palette = Palette {
+    chrome: 0x0D0D0F,
+    editor: 0x111113,
+    panel: 0x171719,
+    raised: 0x202023,
+    active: 0x303034,
+    border: 0x2B2B2F,
+    border_strong: 0x45454B,
+    text: 0xE8E8EA,
+    text_secondary: 0xB8B8BE,
+    muted: 0x85858C,
+    faint: 0x45454B,
+    link: 0x8AB4F8,
+    success: 0x7FC8A0,
+    error: 0xE8A0A0,
+    warning: 0xD9B86C,
+    purple: 0xC79BF2,
+    cyan: 0x7FB8E8,
+    string: 0x9CCFA8,
+};
 
-    const ADDED_COLOR: Hsla = Hsla {
-        h: 134. / 360.,
-        s: 0.55,
-        l: 0.40,
-        a: 1.0,
-    };
-    const WORD_ADDED_COLOR: Hsla = Hsla {
-        h: 134. / 360.,
-        s: 0.55,
-        l: 0.40,
-        a: 0.35,
-    };
-    const MODIFIED_COLOR: Hsla = Hsla {
-        h: 48. / 360.,
-        s: 0.76,
-        l: 0.47,
-        a: 1.0,
-    };
-    const REMOVED_COLOR: Hsla = Hsla {
-        h: 350. / 360.,
-        s: 0.88,
-        l: 0.25,
-        a: 1.0,
-    };
-    const WORD_DELETED_COLOR: Hsla = Hsla {
-        h: 350. / 360.,
-        s: 0.88,
-        l: 0.25,
-        a: 0.80,
-    };
+const LIGHT: Palette = Palette {
+    chrome: 0xEEEEF1,
+    editor: 0xFAFAFB,
+    panel: 0xF4F4F6,
+    raised: 0xFFFFFF,
+    active: 0xDCDCE1,
+    border: 0xE3E3E7,
+    border_strong: 0xC4C4CB,
+    text: 0x18181B,
+    text_secondary: 0x46464D,
+    muted: 0x6B6B73,
+    faint: 0xC4C4CB,
+    link: 0x2563C9,
+    success: 0x1E8450,
+    error: 0xBE3434,
+    warning: 0x9A6A12,
+    purple: 0x7E45C9,
+    cyan: 0x2A73B5,
+    string: 0x2A7F4F,
+};
 
-    let player = PlayerColors::dark();
+fn color(hex: u32) -> Hsla {
+    rgb(hex).into()
+}
+
+pub(crate) fn fallback_theme(appearance: Appearance) -> Theme {
+    let (name, id, palette, mut colors, mut status, mut player) = match appearance {
+        Appearance::Dark => (
+            DEFAULT_DARK_THEME,
+            "zode_dark",
+            DARK,
+            ThemeColors::dark(),
+            StatusColors::dark(),
+            PlayerColors::dark(),
+        ),
+        Appearance::Light => (
+            DEFAULT_LIGHT_THEME,
+            "zode_light",
+            LIGHT,
+            ThemeColors::light(),
+            StatusColors::light(),
+            PlayerColors::light(),
+        ),
+    };
+    let p = &palette;
+
+    let tinted = |tone: u32| (color(tone), color(tone).opacity(0.2));
+    (status.error, status.error_background) = tinted(p.error);
+    (status.deleted, status.deleted_background) = tinted(p.error);
+    (status.success, status.success_background) = tinted(p.success);
+    (status.created, status.created_background) = tinted(p.success);
+    (status.warning, status.warning_background) = tinted(p.warning);
+    (status.modified, status.modified_background) = tinted(p.warning);
+    (status.conflict, status.conflict_background) = tinted(p.warning);
+    (status.info, status.info_background) = tinted(p.link);
+    (status.renamed, status.renamed_background) = tinted(p.link);
+
+    colors.background = color(p.chrome);
+    colors.surface_background = color(p.panel);
+    colors.elevated_surface_background = color(p.panel);
+    colors.panel_background = color(p.panel);
+    colors.status_bar_background = color(p.chrome);
+    colors.title_bar_background = color(p.chrome);
+    colors.title_bar_inactive_background = color(p.chrome);
+    colors.tab_bar_background = color(p.chrome);
+    colors.tab_inactive_background = color(p.chrome);
+    colors.tab_active_background = color(p.editor);
+    colors.toolbar_background = color(p.editor);
+    colors.editor_background = color(p.editor);
+    colors.editor_gutter_background = color(p.editor);
+    colors.terminal_background = color(p.editor);
+    colors.terminal_foreground = color(p.text_secondary);
+    colors.editor_foreground = color(p.text);
+    colors.editor_active_line_background = color(p.panel);
+    colors.editor_line_number = color(p.faint);
+    colors.editor_active_line_number = color(p.text);
+    colors.element_background = color(p.raised);
+    colors.element_hover = color(p.active);
+    colors.element_active = color(p.active);
+    colors.element_selected = color(p.raised);
+    colors.ghost_element_hover = color(p.raised);
+    colors.ghost_element_active = color(p.raised);
+    colors.ghost_element_selected = color(p.raised);
+    colors.border = color(p.border);
+    colors.border_variant = color(p.border);
+    colors.border_focused = color(p.border_strong);
+    colors.border_selected = color(p.border_strong);
+    colors.text = color(p.text);
+    colors.text_muted = color(p.muted);
+    colors.text_placeholder = color(p.muted);
+    colors.text_disabled = color(p.faint);
+    colors.text_accent = color(p.link);
+    colors.link_text_hover = color(p.link);
+    colors.icon = color(p.text);
+    colors.icon_muted = color(p.muted);
+    colors.icon_disabled = color(p.faint);
+    colors.icon_accent = color(p.link);
+
+    if let Some(local) = player.0.first_mut() {
+        local.cursor = color(p.muted);
+        local.background = color(p.muted).opacity(0.3);
+        local.selection = color(p.link).opacity(0.25);
+    }
+    colors.element_selection_background = color(p.link).opacity(0.25);
+
+    let italic = HighlightStyle {
+        color: Some(color(p.muted)),
+        font_style: Some(FontStyle::Italic),
+        ..HighlightStyle::default()
+    };
+    let syntax = [
+        ("keyword", color(p.purple)),
+        ("string", color(p.string)),
+        ("type", color(p.link)),
+        ("constructor", color(p.link)),
+        ("attribute", color(p.link)),
+        ("function", color(p.warning)),
+        ("number", color(p.warning)),
+        ("boolean", color(p.warning)),
+        ("constant", color(p.cyan)),
+        ("punctuation", color(p.muted)),
+        ("operator", color(p.muted)),
+        ("link_text", color(p.link)),
+        ("link_uri", color(p.link)),
+        ("variable", color(p.text)),
+    ]
+    .into_iter()
+    .map(|(token, tone)| (token.to_string(), HighlightStyle::from(tone)))
+    .chain([
+        ("comment".to_string(), italic),
+        ("comment.doc".to_string(), italic),
+        (
+            "emphasis.strong".to_string(),
+            HighlightStyle {
+                font_weight: Some(FontWeight::BOLD),
+                ..HighlightStyle::default()
+            },
+        ),
+    ]);
+
     Theme {
-        id: "one_dark".to_string(),
-        name: DEFAULT_DARK_THEME.into(),
-        appearance: Appearance::Dark,
+        id: id.to_string(),
+        name: name.into(),
+        appearance,
         styles: ThemeStyles {
             window_background_appearance: WindowBackgroundAppearance::Opaque,
             system: SystemColors::default(),
             accents: AccentColors(Arc::from(vec![
-                blue, orange, purple, teal, red, green, yellow,
+                color(p.warning),
+                color(p.error),
+                color(p.success),
+                color(p.purple),
+                color(p.cyan),
+                color(p.link),
             ])),
-            colors: ThemeColors {
-                border: hsla(225. / 360., 13. / 100., 12. / 100., 1.),
-                border_variant: hsla(228. / 360., 8. / 100., 25. / 100., 1.),
-                border_focused: hsla(223. / 360., 78. / 100., 65. / 100., 1.),
-                border_selected: hsla(222.6 / 360., 77.5 / 100., 65.1 / 100., 1.0),
-                border_transparent: SystemColors::default().transparent,
-                border_disabled: hsla(222.0 / 360., 11.6 / 100., 33.7 / 100., 1.0),
-                elevated_surface_background: elevated_surface,
-                surface_background: bg,
-                background: bg,
-                element_background: hsla(223.0 / 360., 13. / 100., 21. / 100., 1.0),
-                element_hover: hover,
-                element_active: hsla(220.0 / 360., 11.8 / 100., 20.0 / 100., 1.0),
-                element_selected: hsla(224.0 / 360., 11.3 / 100., 26.1 / 100., 1.0),
-                element_disabled: SystemColors::default().transparent,
-                element_selection_background: player.local().selection.alpha(0.25),
-                drop_target_background: hsla(220.0 / 360., 8.3 / 100., 21.4 / 100., 1.0),
-                drop_target_border: hsla(221. / 360., 11. / 100., 86. / 100., 1.0),
-                ghost_element_background: SystemColors::default().transparent,
-                ghost_element_hover: hover,
-                ghost_element_active: hsla(220.0 / 360., 11.8 / 100., 20.0 / 100., 1.0),
-                ghost_element_selected: hsla(224.0 / 360., 11.3 / 100., 26.1 / 100., 1.0),
-                ghost_element_disabled: SystemColors::default().transparent,
-                text: hsla(221. / 360., 11. / 100., 86. / 100., 1.0),
-                text_muted: hsla(218.0 / 360., 7. / 100., 46. / 100., 1.0),
-                text_placeholder: hsla(220.0 / 360., 6.6 / 100., 44.5 / 100., 1.0),
-                text_disabled: hsla(220.0 / 360., 6.6 / 100., 44.5 / 100., 1.0),
-                text_accent: hsla(222.6 / 360., 77.5 / 100., 65.1 / 100., 1.0),
-                icon: hsla(222.9 / 360., 9.9 / 100., 86.1 / 100., 1.0),
-                icon_muted: hsla(220.0 / 360., 12.1 / 100., 66.1 / 100., 1.0),
-                icon_disabled: hsla(220.0 / 360., 6.4 / 100., 45.7 / 100., 1.0),
-                icon_placeholder: hsla(220.0 / 360., 6.4 / 100., 45.7 / 100., 1.0),
-                icon_accent: blue,
-                debugger_accent: red,
-                status_bar_background: bg,
-                title_bar_background: bg,
-                title_bar_inactive_background: bg,
-                toolbar_background: editor,
-                tab_bar_background: bg,
-                tab_inactive_background: bg,
-                tab_active_background: editor,
-                tab_active_indicator: hsla(23. / 360., 93. / 100., 53. / 100., 1.0),
-                search_match_background: bg,
-                search_active_match_background: bg,
-
-                editor_background: editor,
-                editor_gutter_background: editor,
-                editor_subheader_background: bg,
-                editor_active_line_background: hsla(222.9 / 360., 13.5 / 100., 20.4 / 100., 1.0),
-                editor_highlighted_line_background: hsla(207.8 / 360., 81. / 100., 66. / 100., 0.1),
-                editor_debugger_active_line_background: hsla(
-                    207.8 / 360.,
-                    81. / 100.,
-                    66. / 100.,
-                    0.2,
-                ),
-                editor_line_number: hsla(222.0 / 360., 11.5 / 100., 34.1 / 100., 1.0),
-                editor_active_line_number: hsla(216.0 / 360., 5.9 / 100., 49.6 / 100., 1.0),
-                editor_hover_line_number: hsla(216.0 / 360., 5.9 / 100., 56.7 / 100., 1.0),
-                editor_invisible: hsla(222.0 / 360., 11.5 / 100., 34.1 / 100., 1.0),
-                editor_wrap_guide: hsla(228. / 360., 8. / 100., 25. / 100., 1.),
-                editor_active_wrap_guide: hsla(228. / 360., 8. / 100., 25. / 100., 1.),
-                editor_indent_guide: hsla(228. / 360., 8. / 100., 25. / 100., 1.),
-                editor_indent_guide_active: hsla(225. / 360., 13. / 100., 12. / 100., 1.),
-                editor_document_highlight_read_background: hsla(
-                    207.8 / 360.,
-                    81. / 100.,
-                    66. / 100.,
-                    0.2,
-                ),
-                editor_document_highlight_write_background: gpui::red(),
-                editor_document_highlight_bracket_background: gpui::green(),
-
-                terminal_background: bg,
-                // todo("Use one colors for terminal")
-                terminal_ansi_background: crate::black().dark().step_12(),
-                terminal_foreground: crate::white().dark().step_12(),
-                terminal_bright_foreground: crate::white().dark().step_11(),
-                terminal_dim_foreground: crate::white().dark().step_10(),
-                terminal_ansi_black: crate::black().dark().step_12(),
-                terminal_ansi_red: crate::red().dark().step_11(),
-                terminal_ansi_green: crate::green().dark().step_11(),
-                terminal_ansi_yellow: crate::yellow().dark().step_11(),
-                terminal_ansi_blue: crate::blue().dark().step_11(),
-                terminal_ansi_magenta: crate::violet().dark().step_11(),
-                terminal_ansi_cyan: crate::cyan().dark().step_11(),
-                terminal_ansi_white: crate::neutral().dark().step_12(),
-                terminal_ansi_bright_black: crate::black().dark().step_11(),
-                terminal_ansi_bright_red: crate::red().dark().step_10(),
-                terminal_ansi_bright_green: crate::green().dark().step_10(),
-                terminal_ansi_bright_yellow: crate::yellow().dark().step_10(),
-                terminal_ansi_bright_blue: crate::blue().dark().step_10(),
-                terminal_ansi_bright_magenta: crate::violet().dark().step_10(),
-                terminal_ansi_bright_cyan: crate::cyan().dark().step_10(),
-                terminal_ansi_bright_white: crate::neutral().dark().step_11(),
-                terminal_ansi_dim_black: crate::black().dark().step_10(),
-                terminal_ansi_dim_red: crate::red().dark().step_9(),
-                terminal_ansi_dim_green: crate::green().dark().step_9(),
-                terminal_ansi_dim_yellow: crate::yellow().dark().step_9(),
-                terminal_ansi_dim_blue: crate::blue().dark().step_9(),
-                terminal_ansi_dim_magenta: crate::violet().dark().step_9(),
-                terminal_ansi_dim_cyan: crate::cyan().dark().step_9(),
-                terminal_ansi_dim_white: crate::neutral().dark().step_10(),
-                panel_background: bg,
-                panel_focused_border: blue,
-                panel_indent_guide: hsla(228. / 360., 8. / 100., 25. / 100., 1.),
-                panel_indent_guide_hover: hsla(225. / 360., 13. / 100., 12. / 100., 1.),
-                panel_indent_guide_active: hsla(225. / 360., 13. / 100., 12. / 100., 1.),
-                panel_overlay_background: bg,
-                panel_overlay_hover: hover,
-                pane_focused_border: blue,
-                pane_group_border: hsla(225. / 360., 13. / 100., 12. / 100., 1.),
-                scrollbar_thumb_background: gpui::transparent_black(),
-                scrollbar_thumb_hover_background: hover,
-                scrollbar_thumb_active_background: hsla(
-                    225.0 / 360.,
-                    11.8 / 100.,
-                    26.7 / 100.,
-                    1.0,
-                ),
-                scrollbar_thumb_border: hsla(228. / 360., 8. / 100., 25. / 100., 1.),
-                scrollbar_track_background: gpui::transparent_black(),
-                scrollbar_track_border: hsla(228. / 360., 8. / 100., 25. / 100., 1.),
-                minimap_thumb_background: hsla(225.0 / 360., 11.8 / 100., 26.7 / 100., 0.7),
-                minimap_thumb_hover_background: hsla(225.0 / 360., 11.8 / 100., 26.7 / 100., 0.7),
-                minimap_thumb_active_background: hsla(225.0 / 360., 11.8 / 100., 26.7 / 100., 0.7),
-                minimap_thumb_border: hsla(228. / 360., 8. / 100., 25. / 100., 1.),
-                editor_foreground: hsla(218. / 360., 14. / 100., 71. / 100., 1.),
-                link_text_hover: blue,
-                version_control_added: ADDED_COLOR,
-                version_control_deleted: REMOVED_COLOR,
-                version_control_modified: MODIFIED_COLOR,
-                version_control_renamed: MODIFIED_COLOR,
-                version_control_conflict: crate::orange().light().step_12(),
-                version_control_ignored: crate::gray().light().step_12(),
-                version_control_word_added: WORD_ADDED_COLOR,
-                version_control_word_deleted: WORD_DELETED_COLOR,
-                version_control_conflict_marker_ours: crate::green().light().step_12().alpha(0.5),
-                version_control_conflict_marker_theirs: crate::blue().light().step_12().alpha(0.5),
-
-                vim_normal_background: SystemColors::default().transparent,
-                vim_insert_background: SystemColors::default().transparent,
-                vim_replace_background: SystemColors::default().transparent,
-                vim_visual_background: SystemColors::default().transparent,
-                vim_visual_line_background: SystemColors::default().transparent,
-                vim_visual_block_background: SystemColors::default().transparent,
-                vim_yank_background: hsla(207.8 / 360., 81. / 100., 66. / 100., 0.2),
-                vim_helix_normal_background: SystemColors::default().transparent,
-                vim_helix_select_background: SystemColors::default().transparent,
-                vim_normal_foreground: SystemColors::default().transparent,
-                vim_insert_foreground: SystemColors::default().transparent,
-                vim_replace_foreground: SystemColors::default().transparent,
-                vim_visual_foreground: SystemColors::default().transparent,
-                vim_visual_line_foreground: SystemColors::default().transparent,
-                vim_visual_block_foreground: SystemColors::default().transparent,
-                vim_helix_normal_foreground: SystemColors::default().transparent,
-                vim_helix_select_foreground: SystemColors::default().transparent,
-            },
-            status: StatusColors {
-                conflict: yellow,
-                conflict_background: yellow,
-                conflict_border: yellow,
-                created: green,
-                created_background: green,
-                created_border: green,
-                deleted: red,
-                deleted_background: red,
-                deleted_border: red,
-                error: red,
-                error_background: red,
-                error_border: red,
-                hidden: gray,
-                hidden_background: gray,
-                hidden_border: gray,
-                hint: blue,
-                hint_background: blue,
-                hint_border: blue,
-                ignored: gray,
-                ignored_background: gray,
-                ignored_border: gray,
-                info: blue,
-                info_background: blue,
-                info_border: blue,
-                modified: yellow,
-                modified_background: yellow,
-                modified_border: yellow,
-                predictive: gray,
-                predictive_background: gray,
-                predictive_border: gray,
-                renamed: blue,
-                renamed_background: blue,
-                renamed_border: blue,
-                success: green,
-                success_background: green,
-                success_border: green,
-                unreachable: gray,
-                unreachable_background: gray,
-                unreachable_border: gray,
-                warning: yellow,
-                warning_background: yellow,
-                warning_border: yellow,
-            },
+            colors,
+            status,
             player,
-            syntax: Arc::new(SyntaxTheme::new(vec![
-                ("attribute".into(), purple.into()),
-                ("boolean".into(), orange.into()),
-                ("comment".into(), gray.into()),
-                ("comment.doc".into(), gray.into()),
-                ("constant".into(), yellow.into()),
-                ("constructor".into(), blue.into()),
-                ("embedded".into(), HighlightStyle::default()),
-                (
-                    "emphasis".into(),
-                    HighlightStyle {
-                        font_style: Some(FontStyle::Italic),
-                        ..HighlightStyle::default()
-                    },
-                ),
-                (
-                    "emphasis.strong".into(),
-                    HighlightStyle {
-                        font_weight: Some(FontWeight::BOLD),
-                        ..HighlightStyle::default()
-                    },
-                ),
-                ("enum".into(), teal.into()),
-                ("function".into(), blue.into()),
-                ("function.method".into(), blue.into()),
-                ("function.definition".into(), blue.into()),
-                ("hint".into(), blue.into()),
-                ("keyword".into(), purple.into()),
-                ("label".into(), HighlightStyle::default()),
-                ("link_text".into(), blue.into()),
-                (
-                    "link_uri".into(),
-                    HighlightStyle {
-                        color: Some(teal),
-                        font_style: Some(FontStyle::Italic),
-                        ..HighlightStyle::default()
-                    },
-                ),
-                ("number".into(), orange.into()),
-                ("operator".into(), HighlightStyle::default()),
-                ("predictive".into(), HighlightStyle::default()),
-                ("preproc".into(), purple.into()),
-                ("primary".into(), HighlightStyle::default()),
-                ("property".into(), red.into()),
-                ("punctuation".into(), HighlightStyle::default()),
-                ("punctuation.bracket".into(), HighlightStyle::default()),
-                ("punctuation.delimiter".into(), HighlightStyle::default()),
-                ("punctuation.list_marker".into(), HighlightStyle::default()),
-                ("punctuation.special".into(), HighlightStyle::default()),
-                ("string".into(), green.into()),
-                ("string.escape".into(), HighlightStyle::default()),
-                ("string.regex".into(), red.into()),
-                ("string.special".into(), HighlightStyle::default()),
-                ("string.special.symbol".into(), HighlightStyle::default()),
-                ("tag".into(), HighlightStyle::default()),
-                ("text.literal".into(), HighlightStyle::default()),
-                ("title".into(), HighlightStyle::default()),
-                ("type".into(), teal.into()),
-                ("variable".into(), HighlightStyle::default()),
-                ("variable.special".into(), red.into()),
-                ("variant".into(), HighlightStyle::default()),
-                ("diff.plus".into(), green.into()),
-                ("diff.minus".into(), red.into()),
-            ])),
+            syntax: Arc::new(SyntaxTheme::new(syntax)),
         },
     }
 }

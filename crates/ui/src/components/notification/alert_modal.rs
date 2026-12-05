@@ -1,6 +1,7 @@
 use crate::component_prelude::*;
+use crate::design_metrics::overlay;
 use crate::prelude::*;
-use crate::{Checkbox, ListBulletItem, ToggleState};
+use crate::{Checkbox, ListBulletItem, ModalFooter, ModalHeader, ToggleState};
 use gpui::Action;
 use gpui::FocusHandle;
 use gpui::IntoElement;
@@ -117,20 +118,14 @@ impl RenderOnce for AlertModal {
         if let Some(header) = self.header {
             modal = modal.child(header);
         } else if let Some(title) = self.title {
-            modal = modal.child(
-                v_flex()
-                    .pt_3()
-                    .pr_3()
-                    .pl_3()
-                    .pb_1()
-                    .child(Headline::new(title).size(HeadlineSize::Small)),
-            );
+            modal = modal.child(ModalHeader::new().headline(title).into_any_element());
         }
 
         if !self.children.is_empty() {
             modal = modal.child(
                 v_flex()
-                    .p_3()
+                    .px(rems_from_px(overlay::MODAL_BODY_PADDING_X))
+                    .py(rems_from_px(overlay::MODAL_BODY_PADDING_Y))
                     .text_ui(cx)
                     .text_color(Color::Muted.color(cx))
                     .gap_1()
@@ -145,13 +140,14 @@ impl RenderOnce for AlertModal {
             let dismiss_label = self.dismiss_label.unwrap_or_else(|| "Cancel".into());
 
             modal = modal.child(
-                h_flex()
-                    .p_3()
-                    .items_center()
-                    .justify_end()
-                    .gap_1()
-                    .child(Button::new(dismiss_label.clone(), dismiss_label).color(Color::Muted))
-                    .child(Button::new(primary_action.clone(), primary_action)),
+                ModalFooter::new().end_slot(
+                    h_flex()
+                        .gap(rems_from_px(overlay::MODAL_FOOTER_GAP))
+                        .child(
+                            Button::new(dismiss_label.clone(), dismiss_label).color(Color::Muted),
+                        )
+                        .child(Button::new(primary_action.clone(), primary_action)),
+                ),
             );
         }
 

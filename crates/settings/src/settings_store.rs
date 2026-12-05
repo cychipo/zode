@@ -614,6 +614,46 @@ impl SettingsStore {
         return rx;
     }
 
+    /// Runs `job` after every settings-file write queued before it has finished,
+    /// and before any queued after it, for work that writes the settings file
+    /// itself and so must not interleave with those writes.
+    ///
+    /// The receiver gets the job's result, or is cancelled if the store is
+    /// dropped before the job runs.
+    ///
+    /// `job` must not wait on another settings-file write -- an
+    /// `update_settings_file*` completion or another queued job's receiver.
+    /// Jobs run one at a time, so the awaited write would never start and every
+    /// later settings write would hang behind this one.
+    pub fn run_in_settings_file_queue<T: 'static>(
+        &self,
+        job: impl 'static + FnOnce(AsyncApp) -> LocalBoxFuture<'static, Result<T>>,
+    ) -> oneshot::Receiver<Result<T>> {
+        let (tx, rx) = oneshot::channel::<Result<T>>();
+        self.setting_file_updates_tx
+            .unbounded_send(Box::new(move |cx: AsyncApp| {
+                async move {
+                    match job(cx).await {
+                        Ok(value) => {
+                            // The caller may have stopped waiting; nothing to report.
+                            tx.send(Ok(value)).ok();
+                            Ok(())
+                        }
+                        // A caller that receives the error reports it; the
+                        // queue logs only one that nobody is left to hear.
+                        Err(error) => match tx.send(Err(error)) {
+                            Ok(()) => Ok(()),
+                            Err(unheard) => unheard.map(|_| ()),
+                        },
+                    }
+                }
+                .boxed_local()
+            }))
+            .map_err(|err| anyhow::format_err!("Failed to queue a settings file job: {}", err))
+            .log_with_level(log::Level::Warn);
+        rx
+    }
+
     pub fn update_settings_file(
         &self,
         fs: Arc<dyn Fs>,

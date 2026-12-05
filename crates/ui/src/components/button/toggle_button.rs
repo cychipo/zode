@@ -2,46 +2,8 @@ use std::rc::Rc;
 
 use gpui::{AnyView, ClickEvent, relative};
 
-use crate::{ButtonLike, ButtonLikeRounding, TintColor, Tooltip, prelude::*};
-
-/// The position of a [`ToggleButton`] within a group of buttons.
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub struct ToggleButtonPosition {
-    /// The toggle button is one of the leftmost of the group.
-    leftmost: bool,
-    /// The toggle button is one of the rightmost of the group.
-    rightmost: bool,
-    /// The toggle button is one of the topmost of the group.
-    topmost: bool,
-    /// The toggle button is one of the bottommost of the group.
-    bottommost: bool,
-}
-
-impl ToggleButtonPosition {
-    pub const HORIZONTAL_FIRST: Self = Self {
-        leftmost: true,
-        ..Self::HORIZONTAL_MIDDLE
-    };
-    pub const HORIZONTAL_MIDDLE: Self = Self {
-        leftmost: false,
-        rightmost: false,
-        topmost: true,
-        bottommost: true,
-    };
-    pub const HORIZONTAL_LAST: Self = Self {
-        rightmost: true,
-        ..Self::HORIZONTAL_MIDDLE
-    };
-
-    pub(crate) fn to_rounding(self) -> ButtonLikeRounding {
-        ButtonLikeRounding {
-            top_left: self.topmost && self.leftmost,
-            top_right: self.topmost && self.rightmost,
-            bottom_right: self.bottommost && self.rightmost,
-            bottom_left: self.bottommost && self.leftmost,
-        }
-    }
-}
+use crate::design_metrics::tab as metrics;
+use crate::{ButtonLike, Tooltip, prelude::*};
 
 pub struct ButtonConfiguration {
     label: SharedString,
@@ -167,6 +129,57 @@ pub enum ToggleButtonGroupSize {
     Custom(Rems),
 }
 
+/// The recessed track a set of segments sits in: chrome fill, hairline, 3px of
+/// padding. Used by [`ToggleButtonGroup`] and by any row of segments whose
+/// count is only known at run time.
+pub fn segmented_track_style<E: Styled>(track: E, cx: &App) -> E {
+    track
+        .p(px(metrics::SEGMENT_TRACK_PADDING))
+        .rounded(px(metrics::SEGMENT_TRACK_RADIUS))
+        .bg(cx.theme().colors().background)
+        .border_1()
+        .border_color(cx.theme().colors().border)
+}
+
+/// One segment of a segmented control: muted while idle, the control's `Segment`
+/// look and a medium weight while selected. The caller adds the click handler
+/// and any sizing.
+pub fn segment_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    icon: Option<IconName>,
+    selected: bool,
+    label_size: LabelSize,
+) -> ButtonLike {
+    let foreground = if selected {
+        Color::Default
+    } else {
+        Color::Muted
+    };
+    ButtonLike::new(id)
+        .radius(px(metrics::SEGMENT_RADIUS))
+        .when(selected, |this| {
+            this.toggle_state(true).selected_style(ButtonStyle::Segment)
+        })
+        .child(
+            h_flex()
+                .w_full()
+                .px_2()
+                .gap_1p5()
+                .justify_center()
+                .flex_none()
+                .when_some(icon, |this, icon| {
+                    this.child(Icon::new(icon).size(IconSize::XSmall).color(foreground))
+                })
+                .child(
+                    Label::new(label.into())
+                        .size(label_size)
+                        .color(foreground)
+                        .when(selected, |this| this.weight(gpui::FontWeight::MEDIUM)),
+                ),
+        )
+}
+
 #[derive(IntoElement)]
 pub struct ToggleButtonGroup<T, const COLS: usize = 3, const ROWS: usize = 1>
 where
@@ -279,90 +292,51 @@ impl<T: ButtonBuilder, const COLS: usize, const ROWS: usize> RenderOnce
     for ToggleButtonGroup<T, COLS, ROWS>
 {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        // A selected entry is the brand's solid fill, so its label and icon are the
-        // white drawn on that fill rather than an orange that would vanish into it.
-        let selected_foreground = Color::Custom(crate::brand_on_solid(cx));
         let custom_height = match self.size {
             ToggleButtonGroupSize::Custom(height) => Some(height),
             _ => None,
         };
+        let has_track = self.style != ToggleButtonGroupStyle::Transparent;
 
-        let entries =
-            self.rows.into_iter().enumerate().map(|(row_index, row)| {
-                let group_name = self.group_name.clone();
-                row.into_iter().enumerate().map(move |(col_index, button)| {
-                    let ButtonConfiguration {
-                        label,
-                        icon,
-                        on_click,
-                        selected,
-                        tooltip,
-                    } = button.into_configuration();
+        let entries = self.rows.into_iter().enumerate().map(|(row_index, row)| {
+            let group_name = self.group_name.clone();
+            row.into_iter().enumerate().map(move |(col_index, button)| {
+                let ButtonConfiguration {
+                    label,
+                    icon,
+                    on_click,
+                    selected,
+                    tooltip,
+                } = button.into_configuration();
 
-                    let entry_index = row_index * COLS + col_index;
+                let entry_index = row_index * COLS + col_index;
+                let is_selected = entry_index == self.selected_index || selected;
 
-                    ButtonLike::new((group_name.clone(), entry_index))
-                        .when(!self.auto_width, |this| this.full_width())
-                        .rounding(Some(
-                            ToggleButtonPosition {
-                                leftmost: col_index == 0,
-                                rightmost: col_index == COLS - 1,
-                                topmost: row_index == 0,
-                                bottommost: row_index == ROWS - 1,
-                            }
-                            .to_rounding(),
-                        ))
-                        .when_some(self.tab_index, |this, tab_index| {
-                            this.tab_index(tab_index + entry_index as isize)
-                        })
-                        .when(entry_index == self.selected_index || selected, |this| {
-                            this.toggle_state(true)
-                                .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                        })
-                        .when(self.style == ToggleButtonGroupStyle::Filled, |button| {
-                            button.style(ButtonStyle::Filled)
-                        })
-                        .when(self.size == ToggleButtonGroupSize::Medium, |button| {
-                            button.size(ButtonSize::Medium)
-                        })
-                        .when(self.size == ToggleButtonGroupSize::Large, |button| {
-                            button.size(ButtonSize::Large)
-                        })
-                        .when_some(custom_height, |button, height| button.height(height.into()))
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .px_2()
-                                .gap_1p5()
-                                .justify_center()
-                                .flex_none()
-                                .when_some(icon, |this, icon| {
-                                    this.py_2()
-                                        .child(Icon::new(icon).size(IconSize::XSmall).map(|this| {
-                                            if entry_index == self.selected_index || selected {
-                                                this.color(selected_foreground)
-                                            } else {
-                                                this.color(Color::Muted)
-                                            }
-                                        }))
-                                })
-                                .child(Label::new(label).size(self.label_size).when(
-                                    entry_index == self.selected_index || selected,
-                                    |this| this.color(selected_foreground),
-                                )),
-                        )
-                        .when_some(tooltip, |this, tooltip| {
-                            this.tooltip(move |window, cx| tooltip(window, cx))
-                        })
-                        .on_click(on_click)
-                        .into_any_element()
+                segment_button(
+                    (group_name.clone(), entry_index),
+                    label,
+                    icon,
+                    is_selected,
+                    self.label_size,
+                )
+                .when(!self.auto_width, |this| this.full_width())
+                .when_some(self.tab_index, |this, tab_index| {
+                    this.tab_index(tab_index + entry_index as isize)
                 })
-            });
-
-        let border_color = cx.theme().colors().border.opacity(0.6);
-        let is_outlined_or_filled = self.style == ToggleButtonGroupStyle::Outlined
-            || self.style == ToggleButtonGroupStyle::Filled;
-        let is_transparent = self.style == ToggleButtonGroupStyle::Transparent;
+                .when(self.size == ToggleButtonGroupSize::Medium, |button| {
+                    button.size(ButtonSize::Medium)
+                })
+                .when(self.size == ToggleButtonGroupSize::Large, |button| {
+                    button.size(ButtonSize::Large)
+                })
+                .when_some(custom_height, |button, height| button.height(height.into()))
+                .when_some(tooltip, |this, tooltip| {
+                    this.tooltip(move |window, cx| tooltip(window, cx))
+                })
+                .on_click(on_click)
+                .into_any_element()
+            })
+        });
 
         v_flex()
             .map(|this| {
@@ -374,30 +348,14 @@ impl<T: ButtonBuilder, const COLS: usize, const ROWS: usize> RenderOnce
                     this.w_full()
                 }
             })
-            .rounded_md()
-            .overflow_hidden()
-            .map(|this| {
-                if is_transparent {
-                    this.gap_px()
-                } else {
-                    this.border_1().border_color(border_color)
-                }
-            })
-            .children(entries.enumerate().map(|(row_index, row)| {
-                let last_row = row_index == ROWS - 1;
+            .gap(px(metrics::SEGMENT_GAP))
+            .when(has_track, |this| segmented_track_style(this, cx))
+            .children(entries.map(|row| {
                 h_flex()
-                    .when(!is_outlined_or_filled, |this| this.gap_px())
-                    .when(is_outlined_or_filled && !last_row, |this| {
-                        this.border_b_1().border_color(border_color)
-                    })
-                    .children(row.enumerate().map(|(item_index, item)| {
-                        let last_item = item_index == COLS - 1;
+                    .gap(px(metrics::SEGMENT_GAP))
+                    .children(row.map(|item| {
                         div()
-                            .when(is_outlined_or_filled && !last_item, |this| {
-                                this.border_r_1().border_color(border_color)
-                            })
                             .when(!self.auto_width, |this| this.w(Self::button_width()))
-                            .overflow_hidden()
                             .child(item)
                     }))
             }))

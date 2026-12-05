@@ -33,6 +33,8 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 use util::ResultExt as _;
 
+mod terminal_tab;
+
 /// Whether that many writes inside [`RESPONDING_WINDOW`] means an answer is
 /// being produced. Split out so the threshold can be held against the two
 /// rates it has to separate -- see the tests.
@@ -464,7 +466,7 @@ impl AgentView {
                     if !always_new && let Some(view) = Self::already_open(workspace, &agent_id, cx)
                     {
                         workspace.activate_item(&view, true, true, window, cx);
-                        view.update(cx, |view, cx| view.show(mode, window, cx));
+                        view.update(cx, |view, cx| view.show(window, cx));
                         return;
                     }
 
@@ -572,22 +574,12 @@ impl AgentView {
         true
     }
 
-    /// Moves an already-open agent to a mode, if it is not there already.
-    pub(crate) fn show(
-        &mut self,
-        mode: AgentViewMode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.mode == mode {
-            // Coming back to a view that gave up on a missing CLI is a retry: it may
-            // well have been installed since.
-            if matches!(self.state, State::MissingBinary(_)) {
-                self.restart(window, cx);
-            }
-            return;
+    /// Coming back to a view that gave up on a missing CLI is a retry: it may
+    /// well have been installed since.
+    pub(crate) fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.state, State::MissingBinary(_)) {
+            self.restart(window, cx);
         }
-        self.set_mode(mode, window, cx);
     }
 
     pub(crate) fn new(
@@ -842,6 +834,27 @@ impl AgentView {
                 .task()
                 .is_some_and(|task| task.status == ::terminal::TaskStatus::Running)
         })
+    }
+
+    /// Ends this tab's agent CLI so that a delete of its session can wait for
+    /// it to be gone, and returns the terminal to read that from; `None` when
+    /// no CLI of this tab is running.
+    ///
+    /// The tab stops watching its CLI first: a kill reads as the person ending
+    /// it, which would otherwise hand the tab a shell on its way out. The
+    /// caller holds the terminal, so closing the tab does not drop it and the
+    /// task's status still says when the process is gone.
+    pub(crate) fn stop_cli_for_delete(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<::terminal::Terminal>> {
+        let terminal = self.terminal()?.read(cx).terminal().clone();
+        if !crate::agent_tabs::task_running(&terminal, cx) {
+            return None;
+        }
+        self._exit_watch = None;
+        terminal.update(cx, |terminal, _| terminal.kill_active_task());
+        Some(terminal)
     }
 
     /// Whether the agent is producing a response right now.
@@ -1529,43 +1542,18 @@ impl AgentView {
         crate::SessionNames::global(cx).update(cx, |names, cx| names.set(id, name, cx));
     }
 
-    /// Moves this view to the other mode, restarting the agent.
-    ///
-    /// The conversation and the terminal are two different processes — an npx
-    /// adapter against ACP, and the CLI itself — so holding the idle one open
-    /// would leave a second agent running for something nobody is looking at. The
-    /// cost is that switching ends the session in progress, which is the same
-    /// bargain the plan already struck for restoring a tab.
-    pub(crate) fn set_mode(
-        &mut self,
-        mode: AgentViewMode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.mode == mode {
-            return;
-        }
-        self.mode = mode;
-        remember_mode(&self.agent, mode, cx);
-        self.restart(window, cx);
-        cx.emit(AgentViewEvent::UpdateTab);
-    }
-
-    /// Re-runs startup from scratch — the way back after the CLI is installed, and
-    /// the way across when the mode changes.
+    /// Re-runs startup from scratch — the way back after the CLI is installed,
+    /// and the way to a fresh process for the same tab.
     pub(crate) fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Taken out by name rather than overwritten in place, because what becomes
-        // of this value is the whole point. Each mode owns a child process, and the
-        // chain that kills one is entirely `Drop`: dropping `TerminalView` drops
-        // its `Terminal`, whose `Drop` shuts the pty down and terminates the child;
-        // dropping `ConversationView` runs its `on_release`, which closes the ACP
-        // sessions and the notification windows before `AcpConnection::drop` kills
-        // the npx adapter.
+        // of this value is the whole point. The tab owns one child process, and
+        // the chain that kills it is entirely `Drop`: dropping `TerminalView`
+        // drops its `Terminal`, whose `Drop` shuts the pty down and terminates
+        // the child.
         //
-        // Every link fires only on the *last* strong handle. The other holders were
-        // audited — `AgentDiff` keeps the thread weakly, `AcpConnectionRegistry`
-        // keeps no entity at all, `Project` keeps terminals as weak handles — but an
-        // audit does not survive the next change, which is what the check is for.
+        // That fires only on the *last* strong handle. `Project` keeps terminals
+        // as weak handles, but an audit does not survive the next change, which
+        // is what the check is for.
         self.end_previous_mode(cx);
         self.start(window, cx);
         cx.notify();
@@ -1595,15 +1583,15 @@ impl AgentView {
         cx.notify();
     }
 
-    /// Drops whatever the view was showing, and with it the process behind it.
+    /// Drops the terminal the view was showing, and with it the process behind it.
     ///
     /// Separate from `restart` so a test can reach the teardown without also
     /// starting an agent — which is the only way to assert the release, since
     /// `start` would spawn a real one.
     fn end_previous_mode(&mut self, cx: &mut Context<Self>) {
-        // Dropped with the mode it was watching. A watch left running would be
-        // waiting on a terminal nobody can see any more, and `start` is about to
-        // install the one that replaces it.
+        // Dropped with the terminal it was watching. A watch left running would
+        // be waiting on a terminal nobody can see any more, and `start` is about
+        // to install the one that replaces it.
         self._exit_watch = None;
         self._shell_close = None;
         // Cleared together: the tick is what keeps the flag honest, so a flag
@@ -1637,17 +1625,13 @@ impl AgentView {
         self.on_cli_ended(cx);
     }
 
-    /// Reports a mode that outlived the switch away from it.
+    /// Reports a terminal that outlived the restart that replaced it.
     ///
-    /// A handle held anywhere else costs a whole child process — an npx adapter, or
-    /// the CLI under a pty — left running with no view attached to it, invisible
+    /// A handle held anywhere else costs a whole child process — the CLI or the
+    /// shell under a pty — left running with no view attached to it, invisible
     /// precisely because the surface that showed it is gone. Debug builds only:
     /// this is a tripwire for whoever changes the ownership next, not a check the
     /// shipped app spends anything on.
-    ///
-    /// One holder trips it legitimately: an open `AgentDiffPane` keeps its
-    /// `Entity<AcpThread>` strongly, so reviewing a diff and then switching mode
-    /// holds the conversation's connection until that tab closes.
     fn warn_if_retained(previous: &State, cx: &mut Context<Self>) {
         if !cfg!(debug_assertions) {
             return;
@@ -1661,7 +1645,7 @@ impl AgentView {
                     .await;
                 if weak.upgrade().is_some() {
                     log::warn!(
-                        "agent {label} outlived the switch away from it — something \
+                        "agent {label} outlived the restart that replaced it — something \
                          still holds it, and its child process is still running"
                     );
                 }
@@ -1726,10 +1710,9 @@ impl AgentView {
                 // keystrokes go to a view on its way out.
                 let had_focus = this.focus_handle(cx).contains_focused(window, cx);
                 let view = cx.new(|cx| {
-                    TerminalView::new(
+                    terminal_tab::agent_terminal_view(
                         terminal,
                         this.workspace.clone(),
-                        None,
                         this.project.downgrade(),
                         window,
                         cx,
@@ -1947,10 +1930,9 @@ impl AgentView {
                         // place both are in hand.
                         let completed = terminal.read(cx).wait_for_completed_task(cx);
                         let view = cx.new(|cx| {
-                            TerminalView::new(
+                            terminal_tab::agent_terminal_view(
                                 terminal,
                                 workspace.clone(),
-                                None,
                                 project.downgrade(),
                                 window,
                                 cx,
@@ -2017,8 +1999,9 @@ pub(crate) fn mode_name(mode: AgentViewMode) -> &'static str {
 pub(crate) fn mode_from_name(name: &str) -> AgentViewMode {
     match name {
         "terminal" => AgentViewMode::Terminal,
-        // Anything else, including a `"chat"` written down by a build that still
-        // had a chat mode, comes back as terminal -- the only mode there is.
+        // Anything else, including a `"chat"` or `"ui"` written down by a build
+        // that still had a second mode, comes back as terminal -- the only mode
+        // there is.
         _ => AgentViewMode::Terminal,
     }
 }
@@ -2026,9 +2009,8 @@ pub(crate) fn mode_from_name(name: &str) -> AgentViewMode {
 /// Writes down which mode this agent should come back in.
 ///
 /// Recorded per agent and not per workspace: it is a habit of the person using
-/// the editor, not a property of the project they happen to have open. Claude in
-/// conversation and Codex in its terminal is a perfectly ordinary pair of habits,
-/// which is why the row is keyed by agent rather than shared between them.
+/// the editor, not a property of the project they happen to have open, so the
+/// row is keyed by agent rather than shared between them.
 fn remember_mode(agent: &AgentId, mode: AgentViewMode, cx: &mut App) {
     let db = persistence::AgentViewDb::global(cx);
     let agent = agent.to_string();
@@ -2767,11 +2749,15 @@ impl workspace::item::Item for AgentView {
                     .tooltip(Tooltip::text("This agent runs without permission prompts"))
             }))
             .child(
+                // `min_w_0` and `truncate`: a long session title shrinks to the width
+                // the pane gives a tab label rather than pushing the tab wider.
                 div()
                     .relative()
+                    .min_w_0()
                     .child(
                         Label::new(self.tab_label())
                             .color(params.text_color())
+                            .truncate()
                             .when(self.rename_editor.is_some(), |this| this.alpha(0.)),
                     )
                     .when_some(self.rename_editor.clone(), |this, editor| {
@@ -2951,7 +2937,7 @@ impl workspace::item::SerializableItem for AgentView {
     /// The previous life of this impl answered `false` here, which is exactly why
     /// a session's name never survived a restart: nothing but the workspace-wide
     /// pass ever wrote the row, and a rename does not trigger that pass. A rename
-    /// and a mode switch both arrive as `UpdateTab`, and both belong in the row.
+    /// arrives as `UpdateTab`, and it belongs in the row.
     ///
     /// `Activity` and `Turn` do not. Nothing either reports appears in the row, and an agent
     /// pauses to read a file or wait on a model several times inside one answer
@@ -3065,10 +3051,6 @@ impl Render for AgentView {
                     this.restart_without_prompts(window, cx);
                 },
             ))
-            // No header row any more: it existed only to hold the mode switch, and
-            // an empty bar with a bottom border is a line across the top of a
-            // terminal for no reason.
-            //
             // `flex_1` with a floor of zero, in a column so it grows along the axis
             // meant: the body's children size themselves against a definite height,
             // and `size_full` here would run them straight through the view.
@@ -4808,7 +4790,7 @@ mod tests {
 
         assert!(
             left_behind.upgrade().is_none(),
-            "the terminal outlived the switch away from it, so its child process is still running"
+            "the terminal outlived its teardown, so its child process is still running"
         );
     }
 
@@ -5676,6 +5658,7 @@ mod tests {
             AgentViewMode::Terminal,
             "a row left behind by a build with a chat mode has to open something"
         );
+        assert_eq!(mode_from_name("ui"), AgentViewMode::Terminal);
         assert_eq!(mode_from_name("nonsense"), AgentViewMode::Terminal);
         assert_eq!(AgentViewMode::default(), AgentViewMode::Terminal);
     }

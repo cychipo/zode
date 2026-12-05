@@ -1,4 +1,5 @@
 use super::AnyIcon;
+use crate::design_metrics::badge as metrics;
 use crate::prelude::*;
 
 #[derive(Default)]
@@ -13,6 +14,8 @@ enum IndicatorKind {
 pub struct Indicator {
     kind: IndicatorKind,
     border_color: Option<Color>,
+    glow: bool,
+    size: Option<f32>,
     pub color: Color,
 }
 
@@ -21,6 +24,8 @@ impl Indicator {
         Self {
             kind: IndicatorKind::Dot,
             border_color: None,
+            glow: false,
+            size: None,
             color: Color::Default,
         }
     }
@@ -29,7 +34,8 @@ impl Indicator {
         Self {
             kind: IndicatorKind::Bar,
             border_color: None,
-
+            glow: false,
+            size: None,
             color: Color::Default,
         }
     }
@@ -38,7 +44,8 @@ impl Indicator {
         Self {
             kind: IndicatorKind::Icon(icon.into()),
             border_color: None,
-
+            glow: false,
+            size: None,
             color: Color::Default,
         }
     }
@@ -50,6 +57,18 @@ impl Indicator {
 
     pub fn border_color(mut self, color: Color) -> Self {
         self.border_color = Some(color);
+        self
+    }
+
+    /// Draws a dot at `size` pixels instead of the design's 7.
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    /// Rings a dot with the three-pixel glow of a running or connected status.
+    pub fn glow(mut self) -> Self {
+        self.glow = true;
         self
     }
 }
@@ -71,10 +90,17 @@ impl RenderOnce for Indicator {
             IndicatorKind::Icon(icon) => container
                 .child(icon.map(|icon| icon.custom_size(rems_from_px(8.)).color(self.color))),
             IndicatorKind::Dot => container
-                .w_1p5()
-                .h_1p5()
+                .size(rems_from_px(self.size.unwrap_or(metrics::DOT)))
                 .rounded_full()
-                .bg(self.color.color(cx)),
+                .bg(self.color.color(cx))
+                .when(self.glow, |dot| {
+                    dot.shadow(vec![gpui::BoxShadow {
+                        color: crate::brand_status_dot_glow(cx),
+                        offset: gpui::point(px(0.), px(0.)),
+                        blur_radius: px(0.),
+                        spread_radius: px(3.),
+                    }])
+                }),
             IndicatorKind::Bar => container
                 .w_full()
                 .h_1p5()
@@ -115,6 +141,13 @@ impl Component for Indicator {
                             single_example(
                                 "Error",
                                 Indicator::dot().color(Color::Error).into_any_element(),
+                            ),
+                            single_example(
+                                "Running",
+                                Indicator::dot()
+                                    .color(Color::Success)
+                                    .glow()
+                                    .into_any_element(),
                             ),
                             single_example(
                                 "With Border",

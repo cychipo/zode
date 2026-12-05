@@ -14,6 +14,7 @@ use theme_settings::ThemeSettings;
 use std::ops::Deref;
 use std::sync::{Arc, LazyLock};
 use std::{any::TypeId, time::Duration};
+use ui::design_metrics::overlay;
 use ui::{CopyButton, Tooltip, prelude::*};
 use util::ResultExt;
 
@@ -341,7 +342,7 @@ impl Render for LanguageServerPrompt {
             .occlude()
             .w_full()
             .max_h(vh(0.8, window))
-            .elevation_3(cx)
+            .toast_surface(cx)
             .overflow_y_scroll()
             .track_scroll(&self.scroll_handle)
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
@@ -505,7 +506,7 @@ impl Render for ErrorMessagePrompt {
         h_flex()
             .id("error_message_prompt_notification")
             .occlude()
-            .elevation_3(cx)
+            .toast_surface(cx)
             .items_start()
             .justify_between()
             .p_2()
@@ -646,9 +647,11 @@ impl RenderOnce for NotificationFrame {
 
         v_flex()
             .occlude()
-            .p_3()
+            .py(rems_from_px(overlay::TOAST_PADDING_Y))
+            .pl(rems_from_px(overlay::TOAST_PADDING_LEFT))
+            .pr(rems_from_px(overlay::TOAST_PADDING_RIGHT))
             .gap_2()
-            .elevation_3(cx)
+            .toast_surface(cx)
             .child(
                 h_flex()
                     .gap_4()

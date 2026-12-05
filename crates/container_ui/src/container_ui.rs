@@ -21,6 +21,8 @@ mod detail_history;
 mod detail_inspect;
 mod detail_stats;
 mod detail_tabs;
+mod log_line;
+mod log_view;
 mod network_membership;
 mod published_ports;
 mod quick_filters;
@@ -31,11 +33,11 @@ mod row_menu;
 mod row_selection;
 mod run_container;
 mod search;
+mod segments;
 mod standalone;
 mod terminal;
 
 pub use container_panel::ContainerPanel;
-pub use standalone::WIDE_ENOUGH_FOR_EVERY_COLUMN;
 
 use gpui::{App, Context, Entity, WeakEntity};
 use project::Project;

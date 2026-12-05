@@ -80,6 +80,7 @@ pub(crate) fn grid_cell(
     colors: &CellColors,
     address: CellAddress,
     cell: &Cell,
+    key: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -90,7 +91,7 @@ pub(crate) fn grid_cell(
         return editor_cell(panel, input, colors, name, window, cx);
     }
     let Some((value, problem)) = view.staged.get(&address) else {
-        return cell_target(panel, address, name, render_cell(cell)).into_any_element();
+        return cell_target(panel, address, name, render_cell(cell, key, cx)).into_any_element();
     };
     let shown = match value {
         Some(text) => Cell::Text {
@@ -98,7 +99,7 @@ pub(crate) fn grid_cell(
         },
         None => Cell::Null,
     };
-    cell_target(panel, address, name, render_cell(&shown))
+    cell_target(panel, address, name, render_cell(&shown, key, cx))
         .bg(if problem.is_some() {
             colors.invalid
         } else {

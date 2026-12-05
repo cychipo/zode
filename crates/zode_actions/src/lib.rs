@@ -44,6 +44,8 @@ actions!(
         /// Opens the settings JSON file.
         #[action(deprecated_aliases = ["zed_actions::OpenSettings"])]
         OpenSettingsFile,
+        /// Resets your user settings file to the defaults, after saving a backup copy.
+        ResetAllSettings,
         /// Opens project-specific settings.
         #[action(deprecated_aliases = ["zed_actions::OpenProjectSettings"])]
         OpenProjectSettings,
@@ -449,21 +451,6 @@ pub mod theme {
     actions!(theme, [ToggleMode]);
 }
 
-pub mod theme_selector {
-    use gpui::Action;
-    use schemars::JsonSchema;
-    use serde::Deserialize;
-
-    /// Toggles the theme selector interface.
-    #[derive(PartialEq, Clone, Default, Debug, Deserialize, JsonSchema, Action)]
-    #[action(namespace = theme_selector)]
-    #[serde(deny_unknown_fields)]
-    pub struct Toggle {
-        /// A list of theme names to filter the theme selector down to.
-        pub themes_filter: Option<Vec<String>>,
-    }
-}
-
 pub mod search {
     use gpui::actions;
     actions!(
@@ -541,8 +528,11 @@ pub mod agent {
 
     /// Which face of an agent to open.
     ///
-    /// One variant, kept as an enum because it is serialized into the workspace
-    /// database: rows written when there was a second mode still deserialize.
+    /// One variant, kept as an enum because it is part of the agent actions'
+    /// arguments, which keymaps name with serde. The workspace database does not
+    /// go through serde: it stores the mode's name, and `agent_ui` maps any name
+    /// it no longer knows, from a build that had a second mode, back to
+    /// `Terminal`.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
     #[serde(rename_all = "snake_case")]
     pub enum AgentViewMode {

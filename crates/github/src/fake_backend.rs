@@ -52,6 +52,10 @@ pub enum FakeWrite {
     CreateProject(String, String, String),
     /// Pull request node id, method, and the head it was guarded by.
     MergePullRequest(String, MergeMethod, String),
+    /// Pull request node id.
+    ClosePullRequest(String),
+    /// Pull request node id.
+    ReopenPullRequest(String),
     /// Repository node id, branch, and the commit it had to point at.
     DeleteBranchAt(String, String, String),
 }
@@ -130,6 +134,7 @@ pub fn fake_issue(number: u64, title: &str) -> Issue {
         state: IssueState::Open,
         state_reason: None,
         author: Some("octocat".to_string()),
+        author_avatar_url: None,
         labels: Vec::new(),
         assignees: Vec::new(),
         assignee_avatars: Default::default(),
@@ -980,6 +985,8 @@ impl GithubBackend for FakeGithubBackend {
                 id,
                 node_id: format!("IC_{id}"),
                 author: state.viewer.as_ref().map(|viewer| viewer.login.clone()),
+                author_avatar_url: None,
+                author_is_bot: false,
                 body,
                 html_url: format!(
                     "https://github.com/{repository}/issues/{number}#issuecomment-{id}"
@@ -1667,6 +1674,20 @@ impl GithubBackend for FakeGithubBackend {
         held_until(hold, answer)
     }
 
+    fn close_pull_request(&self, pull_request_id: String) -> GithubFuture<()> {
+        let write = FakeWrite::ClosePullRequest(pull_request_id.clone());
+        self.write(write, |state| {
+            set_fake_pull_request_state(state, &pull_request_id, PullRequestState::Closed)
+        })
+    }
+
+    fn reopen_pull_request(&self, pull_request_id: String) -> GithubFuture<()> {
+        let write = FakeWrite::ReopenPullRequest(pull_request_id.clone());
+        self.write(write, |state| {
+            set_fake_pull_request_state(state, &pull_request_id, PullRequestState::Open)
+        })
+    }
+
     fn delete_branch_at(
         &self,
         repository_node_id: String,
@@ -1708,6 +1729,36 @@ fn merge_fake_pull_request(
     for (_, details) in &mut state.pull_request_details {
         if details.pull_request.id == id {
             details.pull_request.state = PullRequestState::Merged;
+        }
+    }
+    Ok(())
+}
+
+/// Closes or reopens, as GitHub does: a merged pull request is neither.
+fn set_fake_pull_request_state(
+    state: &mut FakeState,
+    id: &str,
+    new_state: PullRequestState,
+) -> GithubResult<()> {
+    let current = state
+        .pull_requests
+        .iter()
+        .find(|(_, pull_request)| pull_request.id == id)
+        .map(|(_, pull_request)| pull_request.state)
+        .ok_or(GithubError::NotFound)?;
+    if current == PullRequestState::Merged {
+        return Err(GithubError::Rejected {
+            message: "Pull request is already merged.".to_string(),
+        });
+    }
+    for (_, pull_request) in &mut state.pull_requests {
+        if pull_request.id == id {
+            pull_request.state = new_state;
+        }
+    }
+    for (_, details) in &mut state.pull_request_details {
+        if details.pull_request.id == id {
+            details.pull_request.state = new_state;
         }
     }
     Ok(())

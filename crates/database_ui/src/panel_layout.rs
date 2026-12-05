@@ -7,20 +7,21 @@
 //! would be a larger change to shared code than the thing it buys.
 
 use crate::database_panel::DatabasePanel;
-use gpui::{DragMoveEvent, Empty, MouseButton, MouseDownEvent, Pixels, Render, px};
-use ui::prelude::*;
+use gpui::{Axis, DragMoveEvent, Empty, MouseButton, MouseDownEvent, Pixels, Render, px};
+use ui::design_metrics::split_handle as split_metrics;
+use ui::{SplitGrip, prelude::*};
 
 /// Where the tree stops and the scratch buffer starts, before anyone drags it.
 /// About a dozen rows: enough for a connection and its tables without pushing
 /// the grid off the bottom.
 pub(crate) const DEFAULT_TREE_HEIGHT: Pixels = px(240.0);
 
-/// Sized to about six lines: a statement, plus room to think.
-pub(crate) const DEFAULT_SQL_HEIGHT: Pixels = px(132.0);
+/// Sized to about seven lines: a statement, plus room to think.
+pub(crate) const DEFAULT_SQL_HEIGHT: Pixels = px(150.0);
 
 /// How wide the table list stands in full screen, before anyone drags it.
 /// Enough for a schema-qualified table name without wrapping.
-pub(crate) const DEFAULT_TREE_WIDTH: Pixels = px(280.0);
+pub(crate) const DEFAULT_TREE_WIDTH: Pixels = px(330.0);
 
 /// Below this a region is a sliver that cannot be read or dragged back, which
 /// is a state the user cannot undo with the same gesture that caused it.
@@ -121,6 +122,7 @@ impl DatabasePanel {
         // The list's drag starts from the width it is drawn at, not the one
         // stored: on a narrow view the two differ, and moving from the stored
         // one would leave the handle still under the pointer for the whole gap.
+        let side_by_side = self.side_by_side();
         if split == Split::TreeAndBody {
             self.tree_width = fitted_tree_width(self.tree_width, self.measured_width);
         }
@@ -133,7 +135,16 @@ impl DatabasePanel {
                 fitted_tree_width(MAX_REGION_WIDTH, self.measured_width),
             ),
         };
-        *size = (*size + (pointer - last)).clamp(minimum, maximum);
+        // Side by side, the statement sits under its handle rather than over
+        // it, so the handle is its top edge and moving it down takes height
+        // away. Every other stored size belongs to the region before its handle.
+        let travelled = pointer - last;
+        let delta = if split == Split::SqlAndResults && side_by_side {
+            -travelled
+        } else {
+            travelled
+        };
+        *size = (*size + delta).clamp(minimum, maximum);
 
         self.persist_layout(cx);
         cx.notify();
@@ -177,20 +188,32 @@ impl DatabasePanel {
             Split::TreeAndBody => "database-split-body",
         };
         let vertical = split.is_vertical();
+        // `split_drag` outlives the drag (it is cleared when the next one
+        // starts), so the active drag is what says the grip is held now.
+        let dragging =
+            cx.has_active_drag() && self.split_drag.is_some_and(|(dragged, _)| dragged == split);
 
         let panel = cx.weak_entity();
 
         div()
             .id(id)
+            .debug_selector(|| id.into())
             .flex_none()
             .map(|handle| {
                 if vertical {
-                    handle.w(px(5.0)).h_full().cursor_col_resize()
+                    handle
+                        .w(px(split_metrics::SIZE))
+                        .h_full()
+                        .cursor_col_resize()
+                        .child(SplitGrip::new(Axis::Horizontal).highlighted(dragging))
                 } else {
-                    handle.h(px(5.0)).w_full().cursor_row_resize()
+                    handle
+                        .h(px(split_metrics::SIZE))
+                        .w_full()
+                        .cursor_row_resize()
+                        .child(SplitGrip::new(Axis::Vertical).highlighted(dragging))
                 }
             })
-            .hover(|style| style.bg(cx.theme().colors().border_focused))
             .on_drag(DraggedSplit(split), move |dragged, _offset, _window, cx| {
                 // Cleared here, at the *start* of a drag, rather than when the
                 // last one ended: a drag released outside this handle never

@@ -1,7 +1,11 @@
-use crate::browser_view::BrowserView;
+use crate::browser_view::{BLANK_URL, BrowserView};
 use crate::browser_viewport::ViewportPreset;
-use gpui::{Context, Focusable as _, IntoElement, Render, Window, canvas};
-use ui::{ContextMenu, IconButton, IconButtonShape, PopoverMenu, Tooltip, prelude::*};
+use gpui::{Context, Focusable as _, FontWeight, IntoElement, Render, Window, canvas};
+use ui::design_metrics::{browser as metrics, input};
+use ui::{
+    ContextMenu, FieldColors, IconButton, IconButtonShape, PopoverMenu, Tooltip, icon_tile,
+    prelude::*,
+};
 use zode_actions::browser::{
     ClearBrowsingData, FindInPage, FindNext, FindPrevious, FocusAddressBar, GoBack, GoForward,
     OpenInFloatingWindow, OpenInSystemBrowser, Print, Reload, ResetZoom, RotateViewport, Stop,
@@ -9,17 +13,23 @@ use zode_actions::browser::{
 };
 
 impl BrowserView {
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let loading = self.loading;
         let zoom_label = (self.zoom - 1.0).abs() > f64::EPSILON;
+        let address_focused = self
+            .address_bar
+            .focus_handle(cx)
+            .contains_focused(window, cx);
+        let address_field = FieldColors::resolve(address_focused, cx);
         h_flex()
+            .debug_selector(|| "browser-toolbar".into())
             .flex_none()
-            .h_9()
-            .px_1()
-            .gap_1()
+            .h(px(metrics::TOOLBAR_HEIGHT))
+            .px(px(metrics::TOOLBAR_PADDING_X))
+            .gap(px(metrics::TOOLBAR_GAP))
             .border_b_1()
             .border_color(cx.theme().colors().border)
-            .bg(cx.theme().colors().toolbar_background)
+            .bg(cx.theme().colors().panel_background)
             .child(toolbar_button(
                 "browser-back",
                 IconName::ArrowLeft,
@@ -38,15 +48,19 @@ impl BrowserView {
                 toolbar_button("browser-reload", IconName::RotateCw, "Reload", &Reload)
             })
             .child(
-                div()
+                h_flex()
+                    .debug_selector(|| "browser-address".into())
                     .flex_1()
                     .min_w_0()
-                    .px_2()
-                    .py_0p5()
-                    .rounded_md()
-                    .bg(cx.theme().colors().editor_background)
+                    .h(rems_from_px(metrics::ADDRESS_HEIGHT))
+                    .mx(px(metrics::ADDRESS_MARGIN_X))
+                    .px(px(input::PADDING_X))
+                    .gap_2()
+                    .rounded(px(metrics::ADDRESS_RADIUS))
+                    .bg(address_field.background)
                     .border_1()
-                    .border_color(cx.theme().colors().border_variant)
+                    .border_color(address_field.border)
+                    .shadow(address_field.ring_shadow())
                     .key_context("BrowserAddressBar")
                     .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
                         this.confirm_address(window, cx)
@@ -54,7 +68,12 @@ impl BrowserView {
                     .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
                         window.focus(&this.page_focus, cx)
                     }))
-                    .child(self.address_bar.clone()),
+                    .child(
+                        Icon::new(IconName::MagnifyingGlass)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .child(div().flex_1().min_w_0().child(self.address_bar.clone())),
             )
             .when(zoom_label, |this| {
                 this.child(
@@ -107,7 +126,9 @@ impl BrowserView {
         let current = self.viewport;
         PopoverMenu::new("browser-viewport-menu")
             .trigger_with_tooltip(
-                Button::new("browser-viewport", current.label()).label_size(LabelSize::Small),
+                Button::new("browser-viewport", current.label())
+                    .style(ButtonStyle::Filled)
+                    .label_size(LabelSize::Small),
                 Tooltip::text("Preview Size"),
             )
             .anchor(gpui::Anchor::TopRight)
@@ -251,6 +272,22 @@ impl BrowserView {
                         }),
                 )
                 .into_any_element()
+        } else if self.url == BLANK_URL {
+            v_flex()
+                .gap(px(metrics::NEW_TAB_GAP))
+                .items_center()
+                .child(
+                    icon_tile(
+                        IconName::ToolWeb,
+                        px(metrics::NEW_TAB_TILE),
+                        px(metrics::NEW_TAB_TILE_RADIUS),
+                        metrics::NEW_TAB_ICON,
+                        cx,
+                    )
+                    .debug_selector(|| "browser-new-tab-tile".into()),
+                )
+                .child(Label::new(self.tab_label()).weight(FontWeight::SEMIBOLD))
+                .into_any_element()
         } else {
             Label::new(self.tab_label())
                 .color(Color::Muted)
@@ -285,7 +322,7 @@ fn toolbar_button(
 }
 
 impl Render for BrowserView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .key_context("BrowserView")
             .track_focus(&self.focus_handle)
@@ -340,7 +377,7 @@ impl Render for BrowserView {
             .on_action(cx.listener(|this, _: &ClearBrowsingData, _window, _cx| {
                 this.with_page(|page| page.clear_browsing_data())
             }))
-            .child(self.render_toolbar(cx))
+            .child(self.render_toolbar(window, cx))
             .children(self.render_find_bar(cx))
             .child(self.render_page_area(cx))
             .children(self.render_download_bar(cx))

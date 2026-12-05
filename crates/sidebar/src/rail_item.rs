@@ -8,12 +8,18 @@ use crate::Sidebar;
 use crate::context_menu::stable_id_for_group;
 use crate::project_list::ListEntry;
 use crate::project_menu::build_project_menu;
-use crate::rail::RAIL_WIDTH;
+use crate::rail::{MARKER_WIDTH, RAIL_INNER_WIDTH, edge_marker};
 use gpui::{AnyElement, Context, FontWeight, Hsla, SharedString};
 use ui::{Indicator, Tooltip, prelude::*, right_click_menu};
 use workspace::DraggedProject;
 
-const RAIL_ITEM_SIZE: Pixels = px(48.0);
+/// A tile with 4px of air above and below, so tiles stand 8px apart.
+pub(crate) const RAIL_ITEM_SIZE_PX: f32 = 44.0;
+pub(crate) const RAIL_ITEM_SIZE: Pixels = px(RAIL_ITEM_SIZE_PX);
+
+const TILE_MARKER_HEIGHT: f32 = 18.0;
+/// The tile's own top edge (4px into the row) plus the design's 9.
+const TILE_MARKER_TOP: f32 = 13.0;
 
 /// One or two letters standing in for the project, Discord-style. Word
 /// boundaries win over raw prefix characters so `my-cool-app` reads `MA`
@@ -125,16 +131,10 @@ impl Sidebar {
             .filter(|(key, _)| *key == entry.key)
             .map(|(_, colour)| *colour)
             .or(custom_colour);
-        let square_bg = match custom_colour {
-            Some(colour) => colour,
-            None if is_active => colors.element_selected,
-            None => colors.element_background,
-        };
         let initials = custom_initials.unwrap_or_else(|| project_initials(&entry.label));
         // Copied out one by one: `cx.theme().colors()` hands back a reference
         // borrowed from `cx`, and the trigger closure below outlives this call.
-        let accent = ui::brand_accent(cx);
-        let element_hover = colors.element_hover;
+        let marker_colour = colors.text;
         let sidebar = cx.entity().downgrade();
         let key = entry.key.clone();
         let key_for_drag = entry.key.clone();
@@ -149,7 +149,6 @@ impl Sidebar {
             ix,
             initials.clone(),
             custom_colour,
-            square_bg,
             logo.clone(),
             is_active,
             is_hibernated,
@@ -190,7 +189,7 @@ impl Sidebar {
                     // parent resolved to the square's own 32px -- the row lost
                     // its centring, the hover background stopped spanning the
                     // column, and the active-project pill sat on the window edge.
-                    .w(RAIL_WIDTH)
+                    .w(RAIL_INNER_WIDTH)
                     .h(RAIL_ITEM_SIZE)
                     .flex()
                     .items_center()
@@ -232,20 +231,19 @@ impl Sidebar {
                                 .ok();
                         },
                     )
-                    // Leading indicator pill marking the active project, in the
-                    // Discord-style rail this is modelled on. It rides the rail's
-                    // outer edge, so it flips with the column rather than crossing
-                    // to the side the separator is already on.
+                    // Marks the active project on the rail's own edge, so it flips
+                    // with the column rather than crossing to the side the
+                    // separator is already on.
                     .when(is_active, |el| {
                         el.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .h(px(24.0))
-                                .w(px(3.0))
-                                .rounded_sm()
-                                .bg(accent)
-                                .debug_selector(move || format!("project-rail-item-pill:{ix}")),
+                            edge_marker(
+                                MARKER_WIDTH,
+                                TILE_MARKER_HEIGHT,
+                                TILE_MARKER_TOP,
+                                0.,
+                                marker_colour,
+                            )
+                            .debug_selector(move || format!("project-rail-item-pill:{ix}")),
                         )
                     })
                     .child(avatar)
@@ -298,7 +296,6 @@ impl Sidebar {
                                 }),
                         )
                     })
-                    .hover(move |s| s.bg(element_hover))
                     .tooltip(Tooltip::text(tooltip))
                     // Through the handle rather than `cx.listener`: this closure is
                     // rebuilt on every frame the menu asks for a trigger, and a
@@ -444,7 +441,8 @@ mod menu_tests {
             .debug_bounds("project-rail")
             .expect("the rail must be drawn");
         assert_eq!(
-            avatar.size.width, rail.size.width,
+            avatar.size.width,
+            rail.size.width - gpui::px(1.),
             "the row must span the rail: {avatar:?} inside {rail:?}"
         );
         assert_eq!(
@@ -935,7 +933,8 @@ mod badge_tests {
         );
     }
 
-    /// `Indicator::dot` is `w_1p5 h_1p5`; the rail's own 6px square duplicated it.
+    /// `Indicator::dot` is the design's 7px status dot; the rail's own square
+    /// duplicated it.
     #[gpui::test]
     async fn the_reindex_dot_is_the_indicator_dot(cx: &mut TestAppContext) {
         let (TwoProjects { sidebar, .. }, cx) = two_projects(cx).await;
@@ -948,7 +947,7 @@ mod badge_tests {
             .debug_bounds("project-rail-item-reindex-dot:0")
             .expect("the dot is drawn");
         let rem_size = cx.update(|window, _| window.rem_size());
-        let indicator_edge = rems(0.375).to_pixels(rem_size);
+        let indicator_edge = ui::rems_from_px(7.).to_pixels(rem_size);
         assert!(
             within_a_device_pixel(dot.size.width, indicator_edge),
             "{dot:?}"
@@ -981,7 +980,7 @@ mod badge_tests {
         );
         assert!(badge_bounds.center().y < row.center().y, "badge on top");
         assert!(dot.center().y > row.center().y, "dot at the bottom");
-        assert_eq!(row.size.width, crate::rail::RAIL_WIDTH);
+        assert_eq!(row.size.width, crate::rail::RAIL_INNER_WIDTH);
     }
 
     #[gpui::test]
@@ -1040,5 +1039,61 @@ mod badge_tests {
         });
         redraw(cx);
         assert!(cx.debug_bounds(badge(active)).is_none());
+    }
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use crate::rail_test_support::{TwoProjects, two_projects};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    /// Counts the tooltips built from now on. GPUI builds a tooltip only once
+    /// the pointer has rested on its element's hitbox for the show delay, so a
+    /// new `ui::Tooltip` is the proof the element is hovered at all.
+    fn count_tooltips(cx: &mut VisualTestContext) -> (Rc<Cell<usize>>, gpui::Subscription) {
+        let built = Rc::new(Cell::new(0));
+        let subscription = cx.update(|_, cx| {
+            let built = built.clone();
+            cx.observe_new::<ui::Tooltip>(move |_, _, _| built.set(built.get() + 1))
+        });
+        (built, subscription)
+    }
+
+    fn rest_on(selector: &'static str, cx: &mut VisualTestContext) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("the rail must draw {selector}"));
+        // Two moves, as a hand makes: the first enters the window, the second
+        // lands inside the element.
+        cx.simulate_mouse_move(bounds.origin, None, Modifiers::none());
+        cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn resting_on_a_rail_project_shows_its_tooltip(cx: &mut TestAppContext) {
+        let (TwoProjects { .. }, cx) = two_projects(cx).await;
+        let (built, _subscription) = count_tooltips(cx);
+        rest_on("project-rail-item:0", cx);
+        assert!(
+            built.get() > 0,
+            "no tooltip for the project under the pointer"
+        );
+    }
+
+    #[gpui::test]
+    async fn resting_on_a_rail_button_shows_its_tooltip(cx: &mut TestAppContext) {
+        let (TwoProjects { .. }, cx) = two_projects(cx).await;
+        let (built, _subscription) = count_tooltips(cx);
+        rest_on("ICON-Sparkle", cx);
+        assert!(
+            built.get() > 0,
+            "no tooltip for the button under the pointer"
+        );
     }
 }

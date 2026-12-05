@@ -213,7 +213,11 @@ impl LanguageServerHealthStatus {
 }
 
 impl LanguageServerState {
-    fn fill_menu(&self, mut menu: ContextMenu, cx: &mut Context<Self>) -> ContextMenu {
+    fn fill_menu(&self, menu: ContextMenu, cx: &mut Context<Self>) -> ContextMenu {
+        let mut menu = menu
+            .min_width(rems_from_px(230.).into())
+            .row_height(28.)
+            .reserve_check_column(true);
         let lsp_logs = cx
             .try_global::<GlobalLogStore>()
             .map(|lsp_logs| lsp_logs.0.clone());
@@ -253,7 +257,7 @@ impl LanguageServerState {
 
                 let restart = *restart;
 
-                let button = ContextMenuEntry::new(label).handler({
+                let button = ContextMenuEntry::new(label).destructive(!restart).handler({
                     let state = cx.entity();
                     move |_, cx| {
                         let lsp_store = state.read(cx).lsp_store.clone();
@@ -353,7 +357,10 @@ impl LanguageServerState {
                     let process_memory_cache = process_memory_cache.clone();
 
                     move |menu, _window, _cx| {
-                        let mut submenu = menu;
+                        let mut submenu = menu
+                            .min_width(rems_from_px(180.).into())
+                            .row_height(28.)
+                            .reserve_check_column(true);
 
                         if let Some(ref message) = message {
                             let workspace_for_message = workspace.clone();
@@ -523,21 +530,23 @@ impl LanguageServerState {
                             let lsp_store_for_stop = lsp_store.clone();
                             let server_selector_for_stop = server_selector.clone();
 
-                            submenu = submenu.entry("Stop Server", None, move |_window, cx| {
-                                lsp_store_for_stop
-                                    .update(cx, |lsp_store, cx| {
-                                        lsp_store
-                                            .stop_language_servers_for_buffers(
-                                                Vec::new(),
-                                                HashSet::from_iter([
-                                                    server_selector_for_stop.clone()
-                                                ]),
-                                                cx,
-                                            )
-                                            .detach_and_log_err(cx);
-                                    })
-                                    .ok();
-                            });
+                            submenu = submenu
+                                .entry("Stop Server", None, move |_window, cx| {
+                                    lsp_store_for_stop
+                                        .update(cx, |lsp_store, cx| {
+                                            lsp_store
+                                                .stop_language_servers_for_buffers(
+                                                    Vec::new(),
+                                                    HashSet::from_iter([
+                                                        server_selector_for_stop.clone()
+                                                    ]),
+                                                    cx,
+                                                )
+                                                .detach_and_log_err(cx);
+                                        })
+                                        .ok();
+                                })
+                                .destructive_entry();
                         }
 
                         submenu = submenu.separator().custom_row({

@@ -13,9 +13,9 @@ use editor::{Editor, EditorElement, EditorStyle};
 use extension_host::{ExtensionManifest, ExtensionOperation, ExtensionStore};
 use fuzzy::{StringMatchCandidate, match_strings};
 use gpui::{
-    Action, Anchor, App, ClipboardItem, Context, Entity, EventEmitter, Focusable,
-    InteractiveElement, KeyContext, ParentElement, Point, Render, Styled, Task, TextStyle,
-    UniformListScrollHandle, WeakEntity, Window, actions, point, uniform_list,
+    Anchor, App, ClipboardItem, Context, Entity, EventEmitter, Focusable, InteractiveElement,
+    KeyContext, ParentElement, Point, Render, Styled, Task, TextStyle, UniformListScrollHandle,
+    WeakEntity, Window, actions, point, uniform_list,
 };
 use num_format::{Locale, ToFormattedString};
 use project::DirectoryLister;
@@ -176,6 +176,13 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
+/// Zode ships two fixed themes, so an extension that offers nothing else has
+/// nothing to install. (The extension tooling requires a theme extension to
+/// provide only themes.)
+fn provides_only_themes(provides: &BTreeSet<ExtensionProvides>) -> bool {
+    provides.len() == 1 && provides.contains(&ExtensionProvides::Themes)
+}
+
 fn extension_provides_label(provides: ExtensionProvides) -> &'static str {
     match provides {
         ExtensionProvides::Themes => "Themes",
@@ -330,26 +337,13 @@ impl ExtensionsPage {
     ) -> Entity<Self> {
         cx.new(|cx| {
             let store = ExtensionStore::global(cx);
-            let workspace_handle = workspace.weak_handle();
             let subscriptions = [
                 cx.observe(&store, |_: &mut Self, _, cx| cx.notify()),
-                cx.subscribe_in(
-                    &store,
-                    window,
-                    move |this, _, event, window, cx| match event {
-                        extension_host::Event::ExtensionsUpdated => {
-                            this.fetch_extensions_debounced(None, cx)
-                        }
-                        extension_host::Event::ExtensionInstalled(extension_id) => this
-                            .on_extension_installed(
-                                workspace_handle.clone(),
-                                extension_id,
-                                window,
-                                cx,
-                            ),
-                        _ => {}
-                    },
-                ),
+                cx.subscribe_in(&store, window, move |this, _, event, _window, cx| {
+                    if let extension_host::Event::ExtensionsUpdated = event {
+                        this.fetch_extensions_debounced(None, cx)
+                    }
+                }),
             ];
 
             let query_editor = cx.new(|cx| {
@@ -389,38 +383,6 @@ impl ExtensionsPage {
             );
             this
         })
-    }
-
-    fn on_extension_installed(
-        &mut self,
-        workspace: WeakEntity<Workspace>,
-        extension_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let extension_store = ExtensionStore::global(cx).read(cx);
-        let themes = extension_store
-            .extension_themes(extension_id)
-            .map(|name| name.to_string())
-            .collect::<Vec<_>>();
-        if !themes.is_empty() {
-            workspace
-                .update(cx, |_workspace, cx| {
-                    window.dispatch_action(
-                        zode_actions::theme_selector::Toggle {
-                            themes_filter: Some(themes),
-                        }
-                        .boxed_clone(),
-                        cx,
-                    );
-                })
-                .ok();
-            return;
-        }
-
-        // No icon-theme prompt: the file icons are fixed in this build, so an
-        // extension that ships one has nothing to offer here. Its colour themes,
-        // above, still apply.
     }
 
     /// Returns whether a dev extension currently exists for the extension with the given ID.
@@ -464,6 +426,7 @@ impl ExtensionsPage {
                         matches!(status, ExtensionStatus::NotInstalled)
                     }
                 })
+                .filter(|(_, extension)| !provides_only_themes(&extension.manifest.provides))
                 .filter(|(_, extension)| match self.provides_filter {
                     Some(provides) => extension.manifest.provides.contains(&provides),
                     None => true,
@@ -476,6 +439,7 @@ impl ExtensionsPage {
             self.dev_extension_entries
                 .iter()
                 .enumerate()
+                .filter(|(_, manifest)| !provides_only_themes(&manifest.provides()))
                 .filter(|(_, manifest)| match self.provides_filter {
                     Some(provides) => manifest.provides().contains(&provides),
                     None => true,
@@ -1728,7 +1692,8 @@ impl Render for ExtensionsPage {
                     .children(ExtensionProvides::iter().filter_map(|provides| {
                         match provides {
                             ExtensionProvides::SlashCommands
-                            | ExtensionProvides::IndexedDocsProviders => return None,
+                            | ExtensionProvides::IndexedDocsProviders
+                            | ExtensionProvides::Themes => return None,
                             _ => {}
                         }
 

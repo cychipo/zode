@@ -1,9 +1,12 @@
+mod footer_bar;
 mod head;
 pub mod highlighted_match_with_paths;
 pub mod popover_menu;
+mod search_input_row;
 
 use anyhow::Result;
 
+pub use footer_bar::footer_bar;
 use gpui::{
     Action, AnyElement, App, Bounds, ClickEvent, Context, DismissEvent, EventEmitter, FocusHandle,
     Focusable, Length, ListSizingBehavior, ListState, MouseButton, MouseUpEvent, Pixels, Render,
@@ -12,16 +15,18 @@ use gpui::{
 };
 use head::Head;
 use schemars::JsonSchema;
+pub use search_input_row::SearchInputRow;
 use serde::Deserialize;
 use std::{
     cell::Cell, cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc, time::Duration,
 };
 use theme_settings::ThemeSettings;
 use ui::{
-    Color, Divider, DocumentationAside, DocumentationSide, Label, ListItem, ListItemSpacing,
-    ScrollAxes, Scrollbars, WithScrollbar, prelude::*, utils::WithRemSize, v_flex,
+    Color, Divider, DocumentationAside, DocumentationSide, ElevationIndex, Label, ListItem,
+    ListItemSpacing, ScrollAxes, Scrollbars, WithScrollbar, prelude::*, utils::WithRemSize, v_flex,
 };
-use ui_input::{ErasedEditor, ErasedEditorEvent};
+pub use ui_input::ErasedEditor;
+use ui_input::ErasedEditorEvent;
 use workspace::{ModalView, item::Settings};
 use zode_actions::editor::{MoveDown, MoveUp};
 
@@ -194,6 +199,22 @@ pub trait PickerDelegate: Sized + 'static {
         PickerEditorPosition::default()
     }
 
+    /// How tall the row holding the query editor is, in pixels at the design's 16px
+    /// UI font; the row grows with the UI font from there.
+    fn editor_row_height(&self) -> Pixels {
+        px(36.)
+    }
+
+    /// Space above the first row and below the last, in design pixels.
+    fn list_padding(&self) -> Pixels {
+        px(4.)
+    }
+
+    /// The corner radius of the modal the picker is drawn in.
+    fn modal_corner_radius(&self) -> Pixels {
+        ElevationIndex::ModalSurface.corner_radius()
+    }
+
     fn render_editor(
         &self,
         editor: &Arc<dyn ErasedEditor>,
@@ -209,7 +230,8 @@ pub trait PickerDelegate: Sized + 'static {
                 h_flex()
                     .overflow_hidden()
                     .flex_none()
-                    .h_9()
+                    .debug_selector(|| "picker-editor-row".into())
+                    .h(rems_from_px(self.editor_row_height().as_f32()))
                     .px_2p5()
                     .child(editor.render(window, cx)),
             )
@@ -838,7 +860,7 @@ impl<D: PickerDelegate> Picker<D> {
                 el.with_width_from_item(Some(widest_item))
             })
             .flex_grow()
-            .py_1()
+            .py(rems_from_px(self.delegate.list_padding().as_f32()))
             .track_scroll(&scroll_handle)
             .into_any_element(),
             ElementContainer::List(state) => list(
@@ -872,6 +894,7 @@ mod tests {
     use std::cell::Cell;
 
     struct TestDelegate {
+        editor_row_height: Option<Pixels>,
         items: Vec<bool>,
         selected_index: usize,
         confirmed_index: Rc<Cell<Option<usize>>>,
@@ -880,6 +903,7 @@ mod tests {
     impl TestDelegate {
         fn new(items: Vec<bool>) -> Self {
             Self {
+                editor_row_height: None,
                 items,
                 selected_index: 0,
                 confirmed_index: Rc::new(Cell::new(None)),
@@ -896,6 +920,10 @@ mod tests {
 
         fn selected_index(&self) -> usize {
             self.selected_index
+        }
+
+        fn editor_row_height(&self) -> Pixels {
+            self.editor_row_height.unwrap_or(px(36.))
         }
 
         fn set_selected_index(
@@ -1032,6 +1060,84 @@ mod tests {
             );
         });
     }
+
+    fn editor_row_height_at(
+        delegate: TestDelegate,
+        rem_size: Pixels,
+        cx: &mut TestAppContext,
+    ) -> Pixels {
+        init_test(cx);
+        let (_picker, cx) =
+            cx.add_window_view(|window, cx| Picker::uniform_list(delegate, window, cx));
+        cx.update(|window, _| window.set_rem_size(rem_size));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.debug_bounds("picker-editor-row")
+            .expect("a picker with an editor draws its editor row")
+            .size
+            .height
+    }
+
+    fn editor_row_height_of(delegate: TestDelegate, cx: &mut TestAppContext) -> Pixels {
+        editor_row_height_at(delegate, px(16.), cx)
+    }
+
+    #[gpui::test]
+    async fn the_editor_row_takes_the_height_its_delegate_asks_for(cx: &mut TestAppContext) {
+        let mut tall = TestDelegate::new(vec![true]);
+        tall.editor_row_height = Some(px(48.));
+        assert_eq!(editor_row_height_of(tall, cx), px(48.));
+    }
+
+    #[gpui::test]
+    async fn the_editor_row_defaults_to_a_compact_36(cx: &mut TestAppContext) {
+        assert_eq!(
+            editor_row_height_of(TestDelegate::new(vec![true]), cx),
+            px(36.)
+        );
+    }
+
+    /// The row holds text that scales with the UI font, so its height, asked for in
+    /// the design's pixels at a 16px font, scales with it.
+    #[gpui::test]
+    async fn the_editor_row_grows_with_the_ui_font_size(cx: &mut TestAppContext) {
+        let mut tall = TestDelegate::new(vec![true]);
+        tall.editor_row_height = Some(px(48.));
+        assert_eq!(editor_row_height_at(tall, px(20.), cx), px(60.));
+        assert_eq!(
+            editor_row_height_at(TestDelegate::new(vec![true]), px(20.), cx),
+            px(45.)
+        );
+    }
+
+    #[gpui::test]
+    async fn a_modal_picker_is_rounded_like_a_modal_unless_its_delegate_says_otherwise(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let delegate = TestDelegate::new(vec![true]);
+        assert_eq!(delegate.modal_corner_radius(), px(14.));
+    }
+
+    #[gpui::test]
+    fn the_footer_bar_is_the_editor_fill_under_a_hairline_with_inner_corners(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        cx.update(|cx| {
+            let colors = cx.theme().colors().clone();
+            let mut bar = footer_bar(px(14.), cx);
+            let style = bar.style();
+            assert_eq!(style.border_color, Some(colors.border));
+            assert_eq!(style.background, Some(colors.editor_background.into()));
+            assert_eq!(
+                style.corner_radii.bottom_left,
+                Some(gpui::AbsoluteLength::Pixels(px(13.)))
+            );
+            assert_eq!(style.corner_radii.top_left, None);
+        });
+    }
 }
 
 impl<D: PickerDelegate> EventEmitter<DismissEvent> for Picker<D> {}
@@ -1069,7 +1175,10 @@ impl<D: PickerDelegate> Render for Picker<D> {
             // as a part of a modal rather than the entire modal.
             //
             // We should revisit how the `Picker` is styled to make it more composable.
-            .when(self.is_modal, |this| this.elevation_3(cx))
+            .when(self.is_modal, |this| {
+                this.elevation_3(cx)
+                    .rounded(self.delegate.modal_corner_radius())
+            })
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::editor_move_down))

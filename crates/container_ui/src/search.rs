@@ -18,6 +18,8 @@ use ui_input::{ErasedEditorEvent, InputField};
 
 use crate::container_panel::{ContainerPanel, ListState};
 
+const SEARCH_BAR_HEIGHT: f32 = 50.;
+
 /// The rows an engine last answered with, and what narrowing them costs.
 ///
 /// The panel narrows the list on every frame it draws, and a row that is busy
@@ -228,13 +230,16 @@ impl ContainerPanel {
             );
         }
         h_flex()
-            .p_1p5()
+            .flex_none()
+            .h(px(SEARCH_BAR_HEIGHT))
+            .px(px(12.))
+            .items_center()
             .border_b_1()
             .border_color(cx.theme().colors().border)
             .on_action(
                 cx.listener(|this, _: &menu::Cancel, window, cx| this.clear_search(window, cx)),
             )
-            .gap_1p5()
+            .gap(px(8.))
             .child(div().flex_1().child(input))
             .children(self.render_quick_filters(cx))
             .into_any_element()

@@ -1,4 +1,7 @@
+mod output_document;
+
 use anyhow::Context as _;
+pub(crate) use output_document::{OutputTone, output_header, output_highlights};
 
 use git::repository::{Remote, RemoteCommandOutput};
 use gpui::{Context, Entity};
@@ -168,10 +171,103 @@ pub fn format_output(action: &RemoteAction, output: RemoteCommandOutput) -> Succ
     }
 }
 
+/// The quiet line under a fetch toast: which branch moved and how many refs are new. `None` when
+/// the log has nothing of either, so the toast stays one line.
+pub fn sync_detail(stderr: &str) -> Option<String> {
+    let mut updated = Vec::new();
+    let mut new_branches = 0usize;
+    let mut new_tags = 0usize;
+
+    for line in stderr.lines() {
+        let Some((source_part, destination)) = line.split_once("->") else {
+            continue;
+        };
+        if line.contains("[new branch]") {
+            new_branches += 1;
+        } else if line.contains("[new tag]") {
+            new_tags += 1;
+        } else if source_part.contains("..") {
+            // `abc1234..def5678  main  -> origin/main`, or `+ abc...def` for a forced update.
+            let source = source_part.split_whitespace().last();
+            let destination = destination.split_whitespace().next();
+            if let (Some(source), Some(destination)) = (source, destination) {
+                updated.push(format!("{source} ← {destination}"));
+            }
+        }
+    }
+
+    let mut parts = Vec::new();
+    match updated.len() {
+        0 => {}
+        1 => parts.push(updated.remove(0)),
+        count => parts.push(format!("{count} refs updated")),
+    }
+    let plural = |count: usize, singular: &str, plural: &str| match count {
+        1 => format!("1 new {singular}"),
+        count => format!("{count} new {plural}"),
+    };
+    if new_branches > 0 {
+        parts.push(plural(new_branches, "branch", "branches"));
+    }
+    if new_tags > 0 {
+        parts.push(plural(new_tags, "tag", "tags"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use indoc::indoc;
+
+    #[test]
+    fn the_fetch_detail_names_the_moved_branch_and_counts_new_refs() {
+        let stderr = indoc! {"
+            From github.com:foo/bar
+             * [new branch]      feature-a -> origin/feature-a
+             * [new branch]      feature-b -> origin/feature-b
+               abc1234..def5678  main      -> origin/main
+        "};
+
+        assert_eq!(
+            sync_detail(stderr).as_deref(),
+            Some("main ← origin/main · 2 new branches")
+        );
+    }
+
+    #[test]
+    fn the_fetch_detail_handles_each_kind_of_news_alone() {
+        assert_eq!(
+            sync_detail(" * [new branch]      x -> origin/x\n").as_deref(),
+            Some("1 new branch")
+        );
+        assert_eq!(
+            sync_detail("   abc1234..def5678  main -> origin/main\n").as_deref(),
+            Some("main ← origin/main")
+        );
+        assert_eq!(
+            sync_detail(" + abc1234...def5678 main -> origin/main  (forced update)\n").as_deref(),
+            Some("main ← origin/main")
+        );
+        assert_eq!(
+            sync_detail(" * [new tag]         v1 -> v1\n").as_deref(),
+            Some("1 new tag")
+        );
+        assert_eq!(
+            sync_detail(
+                "   abc1234..def5678  main -> origin/main\n   1111111..2222222  dev -> origin/dev\n"
+            )
+            .as_deref(),
+            Some("2 refs updated")
+        );
+    }
+
+    #[test]
+    fn the_fetch_detail_is_absent_when_there_is_no_news() {
+        assert_eq!(sync_detail(""), None);
+        assert_eq!(sync_detail("From github.com:foo/bar\n"), None);
+        assert_eq!(sync_detail("fatal: unrelated output\n"), None);
+    }
 
     #[test]
     fn test_push_new_branch_pull_request() {
@@ -194,6 +290,7 @@ mod tests {
                  * [new branch]      test -> test
                 "}
             .to_string(),
+            ..Default::default()
         };
 
         let msg = format_output(&action, output);
@@ -226,8 +323,9 @@ mod tests {
                 To example.com:test/test.git
                  * [new branch]      test -> test
                 "}
-            .to_string()
-            };
+            .to_string(),
+            ..Default::default()
+        };
 
         let msg = format_output(&action, output);
 
@@ -267,6 +365,7 @@ mod tests {
                     + 80bd3c83be...e03d499d2e test -> test
                 "}
             .to_string(),
+            ..Default::default()
         };
 
         let msg = format_output(&action, output);
@@ -277,6 +376,30 @@ mod tests {
         } else {
             panic!("Expected PushPrLink variant");
         }
+    }
+
+    #[test]
+    fn a_toast_with_nothing_to_report_shows_a_check_and_one_with_news_a_branch() {
+        let output = || RemoteCommandOutput {
+            stdout: String::new(),
+            stderr: String::new(),
+            ..Default::default()
+        };
+        assert_eq!(
+            toast_icon(&SuccessStyle::Toast),
+            (IconName::Check, Color::Success)
+        );
+        assert_eq!(
+            toast_icon(&SuccessStyle::ToastWithLog { output: output() }),
+            (IconName::GitBranch, Color::Accent)
+        );
+        assert_eq!(
+            toast_icon(&SuccessStyle::PushPrLink {
+                text: String::new(),
+                link: String::new()
+            }),
+            (IconName::GitBranch, Color::Accent)
+        );
     }
 
     #[test]
@@ -296,6 +419,7 @@ mod tests {
                 ",
             }
             .to_string(),
+            ..Default::default()
         };
 
         let msg = format_output(&action, output);
@@ -311,56 +435,70 @@ mod tests {
     }
 }
 
+/// The glyph and colour a result's toast carries: a check in the success colour when there was
+/// nothing to do, the branch glyph in the accent when something moved.
+fn toast_icon(style: &SuccessStyle) -> (IconName, Color) {
+    match style {
+        SuccessStyle::Toast => (IconName::Check, Color::Success),
+        SuccessStyle::ToastWithLog { .. } | SuccessStyle::PushPrLink { .. } => {
+            (IconName::GitBranch, Color::Accent)
+        }
+    }
+}
+
 /// Raises the status toast that reports what a fetch, pull or push actually
 /// did. Shared by the git panel and the branch panel so the two never disagree
-/// about how a push result reads.
+/// about how a push result reads. `repository_name` is the repository the command ran in, which
+/// may no longer be the active one by the time it finishes; `None` leaves the name out of the log.
 pub(crate) fn show_remote_output<T: 'static>(
     workspace: Entity<Workspace>,
     action: RemoteAction,
     info: RemoteCommandOutput,
+    repository_name: Option<SharedString>,
     cx: &mut Context<T>,
 ) {
     workspace.update(cx, |workspace, cx| {
         let SuccessMessage { message, style } = format_output(&action, info);
         let workspace_weak = cx.weak_entity();
         let operation = action.name();
-
+        let detail = match (&action, &style) {
+            (RemoteAction::Fetch(_), SuccessStyle::ToastWithLog { output }) => {
+                sync_detail(&output.stderr)
+            }
+            _ => None,
+        };
         let status_toast = StatusToast::new(
             message,
             cx,
             move |this: StatusToast, _cx: &mut Context<StatusToast>| -> StatusToast {
                 use SuccessStyle::*;
+                let (icon_name, icon_color) = toast_icon(&style);
+                let this = this.icon(Icon::new(icon_name).size(IconSize::Small).color(icon_color));
+                let this = match detail {
+                    Some(detail) => this.subtitle(detail),
+                    None => this,
+                };
                 match style {
-                    Toast => this.icon(
-                        Icon::new(IconName::GitBranch)
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
-                    ),
-                    ToastWithLog { output } => this
-                        .icon(
-                            Icon::new(IconName::GitBranch)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .action("View Log", move |window, cx| {
-                            let output = output.clone();
-                            let output =
-                                format!("stdout:\n{}\nstderr:\n{}", output.stdout, output.stderr);
-                            workspace_weak
-                                .update(cx, move |workspace, cx| {
-                                    crate::git_panel::open_output(
-                                        operation, workspace, &output, window, cx,
-                                    )
-                                })
-                                .ok();
-                        }),
-                    PushPrLink { text, link } => this
-                        .icon(
-                            Icon::new(IconName::GitBranch)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .action(text, move |_, cx: &mut gpui::App| cx.open_url(&link)),
+                    Toast => this,
+                    ToastWithLog { output } => this.action("View Log", move |window, cx| {
+                        let header = output_header(
+                            operation,
+                            repository_name.as_ref().map(SharedString::as_str),
+                            &output,
+                        );
+                        let body =
+                            format!("stdout:\n{}\nstderr:\n{}", output.stdout, output.stderr);
+                        workspace_weak
+                            .update(cx, move |workspace, cx| {
+                                crate::git_panel::open_output(
+                                    operation, header, workspace, &body, window, cx,
+                                )
+                            })
+                            .ok();
+                    }),
+                    PushPrLink { text, link } => {
+                        this.action(text, move |_, cx: &mut gpui::App| cx.open_url(&link))
+                    }
                 }
                 .dismiss_button(true)
             },

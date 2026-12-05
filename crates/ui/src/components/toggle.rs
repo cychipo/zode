@@ -1,3 +1,4 @@
+use crate::design_metrics::switch as metrics;
 use gpui::{
     AnyElement, AnyView, ClickEvent, ElementId, Hsla, IntoElement, KeybindingKeystroke, Keystroke,
     Styled, Window, div, hsla, prelude::*,
@@ -294,29 +295,64 @@ pub enum SwitchColor {
     Custom(Hsla),
 }
 
+/// What a switch draws: the track, its rim, and the knob.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SwitchPalette {
+    pub track: Hsla,
+    pub border: Hsla,
+    pub knob: Hsla,
+}
+
 impl SwitchColor {
-    fn get_colors(&self, is_on: bool, cx: &App) -> (Hsla, Hsla) {
+    pub(crate) fn palette(&self, is_on: bool, cx: &App) -> SwitchPalette {
+        let colors = cx.theme().colors();
         if !is_on {
-            return (
-                cx.theme().colors().element_disabled,
-                cx.theme().colors().border,
-            );
+            return SwitchPalette {
+                track: colors.element_disabled,
+                border: colors.border_selected,
+                knob: colors.text_muted,
+            };
         }
 
         match self {
-            // Deliberately the brand colour itself rather than `Color::Accent`. Both
-            // are orange by default, but `Color::Accent` reads the theme's
-            // `text_accent`, which a user may override for the sake of links and
-            // hints; a switch being on is a fact about the app and should not move
-            // with them.
-            //
-            // The solid brand fill, the logo's orange, so a switch that is on
-            // reads at a glance; its thumb turns white on it (see `Switch::render`).
-            SwitchColor::Accent => {
-                let solid = crate::brand_solid(cx);
-                (solid, solid)
-            }
-            SwitchColor::Custom(color) => (*color, color.opacity(0.6)),
+            // The design's neutral "on": a strong-border track with a bright knob.
+            // Deliberately not `Color::Accent`, which reads the theme's
+            // `text_accent` -- a switch being on is a fact about the app and should
+            // not move with the colour a user gives their links.
+            SwitchColor::Accent => SwitchPalette {
+                track: colors.border_focused,
+                border: crate::brand_toggle_on_border(cx),
+                knob: crate::brand_toggle_on_knob(cx),
+            },
+            SwitchColor::Custom(color) => SwitchPalette {
+                track: *color,
+                border: color.opacity(0.6),
+                knob: colors.text,
+            },
+        }
+    }
+}
+
+/// The size of a [`Switch`].
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
+pub enum SwitchSize {
+    /// 38 x 22 with a 16px knob.
+    #[default]
+    Default,
+    /// 30 x 18 with a 12px knob.
+    Small,
+}
+
+impl SwitchSize {
+    /// The track's width, height and knob diameter, in pixels.
+    pub(crate) fn dimensions(self) -> (f32, f32, f32) {
+        match self {
+            SwitchSize::Default => (metrics::WIDTH, metrics::HEIGHT, metrics::KNOB),
+            SwitchSize::Small => (
+                metrics::SMALL_WIDTH,
+                metrics::SMALL_HEIGHT,
+                metrics::SMALL_KNOB,
+            ),
         }
     }
 }
@@ -364,6 +400,7 @@ pub struct Switch {
     full_width: bool,
     key_binding: Option<KeyBinding>,
     color: SwitchColor,
+    size: SwitchSize,
     tab_index: Option<isize>,
 }
 
@@ -381,6 +418,7 @@ impl Switch {
             full_width: false,
             key_binding: None,
             color: SwitchColor::default(),
+            size: SwitchSize::default(),
             tab_index: None,
         }
     }
@@ -388,6 +426,12 @@ impl Switch {
     /// Sets the color of the switch using the specified [`SwitchColor`].
     pub fn color(mut self, color: SwitchColor) -> Self {
         self.color = color;
+        self
+    }
+
+    /// Sets the size of the switch.
+    pub fn size(mut self, size: SwitchSize) -> Self {
+        self.size = size;
         self
     }
 
@@ -448,25 +492,16 @@ impl RenderOnce for Switch {
         let adjust_ratio = if is_light(cx) { 1.5 } else { 1.0 };
 
         let base_color = cx.theme().colors().text;
-        // White on the solid orange track; the text colour on the off track.
-        let thumb_color = if is_on && self.color == SwitchColor::Accent {
-            gpui::white()
-        } else {
-            base_color
-        };
-        let (bg_color, border_color) = self.color.get_colors(is_on, cx);
+        let palette = self.color.palette(is_on, cx);
+        let (track_width, track_height, knob_size) = self.size.dimensions();
 
         let bg_hover_color = if is_on {
-            bg_color.blend(base_color.opacity(0.16 * adjust_ratio))
+            palette.track.blend(base_color.opacity(0.16 * adjust_ratio))
         } else {
-            bg_color.blend(base_color.opacity(0.05 * adjust_ratio))
+            palette.track.blend(base_color.opacity(0.05 * adjust_ratio))
         };
 
-        let thumb_opacity = match (is_on, self.disabled) {
-            (_, true) => 0.2,
-            (true, false) => 1.0,
-            (false, false) => 0.5,
-        };
+        let knob_opacity = if self.disabled { 0.4 } else { 1.0 };
 
         let group_id = format!("switch_group_{:?}", self.id);
         let label = self.label;
@@ -494,8 +529,8 @@ impl RenderOnce for Switch {
             )
             .child(
                 h_flex()
-                    .w(DynamicSpacing::Base32.rems(cx))
-                    .h(DynamicSpacing::Base20.rems(cx))
+                    .w(rems_from_px(track_width))
+                    .h(rems_from_px(track_height))
                     .group(group_id.clone())
                     .child(
                         h_flex()
@@ -503,19 +538,25 @@ impl RenderOnce for Switch {
                             .when(!is_on, |off| off.justify_start())
                             .size_full()
                             .rounded_full()
-                            .px(DynamicSpacing::Base02.px(cx))
-                            .bg(bg_color)
+                            .px(px(2.))
+                            .bg(palette.track)
                             .when(!self.disabled, |this| {
                                 this.group_hover(group_id.clone(), |el| el.bg(bg_hover_color))
                             })
                             .border_1()
-                            .border_color(border_color)
+                            .border_color(palette.border)
                             .child(
                                 div()
-                                    .size(DynamicSpacing::Base12.rems(cx))
+                                    .size(rems_from_px(knob_size))
                                     .rounded_full()
-                                    .bg(thumb_color)
-                                    .opacity(thumb_opacity),
+                                    .bg(palette.knob)
+                                    .shadow(vec![gpui::BoxShadow {
+                                        color: gpui::black().opacity(0.5),
+                                        offset: gpui::point(px(0.), px(1.)),
+                                        blur_radius: px(3.),
+                                        spread_radius: px(0.),
+                                    }])
+                                    .opacity(knob_opacity),
                             ),
                     ),
             );
@@ -993,6 +1034,25 @@ impl Component for Switch {
                         ],
                     ),
                     example_group_with_title(
+                        "Small",
+                        vec![
+                            single_example(
+                                "Off",
+                                Switch::new("switch_small_off", ToggleState::Unselected)
+                                    .size(SwitchSize::Small)
+                                    .on_click(|_, _, _cx| {})
+                                    .into_any_element(),
+                            ),
+                            single_example(
+                                "On",
+                                Switch::new("switch_small_on", ToggleState::Selected)
+                                    .size(SwitchSize::Small)
+                                    .on_click(|_, _, _cx| {})
+                                    .into_any_element(),
+                            ),
+                        ],
+                    ),
+                    example_group_with_title(
                         "Colors",
                         vec![
                             single_example(
@@ -1081,5 +1141,55 @@ impl Component for Switch {
                 ])
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use gpui::TestAppContext;
+    use theme::ActiveTheme;
+
+    use super::*;
+    use crate::styles::test_support::{APPEARANCES, use_appearance};
+
+    #[gpui::test]
+    fn a_switch_that_is_on_is_a_strong_track_with_a_bright_knob(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                let on = SwitchColor::Accent.palette(true, cx);
+                assert_eq!(
+                    on.track,
+                    cx.theme().colors().border_focused,
+                    "{appearance:?}"
+                );
+                assert_eq!(
+                    on.border,
+                    crate::brand_toggle_on_border(cx),
+                    "{appearance:?}"
+                );
+                assert_eq!(on.knob, crate::brand_toggle_on_knob(cx), "{appearance:?}");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn a_switch_that_is_off_is_raised_with_a_muted_knob(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                let colors = cx.theme().colors().clone();
+                let off = SwitchColor::Accent.palette(false, cx);
+                assert_eq!(off.track, colors.element_disabled, "{appearance:?}");
+                assert_eq!(off.border, colors.border_selected, "{appearance:?}");
+                assert_eq!(off.knob, colors.text_muted, "{appearance:?}");
+            });
+        }
+    }
+
+    #[test]
+    fn the_switch_sizes_are_the_designs() {
+        assert_eq!(SwitchSize::Default.dimensions(), (38., 22., 16.));
+        assert_eq!(SwitchSize::Small.dimensions(), (30., 18., 12.));
     }
 }

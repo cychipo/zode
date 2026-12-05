@@ -13,6 +13,9 @@ pub enum SplitButtonStyle {
     Filled,
     Outlined,
     Transparent,
+    /// Two buttons that carry their own borders, drawn side by side inside one
+    /// rounded container: the primary action of a surface, with its menu.
+    Joined,
 }
 
 pub enum SplitButtonKind {
@@ -67,6 +70,20 @@ impl RenderOnce for SplitButton {
             SplitButtonStyle::Filled | SplitButtonStyle::Outlined
         );
 
+        if self.style == SplitButtonStyle::Joined {
+            return h_flex()
+                .rounded(px(crate::design_metrics::button::MEDIUM_RADIUS))
+                .overflow_hidden()
+                .child(div().flex_grow().child(match self.left {
+                    SplitButtonKind::ButtonLike(button) => button.into_any_element(),
+                    SplitButtonKind::IconButton(icon) => icon.into_any_element(),
+                }))
+                // Both halves draw a one-pixel border, so the second steps back over
+                // the first's edge and the seam stays one pixel wide.
+                .child(div().ml_neg_px().child(self.right))
+                .into_any_element();
+        }
+
         h_flex()
             .when(is_filled_or_outlined, |this| {
                 this.rounded_sm()
@@ -96,5 +113,6 @@ impl RenderOnce for SplitButton {
                         spread_radius: px(0.),
                     }])
             })
+            .into_any_element()
     }
 }

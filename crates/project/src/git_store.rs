@@ -2315,10 +2315,7 @@ impl GitStore {
             })
             .await??;
 
-        Ok(proto::RemoteMessageResponse {
-            stdout: remote_output.stdout,
-            stderr: remote_output.stderr,
-        })
+        Ok(remote_message_response(remote_output))
     }
 
     async fn handle_push(
@@ -2363,10 +2360,7 @@ impl GitStore {
                 )
             })
             .await??;
-        Ok(proto::RemoteMessageResponse {
-            stdout: remote_output.stdout,
-            stderr: remote_output.stderr,
-        })
+        Ok(remote_message_response(remote_output))
     }
 
     async fn handle_pull(
@@ -2395,10 +2389,7 @@ impl GitStore {
             })
             .await??;
 
-        Ok(proto::RemoteMessageResponse {
-            stdout: remote_message.stdout,
-            stderr: remote_message.stderr,
-        })
+        Ok(remote_message_response(remote_message))
     }
 
     async fn handle_stage(
@@ -4032,6 +4023,25 @@ impl BufferGitState {
             Ok(())
         }));
     }
+}
+
+fn remote_message_response(output: RemoteCommandOutput) -> proto::RemoteMessageResponse {
+    let (exit_status, duration_ms) = output.run_to_proto();
+    proto::RemoteMessageResponse {
+        stdout: output.stdout,
+        stderr: output.stderr,
+        exit_status,
+        duration_ms,
+    }
+}
+
+fn remote_command_output(response: proto::RemoteMessageResponse) -> RemoteCommandOutput {
+    RemoteCommandOutput::from_proto(
+        response.stdout,
+        response.stderr,
+        response.exit_status,
+        response.duration_ms,
+    )
 }
 
 fn make_remote_delegate(
@@ -6065,10 +6075,7 @@ impl Repository {
                         })
                         .await?;
 
-                    Ok(RemoteCommandOutput {
-                        stdout: response.stdout,
-                        stderr: response.stderr,
-                    })
+                    Ok(remote_command_output(response))
                 }
             }
         })
@@ -6166,10 +6173,7 @@ impl Repository {
                             })
                             .await?;
 
-                        Ok(RemoteCommandOutput {
-                            stdout: response.stdout,
-                            stderr: response.stderr,
-                        })
+                        Ok(remote_command_output(response))
                     }
                 }
             },
@@ -6232,10 +6236,7 @@ impl Repository {
                         })
                         .await?;
 
-                    Ok(RemoteCommandOutput {
-                        stdout: response.stdout,
-                        stderr: response.stderr,
-                    })
+                    Ok(remote_command_output(response))
                 }
             }
         })
@@ -8248,6 +8249,7 @@ fn worktree_to_proto(worktree: &git::repository::Worktree) -> proto::Worktree {
         sha: worktree.sha.to_string(),
         is_main: worktree.is_main,
         is_bare: worktree.is_bare,
+        is_prunable: worktree.is_prunable,
     }
 }
 
@@ -8262,6 +8264,7 @@ fn proto_to_worktree(proto: &proto::Worktree) -> git::repository::Worktree {
         sha: proto.sha.clone().into(),
         is_main: proto.is_main,
         is_bare: proto.is_bare,
+        is_prunable: proto.is_prunable,
     }
 }
 
@@ -8616,5 +8619,45 @@ fn tracked_status_to_proto(code: StatusCode) -> i32 {
         StatusCode::TypeChanged => proto::GitStatus::TypeChanged as _,
         StatusCode::Copied => proto::GitStatus::Copied as _,
         StatusCode::Unmodified => proto::GitStatus::Unmodified as _,
+    }
+}
+
+#[cfg(test)]
+mod worktree_wire_tests {
+    use super::*;
+
+    fn worktree(is_prunable: bool) -> git::repository::Worktree {
+        git::repository::Worktree {
+            path: PathBuf::from("/repo-wt"),
+            ref_name: Some("refs/heads/feature".into()),
+            sha: "abc123".into(),
+            is_main: false,
+            is_bare: false,
+            is_prunable,
+        }
+    }
+
+    #[test]
+    fn a_prunable_worktree_survives_the_trip_over_rpc() {
+        for is_prunable in [true, false] {
+            let original = worktree(is_prunable);
+            let back = proto_to_worktree(&worktree_to_proto(&original));
+            assert_eq!(back.is_prunable, is_prunable);
+            assert_eq!(back.path, original.path);
+            assert_eq!(back.ref_name, original.ref_name);
+        }
+    }
+
+    #[test]
+    fn a_worktree_from_a_peer_without_the_field_is_not_prunable() {
+        let proto = proto::Worktree {
+            path: "/repo-wt".into(),
+            ref_name: String::new(),
+            sha: "abc123".into(),
+            is_main: false,
+            is_bare: false,
+            ..Default::default()
+        };
+        assert!(!proto_to_worktree(&proto).is_prunable);
     }
 }

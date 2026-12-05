@@ -1,4 +1,4 @@
-use gpui::{AnyView, DefiniteLength, Hsla};
+use gpui::{AnyElement, AnyView, DefiniteLength, Hsla, Pixels};
 
 use super::button_like::{ButtonCommon, ButtonLike, ButtonSize, ButtonStyle};
 use crate::traits::animation_ext::CommonAnimationExt;
@@ -28,6 +28,8 @@ pub struct IconButton {
     indicator_border_color: Option<Hsla>,
     alpha: Option<f32>,
     loading: bool,
+    fixed_size: Option<(Pixels, Pixels)>,
+    selected_marker: Option<Box<dyn FnOnce(&App) -> AnyElement>>,
 }
 
 impl IconButton {
@@ -45,6 +47,8 @@ impl IconButton {
             indicator_border_color: None,
             alpha: None,
             loading: false,
+            fixed_size: None,
+            selected_marker: None,
         };
         this.base.base = this.base.base.debug_selector(|| format!("ICON-{:?}", icon));
         this
@@ -73,6 +77,22 @@ impl IconButton {
     /// judgment, not this component's.
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
+        self
+    }
+
+    /// A square of exactly `edge` pixels with the given corner radius, whatever the
+    /// UI font size. For a column of buttons whose width is itself fixed in pixels.
+    pub fn fixed_size(mut self, edge: Pixels, radius: Pixels) -> Self {
+        self.fixed_size = Some((edge, radius));
+        self.base = self.base.radius(radius);
+        self
+    }
+
+    /// An element drawn over the button, positioned by the caller against the
+    /// button's own box, only while the button is selected. It takes no layout
+    /// space, so it can mark an edge the button does not reach.
+    pub fn selected_marker(mut self, marker: impl FnOnce(&App) -> AnyElement + 'static) -> Self {
+        self.selected_marker = Some(Box::new(marker));
         self
     }
 
@@ -215,21 +235,19 @@ impl RenderOnce for IconButton {
             .filter(|_| is_selected)
             .unwrap_or(self.icon);
 
-        // An icon on the brand's solid fill is white, whether the fill is the
-        // button's own style or the one it takes when selected.
+        // An icon on a style's own fill (primary, destructive) takes the colour that
+        // style puts there, whether the fill is the button's own style or the one it
+        // takes when selected.
         let effective_style = self
             .selected_style
             .filter(|_| is_selected)
             .unwrap_or(self.base.style);
-        let on_brand_fill = matches!(
-            effective_style,
-            ButtonStyle::Brand | ButtonStyle::Tinted(TintColor::Accent)
-        );
+        let style_foreground = effective_style.foreground(cx);
 
         let icon_color = if is_disabled {
             Color::Disabled
-        } else if on_brand_fill {
-            Color::Custom(crate::brand_on_solid(cx))
+        } else if let Some(foreground) = style_foreground {
+            Color::Custom(foreground)
         } else if let Some(selected_style) = self.selected_style.filter(|_| is_selected) {
             selected_style.into()
         } else if is_selected {
@@ -247,21 +265,40 @@ impl RenderOnce for IconButton {
         .size(self.icon_size)
         .color(icon_color);
 
-        self.base
-            .map(|this| match self.shape {
-                IconButtonShape::Square => {
-                    let size = self.icon_size.square(window, cx);
-                    this.width(size).height(size.into())
-                }
-                IconButtonShape::Wide => this,
-            })
-            .child(match (self.indicator, self.loading) {
-                (_, true) => icon_element.with_rotate_animation(2).into_any_element(),
-                (Some(indicator), false) => IconWithIndicator::new(icon_element, Some(indicator))
-                    .indicator_border_color(self.indicator_border_color)
-                    .into_any_element(),
-                (None, false) => icon_element.into_any_element(),
-            })
+        let mut base = self.base;
+        if is_selected && base.selected_style.is_none() {
+            base.selected_style = Some(ButtonStyle::Selected);
+        }
+        // The design's icon button is a square as tall as its row (28, or 24 when
+        // compact); the shape only decides whether that square follows the row's
+        // height or the icon's.
+        let row_height = base.size.rems();
+
+        let marker = self
+            .selected_marker
+            .filter(|_| is_selected)
+            .map(|marker| marker(cx));
+        let fixed_size = self.fixed_size;
+
+        base.map(|this| match (fixed_size, self.shape) {
+            (Some((edge, _)), _) => this.width(edge).height(edge.into()),
+            (None, IconButtonShape::Square) => {
+                let size = self.icon_size.square(window, cx);
+                this.width(size).height(size.into())
+            }
+            // A width the caller already set is theirs; only a button left to its
+            // defaults is squared to the row.
+            (None, IconButtonShape::Wide) if this.width.is_none() => this.width(row_height),
+            (None, IconButtonShape::Wide) => this,
+        })
+        .children(marker)
+        .child(match (self.indicator, self.loading) {
+            (_, true) => icon_element.with_rotate_animation(2).into_any_element(),
+            (Some(indicator), false) => IconWithIndicator::new(icon_element, Some(indicator))
+                .indicator_border_color(self.indicator_border_color)
+                .into_any_element(),
+            (None, false) => icon_element.into_any_element(),
+        })
     }
 }
 
@@ -314,6 +351,34 @@ impl Component for IconButton {
                                 IconButton::new("transparent", IconName::Check)
                                     .layer(ElevationIndex::Background)
                                     .style(ButtonStyle::Transparent)
+                                    .into_any_element(),
+                            ),
+                        ],
+                    ),
+                    example_group_with_title(
+                        "Icon Button States",
+                        vec![
+                            single_example(
+                                "Resting",
+                                IconButton::new("state_resting", IconName::Check)
+                                    .into_any_element(),
+                            ),
+                            single_example(
+                                "Selected",
+                                IconButton::new("state_selected", IconName::Check)
+                                    .toggle_state(true)
+                                    .into_any_element(),
+                            ),
+                            single_example(
+                                "Disabled",
+                                IconButton::new("state_disabled", IconName::Check)
+                                    .disabled(true)
+                                    .into_any_element(),
+                            ),
+                            single_example(
+                                "Compact 24",
+                                IconButton::new("state_compact", IconName::Check)
+                                    .size(ButtonSize::Compact)
                                     .into_any_element(),
                             ),
                         ],
@@ -429,5 +494,53 @@ impl Component for IconButton {
                 ])
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::styles::test_support::use_appearance;
+
+    struct Buttons;
+
+    impl Render for Buttons {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            h_flex()
+                .child(IconButton::new("asked", IconName::Check).width(px(20.)))
+                .child(IconButton::new("resting", IconName::Close))
+                .child(IconButton::new("compact", IconName::Plus).size(ButtonSize::Compact))
+        }
+    }
+
+    fn drawn_widths(cx: &mut TestAppContext) -> Vec<Pixels> {
+        cx.update(|cx| use_appearance(cx, theme::Appearance::Dark));
+        let (_, cx) = cx.add_window_view(|_, _| Buttons);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        ["ICON-Check", "ICON-Close", "ICON-Plus"]
+            .into_iter()
+            .map(|selector| {
+                cx.debug_bounds(selector)
+                    .unwrap_or_else(|| panic!("{selector} is drawn"))
+                    .size
+                    .width
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn a_width_the_caller_asked_for_survives_the_wide_shape(cx: &mut TestAppContext) {
+        let widths = drawn_widths(cx);
+        assert_eq!(widths[0], px(20.), "an explicit width is kept");
+    }
+
+    #[gpui::test]
+    fn a_wide_icon_button_with_no_width_is_a_square_as_tall_as_its_row(cx: &mut TestAppContext) {
+        let widths = drawn_widths(cx);
+        assert_eq!(widths[1], px(28.), "the default row is 28");
+        assert_eq!(widths[2], px(24.), "a compact row is 24");
     }
 }

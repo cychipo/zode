@@ -1989,6 +1989,17 @@ impl Terminal {
             .contains(TermMode::ALT_SCREEN)
     }
 
+    /// Whether the program has asked for pasted text to be bracketed, so that
+    /// text with line breaks in it reaches it as one paste rather than as
+    /// keystrokes. Read from the terminal itself, which stays current while
+    /// the view is not drawn.
+    pub fn accepts_bracketed_paste(&self) -> bool {
+        self.term
+            .lock_unfair()
+            .mode()
+            .contains(TermMode::BRACKETED_PASTE)
+    }
+
     pub fn toggle_vi_mode(&mut self) {
         self.events.push_back(InternalEvent::ToggleViMode);
     }

@@ -114,13 +114,19 @@ pub(crate) fn plan_session_deletion(
     other_live_worktrees: &[PathBuf],
 ) -> agent_ui::DeleteAll {
     let mut providers: HashMap<AgentKind, Arc<dyn SessionProvider>> = HashMap::new();
-    let scoped = sessions_in_checkout(index, worktree, other_live_worktrees).map(|session| {
-        let provider = providers
-            .entry(session.agent)
-            .or_insert_with(|| agent_sessions::provider_for(session.agent));
-        let deletion = provider.deletion(session);
-        (session, deletion)
-    });
+    let scoped =
+        sessions_in_checkout(index, worktree, other_live_worktrees).filter_map(|session| {
+            let provider = providers
+                .entry(session.agent)
+                .or_insert_with(|| agent_sessions::provider_for(session.agent));
+            // A conversation opened over several folders is not this checkout's
+            // alone, and removing the checkout does not take it.
+            if provider.spans_several_folders(session) {
+                return None;
+            }
+            let deletion = provider.deletion(session);
+            Some((session, deletion))
+        });
     agent_ui::plan_delete_all(scoped)
 }
 
@@ -142,9 +148,12 @@ pub(crate) fn checkout_session_plan(
         (SessionsLiveOn::ThisMachine, Some(index)) => {
             plan_session_deletion(index, path, other_live_worktrees)
         }
-        (SessionsLiveOn::RemoteHost, Some(index)) => {
-            agent_ui::DeleteAll::on_host(sessions_in_checkout(index, path, other_live_worktrees))
-        }
+        // Whether an Antigravity conversation spans several folders is in the
+        // host's store, which nothing here reads; one is not taken on a guess.
+        (SessionsLiveOn::RemoteHost, Some(index)) => agent_ui::DeleteAll::on_host(
+            sessions_in_checkout(index, path, other_live_worktrees)
+                .filter(|session| !matches!(session.agent, AgentKind::Antigravity)),
+        ),
         _ => agent_ui::DeleteAll {
             targets: Vec::new(),
             total_bytes: 0,
@@ -338,6 +347,25 @@ pub(crate) fn agent_tabs_in(
         }
     }
     tabs
+}
+
+/// Ends the agents of every tab [`agent_tabs_in`] found and of every tab
+/// running one of `targets` wherever it is, and resolves `true` once all of
+/// them have exited, `false` when one outlived the wait. Taken before the
+/// tabs close, so a closing tab does not answer its CLI's exit with a shell.
+pub(crate) fn stop_agents_and_wait(
+    tabs: &[(Entity<Workspace>, Entity<agent_ui::AgentView>)],
+    targets: &[agent_ui::DeleteTarget],
+    cx: &mut App,
+) -> Task<bool> {
+    let views: Vec<_> = tabs.iter().map(|(_, view)| view.clone()).collect();
+    let in_checkout = agent_ui::stop_agent_tabs_and_wait(&views, cx);
+    let running_targets = agent_ui::close_session_tabs_and_wait(
+        targets.iter().map(|target| (target.agent, &target.id)),
+        cx,
+    );
+    cx.background_executor()
+        .spawn(async move { in_checkout.await & running_targets.await })
 }
 
 /// Closes every tab [`agent_tabs_in`] found, which is enough to kill its CLI:

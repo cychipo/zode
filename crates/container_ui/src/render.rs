@@ -1,16 +1,19 @@
 use container::resource::row_key;
 use container::{BackendKind, ContainerError, Resource, ResourceAction, ResourceKind, RunState};
 use gpui::{
-    Anchor, AnyElement, App, Context, MouseButton, MouseDownEvent, PathPromptOptions, Window,
+    AbsoluteLength, Anchor, AnyElement, App, Context, Entity, MouseButton, MouseDownEvent,
+    PathPromptOptions, Window,
 };
+use ui::design_metrics::container as metrics;
 use ui::{
-    Banner, CommonAnimationExt as _, ContextMenu, Indicator, PopoverMenu, Severity, Tab, TabBar,
-    Table, prelude::*,
+    Banner, ColumnWidthConfig, CommonAnimationExt as _, ContextMenu, Indicator, PopoverMenu,
+    ResizableColumnsState, Severity, Table, TableResizeBehavior, prelude::*,
 };
 
 use crate::compose_actions::{ComposeContext, is_service_row, with_services};
 use crate::compose_render::render_compose_trailing;
 use crate::container_panel::{Busy, ContainerPanel, ListState};
+use crate::segments::{Segment, segmented_control};
 use crate::terminal::TerminalIntent;
 
 impl ContainerPanel {
@@ -63,31 +66,6 @@ impl ContainerPanel {
                 )
                 .with_priority(1)
             }))
-            // The view has to know how wide it is before it can decide which
-            // columns to show, and nothing tells it -- a tab is as wide as its
-            // pane and a window as wide as it was dragged. A `canvas` is the only
-            // place a real width can be read, so it is read there and used on the
-            // next frame.
-            .child({
-                let this = cx.entity().downgrade();
-                gpui::canvas(
-                    move |bounds: gpui::Bounds<gpui::Pixels>, _window, cx: &mut App| {
-                        let width = bounds.size.width;
-                        // Deferred rather than applied here: this runs inside the
-                        // prepaint of the very view it would update, and the width
-                        // is wanted for the *next* frame anyway.
-                        cx.defer(move |cx| {
-                            this.update(cx, |this, cx| {
-                                this.note_measured_width(width, cx);
-                            })
-                            .ok();
-                        });
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full()
-            })
     }
 }
 
@@ -95,28 +73,37 @@ impl ContainerPanel {
     /// One bar: which engine on the left, which kind in the middle, what can be
     /// done to the list on the right.
     ///
-    /// A `TabBar` rather than three rows of look-alike buttons. The engine and
-    /// the kind are different questions -- *which daemon* and *what am I looking
-    /// at* -- and the previous header asked both with identical buttons sitting
-    /// side by side, so neither read as a group. `TabBar` already draws the two
-    /// dividers that separate its start and end slots from the tabs, which is
-    /// exactly the separation those two questions wanted.
+    /// A segmented control rather than three rows of look-alike buttons. The
+    /// engine and the kind are different questions -- *which daemon* and *what
+    /// am I looking at* -- and the previous header asked both with identical
+    /// buttons sitting side by side, so neither read as a group. The engine is a
+    /// menu button; the kind is the segmented control beside it.
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut bar = TabBar::new("container-header").start_child(self.render_engine_picker(cx));
+        let mut bar = h_flex()
+            .flex_none()
+            .w_full()
+            .h(rems_from_px(metrics::LIST_HEADER_HEIGHT))
+            .px(rems_from_px(metrics::HEADER_PADDING_X))
+            .gap(px(metrics::HEADER_GAP))
+            .bg(cx.theme().colors().panel_background)
+            .border_b_1()
+            .border_color(cx.theme().colors().border)
+            .child(self.render_engine_picker(cx));
         // Said outright in a remote window: the same engine names mean a
         // different machine there, and nothing else on the bar says which.
         if let Some(host) = self.host_name() {
-            bar = bar.start_child(
+            bar = bar.child(
                 Label::new(format!("on {host}"))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             );
         }
         if let Some(picker) = self.render_config_picker(cx) {
-            bar = bar.start_child(picker);
+            bar = bar.child(picker);
         }
-        bar.children(self.render_kind_tabs(cx))
-            .end_child(self.render_tools(cx))
+        bar.child(self.render_kind_tabs(cx))
+            .child(div().flex_1())
+            .child(self.render_tools(cx))
             .into_any_element()
     }
 
@@ -143,6 +130,7 @@ impl ContainerPanel {
         PopoverMenu::new("container-engine-picker")
             .trigger_with_tooltip(
                 Button::new("container-engine-trigger", active.label())
+                    .style(ButtonStyle::Outlined)
                     .label_size(LabelSize::Small)
                     .start_icon(
                         Icon::new(engine_icon(active))
@@ -208,6 +196,7 @@ impl ContainerPanel {
             PopoverMenu::new("container-config-picker")
                 .trigger_with_tooltip(
                     Button::new("container-config-trigger", source.label)
+                        .style(ButtonStyle::Outlined)
                         .label_size(LabelSize::Small)
                         .start_icon(
                             Icon::new(IconName::Settings)
@@ -289,47 +278,30 @@ impl ContainerPanel {
         )
     }
 
-    /// One tab per kind the engine actually lists.
-    ///
-    /// `TabPosition` is set so the bar draws its own separators; without it every
-    /// tab claims to be first and the selected one loses its shoulders.
-    fn render_kind_tabs(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let kinds = self.available_kinds();
-        let last = kinds.len().saturating_sub(1);
-        let selected = kinds.iter().position(|kind| *kind == self.active_kind);
-        kinds
+    /// One segment per kind the engine actually lists.
+    fn render_kind_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let segments = self
+            .available_kinds()
             .iter()
             .copied()
-            .enumerate()
-            .map(|(index, kind)| {
-                let active = kind == self.active_kind;
-                let position = if index == 0 {
-                    ui::TabPosition::First
-                } else if index == last {
-                    ui::TabPosition::Last
-                } else {
-                    ui::TabPosition::Middle(
-                        selected
-                            .map_or(std::cmp::Ordering::Greater, |selected| index.cmp(&selected)),
-                    )
-                };
-                Tab::new(("container-kind", kind as usize))
-                    .position(position)
-                    .toggle_state(active)
-                    .start_slot(
-                        Icon::new(kind_icon(kind))
-                            .size(IconSize::XSmall)
-                            .color(if active { Color::OnBrand } else { Color::Muted }),
-                    )
-                    .child(
-                        Label::new(kind.label())
-                            .size(LabelSize::Small)
-                            .color(if active { Color::OnBrand } else { Color::Muted }),
-                    )
-                    .on_click(cx.listener(move |this, _, _window, cx| this.choose_kind(kind, cx)))
-                    .into_any_element()
+            .map(|kind| Segment {
+                id: ("container-kind", kind as usize).into(),
+                label: kind.label().into(),
+                selected: kind == self.active_kind,
+                disabled: false,
+                on_click: Box::new(
+                    cx.listener(move |this, _, _window, cx| this.choose_kind(kind, cx)),
+                ),
             })
-            .collect()
+            .collect();
+        div()
+            .ml_2()
+            .child(segmented_control(
+                segments,
+                metrics::LIST_SEGMENT_HEIGHT,
+                cx,
+            ))
+            .into_any_element()
     }
 
     /// How many rows there are, and what can be done to all of them.
@@ -346,23 +318,36 @@ impl ContainerPanel {
                 // The plain total while a row is open: the field is out of sight
                 // then, and a count narrowed by a filter nobody can see reads
                 // as missing rows.
-                if self.detail.is_some()
-                    || (self.query(cx).is_empty() && !self.quick_filter_active())
-                {
-                    Some(total.to_string())
-                } else {
-                    Some(format!("{}/{total}", self.visible(resources, cx).len()))
-                }
+                let narrowed = !(self.detail.is_some()
+                    || (self.query(cx).is_empty() && !self.quick_filter_active()));
+                let shown = narrowed.then(|| self.visible(resources, cx).len());
+                let running = resources
+                    .iter()
+                    .filter(|resource| resource.state == RunState::Running)
+                    .count();
+                Some(count_label(self.active_kind, total, running, shown))
             }
             _ => None,
         };
         h_flex()
             .gap_0p5()
+            .items_center()
             .when_some(count, |element, count| {
+                let colors = cx.theme().colors();
                 element.child(
                     div()
                         .mr_1()
-                        .child(Label::new(count).size(LabelSize::Small).color(Color::Muted)),
+                        .px(rems_from_px(metrics::COUNT_PADDING_X))
+                        .py_px()
+                        .rounded(px(ui::design_metrics::badge::COUNT_RADIUS))
+                        .bg(colors.element_background)
+                        .border_1()
+                        .border_color(colors.border_selected)
+                        .child(
+                            Label::new(count)
+                                .size(LabelSize::Small)
+                                .color(Color::Custom(ui::brand_text_secondary(cx))),
+                        ),
                 )
             })
             .child(
@@ -450,7 +435,7 @@ impl ContainerPanel {
                     };
                     return note(Some(IconName::MagnifyingGlass), message);
                 }
-                let columns = columns_for(self.active_kind, self.shows_every_column());
+                let columns = columns_for(self.active_kind);
                 self.render_list(visible, columns, cx)
             }
         }
@@ -584,33 +569,80 @@ fn engine_icon(kind: BackendKind) -> IconName {
     }
 }
 
-/// Columns per kind and per width, rather than derived from `detail`.
+/// Columns per kind, rather than derived from `detail`.
 ///
 /// Per kind, because the kinds do not share columns -- an image wants its size,
 /// a volume its mount point -- and a table whose columns move as rows arrive is
-/// unreadable. Per width, because the long columns only pay for themselves when
-/// there is room.
+/// unreadable. Every column is always there: a pane too narrow for them
+/// scrolls sideways rather than dropping the status and the ports.
 ///
-/// Two *sets* rather than one that hides cells: a `Table` is built with a column
-/// count, so dropping a column has to change that count or the header and the
-/// rows stop agreeing about which cell is which. `""` is the run-state dot;
-/// `"Name"` is the resource's own name; everything else is looked up in the
-/// backend's `detail` pairs by that exact label, so a field no column asks for
-/// is simply not shown.
-fn columns_for(kind: ResourceKind, roomy: bool) -> &'static [&'static str] {
-    match (kind, roomy) {
-        (ResourceKind::Container, false) => &["", "Name", "Image"],
-        (ResourceKind::Container, true) => &["", "Name", "Image", "Status", "Ports"],
-        (ResourceKind::Image, false) => &["Name", "Size"],
-        (ResourceKind::Image, true) => &["Name", "Size", "Created", "Dangling"],
-        (ResourceKind::Volume, false) => &["Name", "Driver"],
-        (ResourceKind::Volume, true) => &["Name", "Driver", "Mountpoint"],
-        (ResourceKind::Network, false) => &["Name", "Driver"],
-        (ResourceKind::Network, true) => &["Name", "Driver", "Scope"],
-        (ResourceKind::ComposeProject, false) => &["", "Name", "Status"],
-        (ResourceKind::ComposeProject, true) => &["", "Name", "Status", "Config"],
-        (ResourceKind::Pod, false) => &["", "Name", "Namespace"],
-        (ResourceKind::Pod, true) => &["", "Name", "Namespace", "Image", "Status", "Controller"],
+/// `""` is the run-state dot; `"Name"` is the resource's own name; everything
+/// else is looked up in the backend's `detail` pairs by that exact label, so a
+/// field no column asks for is simply not shown.
+fn columns_for(kind: ResourceKind) -> &'static [&'static str] {
+    match kind {
+        ResourceKind::Container => &["", "Name", "Image", "Status", "Ports"],
+        ResourceKind::Image => &["Name", "Size", "Created", "Dangling"],
+        ResourceKind::Volume => &["Name", "Driver", "Mountpoint"],
+        ResourceKind::Network => &["Name", "Driver", "Scope"],
+        ResourceKind::ComposeProject => &["", "Name", "Status", "Config"],
+        ResourceKind::Pod => &["", "Name", "Namespace", "Image", "Status", "Controller"],
+    }
+}
+
+/// The width a column starts at, in pixels, including the cell's 12px padding
+/// on each side. The dot and the buttons are as wide as what they hold and are
+/// not dragged; the rest can be.
+fn starting_width(column: &str) -> (f32, TableResizeBehavior) {
+    let draggable = |width| (width, TableResizeBehavior::MinSize(MIN_COLUMN_REMS));
+    match column {
+        "" => (36., TableResizeBehavior::None),
+        "Name" => draggable(260.),
+        "Image" => draggable(230.),
+        "Status" => draggable(200.),
+        "Ports" => draggable(220.),
+        "Mountpoint" => draggable(320.),
+        "Config" => draggable(280.),
+        "Controller" | "Created" => draggable(170.),
+        "Namespace" => draggable(160.),
+        "Size" | "Driver" => draggable(120.),
+        _ => draggable(110.),
+    }
+}
+
+/// The trailing column of row buttons: six of them at 26px with their gaps.
+const TRAILING_WIDTH: f32 = 190.;
+
+/// A dragged column stops here, so it can never vanish under the next one.
+const MIN_COLUMN_REMS: f32 = 3.;
+
+impl ContainerPanel {
+    /// The widths of `kind`'s list, made afresh only when the column count
+    /// changed, which a trailing column coming or going does.
+    pub(crate) fn column_widths(
+        &mut self,
+        kind: ResourceKind,
+        column_count: usize,
+        cx: &mut Context<Self>,
+    ) -> Entity<ResizableColumnsState> {
+        if let Some(existing) = self.column_widths.get(&kind)
+            && existing.read(cx).cols() == column_count
+        {
+            return existing.clone();
+        }
+        let (widths, behaviour): (Vec<_>, Vec<_>) = columns_for(kind)
+            .iter()
+            .map(|column| starting_width(column))
+            .chain(std::iter::repeat((
+                TRAILING_WIDTH,
+                TableResizeBehavior::None,
+            )))
+            .take(column_count)
+            .map(|(width, behaviour)| (AbsoluteLength::Pixels(px(width)), behaviour))
+            .unzip();
+        let state = cx.new(|_| ResizableColumnsState::new(column_count, widths, behaviour));
+        self.column_widths.insert(kind, state.clone());
+        state
     }
 }
 
@@ -622,7 +654,7 @@ impl ContainerPanel {
     /// and stops, a Kubernetes pod does nothing at all. Written out here, that
     /// knowledge would be wrong for three of the four.
     fn render_list(
-        &self,
+        &mut self,
         resources: Vec<Resource>,
         columns: &'static [&'static str],
         cx: &mut Context<Self>,
@@ -659,10 +691,14 @@ impl ContainerPanel {
         // `Table` is built with a column count, so an unused trailing column
         // would be a blank stripe down every row.
         let column_count = columns.len() + usize::from(has_trailing);
-        let mut header: Vec<SharedString> = columns.iter().map(|name| (*name).into()).collect();
+        let mut header: Vec<SharedString> = columns
+            .iter()
+            .map(|name| name.to_uppercase().into())
+            .collect();
         if has_trailing {
             header.push("".into());
         }
+        let column_widths = self.column_widths(self.active_kind, column_count, cx);
         let handle = cx.entity().downgrade();
         // Every row answers a click now: it opens onto its logs where the kind
         // has them, and selects otherwise.
@@ -703,7 +739,9 @@ impl ContainerPanel {
             ))
             .child(
                 Table::new(column_count)
-                    .striped()
+                    .row_height(metrics::ROW_HEIGHT)
+                    .width_config(ColumnWidthConfig::Resizable(column_widths))
+                    .fill_last_column()
                     .interactable(&self.list_scroll)
                     .map_row(move |(index, row), _window, cx| {
                         let Some(resource) = clickable.get(index).cloned() else {
@@ -721,13 +759,12 @@ impl ContainerPanel {
                         let selector_id = key;
                         row.debug_selector(move || format!("container-row:{selector_id}"))
                             .cursor_pointer()
-                            // Always drawn, transparent off the cursor, so the
-                            // cursor moving never shifts a row by a pixel.
-                            .border_1()
-                            .border_color(if on_cursor {
-                                cursor_border
-                            } else {
-                                gpui::transparent_black()
+                            .relative()
+                            // A ring drawn over the row rather than a border on
+                            // it: a border takes layout space and would set the
+                            // row's cells a pixel off the header's.
+                            .when(on_cursor, |row| {
+                                row.child(ui::inset_ring(cursor_border, px(0.)))
                             })
                             .when(selected, |row| row.bg(selected_background))
                             .on_click(move |event, window, cx| {
@@ -756,11 +793,11 @@ impl ContainerPanel {
                             .into_any_element()
                     })
                     .header(header)
-                    .uniform_list("container-list", count, move |range, _window, _cx| {
+                    .uniform_list("container-list", count, move |range, _window, cx| {
                         range
                             .filter_map(|index| Some((index, resources.get(index)?)))
                             .map(|(index, resource)| {
-                                let mut cells = render_row(resource, columns);
+                                let mut cells = render_row(resource, columns, cx);
                                 let busy = busy_rows.get(&row_key(resource)).copied();
                                 let compose = compose_contexts
                                     .as_ref()
@@ -848,7 +885,7 @@ fn error_banner(
         .into_any_element()
 }
 
-pub(crate) fn render_row(resource: &Resource, columns: &[&str]) -> Vec<AnyElement> {
+pub(crate) fn render_row(resource: &Resource, columns: &[&str], cx: &App) -> Vec<AnyElement> {
     let detail = |label: &str| {
         resource
             .detail
@@ -868,21 +905,73 @@ pub(crate) fn render_row(resource: &Resource, columns: &[&str]) -> Vec<AnyElemen
                 .child(truncated_text(
                     cell_id(resource, column),
                     resource.name.clone(),
-                    Color::Default,
+                    CellStyle::Name,
+                    cx,
                 ))
                 .into_any_element(),
             "Name" => truncated_text(
                 cell_id(resource, column),
                 resource.name.clone(),
-                Color::Default,
+                CellStyle::Name,
+                cx,
             ),
-            other => truncated_text(cell_id(resource, column), detail(other), Color::Muted),
+            // The columns that hold a reference or an address read as code.
+            "Image" | "Ports" | "Mountpoint" => truncated_text(
+                cell_id(resource, column),
+                detail(column),
+                CellStyle::Code,
+                cx,
+            ),
+            "Status" => status_cell(cell_id(resource, column), detail(column), cx),
+            other => truncated_text(
+                cell_id(resource, column),
+                detail(other),
+                CellStyle::Plain,
+                cx,
+            ),
         })
         .collect()
 }
 
+/// The status, with its health word set apart in its own colour.
+fn status_cell(id: SharedString, status: String, cx: &App) -> AnyElement {
+    let (state, health) = split_health(&status);
+    let Some((word, colour)) = health else {
+        return truncated_text(id, status.clone(), CellStyle::Plain, cx);
+    };
+    let tooltip = SharedString::from(status.clone());
+    h_flex()
+        .id(id)
+        .min_w_0()
+        .overflow_hidden()
+        .child(
+            Label::new(state.to_string())
+                .size(LabelSize::Small)
+                .color(Color::Custom(ui::brand_text_secondary(cx)))
+                .truncate(),
+        )
+        .child(
+            div().flex_none().child(
+                Label::new(format!(" \u{b7} {word}"))
+                    .size(LabelSize::Small)
+                    .color(colour),
+            ),
+        )
+        .tooltip(move |_window, cx| ui::Tooltip::simple(tooltip.clone(), cx))
+        .into_any_element()
+}
+
 fn cell_id(resource: &Resource, column: &str) -> SharedString {
     format!("container-cell-{}-{column}", row_key(resource)).into()
+}
+
+/// How a cell's text is set: the name stands out, a reference reads as code,
+/// the rest is quiet.
+#[derive(Clone, Copy)]
+pub(crate) enum CellStyle {
+    Name,
+    Code,
+    Plain,
 }
 
 /// Text that is cut with an ellipsis when its column is too narrow, and shows
@@ -891,23 +980,25 @@ fn cell_id(resource: &Resource, column: &str) -> SharedString {
 pub(crate) fn truncated_text(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
-    color: Color,
+    style: CellStyle,
+    cx: &App,
 ) -> AnyElement {
     let text = text.into();
     if text.is_empty() {
         return div().into_any_element();
     }
     let tooltip = text.clone();
+    let label = Label::new(text).size(LabelSize::Small).truncate();
+    let label = match style {
+        CellStyle::Name => label.weight(gpui::FontWeight::MEDIUM),
+        CellStyle::Code => label.data_font(cx).color(Color::Muted),
+        CellStyle::Plain => label.color(Color::Custom(ui::brand_text_secondary(cx))),
+    };
     div()
         .id(id)
         .min_w_0()
         .overflow_hidden()
-        .child(
-            Label::new(text)
-                .size(LabelSize::Small)
-                .color(color)
-                .truncate(),
-        )
+        .child(label)
         .tooltip(move |_window, cx| ui::Tooltip::simple(tooltip.clone(), cx))
         .into_any_element()
 }
@@ -918,20 +1009,63 @@ pub(crate) fn truncated_text(
 /// A container whose state word this crate does not recognise gets no dot rather
 /// than a grey one: a wrong dot beside a running container is worse than none.
 pub(crate) fn state_dot(state: RunState) -> impl IntoElement {
-    let colour = match state {
+    h_flex()
+        .w_3()
+        .justify_center()
+        .when_some(state_dot_colour(state), |element, colour| {
+            element.child(if state == RunState::Running {
+                Indicator::dot().color(colour).glow()
+            } else {
+                Indicator::dot().color(colour)
+            })
+        })
+}
+
+/// The count beside the tabs: how many are running on the Containers tab,
+/// where that is the number asked about, the plain total elsewhere, and
+/// "shown/total" while a search narrows the list.
+pub(crate) fn count_label(
+    kind: ResourceKind,
+    total: usize,
+    running: usize,
+    shown: Option<usize>,
+) -> String {
+    match shown {
+        Some(shown) => format!("{shown}/{total}"),
+        None if kind == ResourceKind::Container => format!("{running} running"),
+        None => total.to_string(),
+    }
+}
+
+/// The engine's status with its trailing health check taken off, and that
+/// health word with the colour it is drawn in: docker prints
+/// `Up 2 minutes (healthy)`, and the word is the part worth seeing at a glance.
+pub(crate) fn split_health(status: &str) -> (&str, Option<(&str, Color)>) {
+    let Some(inside) = status
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" ("))
+    else {
+        return (status, None);
+    };
+    let (state, word) = inside;
+    let health = match word {
+        "healthy" => ("healthy", Color::Success),
+        "unhealthy" => ("unhealthy", Color::Error),
+        "health: starting" => ("starting", Color::Warning),
+        _ => return (status, None),
+    };
+    (state, Some(health))
+}
+
+fn state_dot_colour(state: RunState) -> Option<Color> {
+    match state {
         RunState::Running => Some(Color::Success),
         // Not green: a paused container answers nothing, and a green dot beside
         // one would send somebody looking for the fault elsewhere.
         RunState::Paused => Some(Color::Warning),
         RunState::Stopped => Some(Color::Muted),
         RunState::Unknown => None,
-    };
-    h_flex()
-        .w_3()
-        .justify_center()
-        .when_some(colour, |element, colour| {
-            element.child(Indicator::dot().color(colour))
-        })
+    }
 }
 
 /// Everything the row can be asked to do: lifecycle buttons, then the two
@@ -959,6 +1093,8 @@ pub(crate) fn render_trailing(
     let id_for_selector = row_key(resource);
     h_flex()
         .debug_selector(move || format!("container-row-buttons:{id_for_selector}"))
+        .w_full()
+        .justify_end()
         .gap_0p5()
         .child(render_actions(resource, actions, handle.clone()))
         .when(logs, |element| {
@@ -1159,5 +1295,57 @@ impl Render for ContainerPanel {
             .font(ui_font)
             .size_full()
             .child(self.render_contents(window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dot_is_green_for_running_amber_for_paused_muted_for_stopped_and_absent_otherwise() {
+        assert_eq!(state_dot_colour(RunState::Running), Some(Color::Success));
+        assert_eq!(state_dot_colour(RunState::Paused), Some(Color::Warning));
+        assert_eq!(state_dot_colour(RunState::Stopped), Some(Color::Muted));
+        assert_eq!(state_dot_colour(RunState::Unknown), None);
+    }
+
+    #[test]
+    fn the_containers_tab_counts_what_is_running() {
+        assert_eq!(
+            count_label(ResourceKind::Container, 60, 42, None),
+            "42 running"
+        );
+        assert_eq!(
+            count_label(ResourceKind::Container, 60, 0, None),
+            "0 running"
+        );
+        assert_eq!(count_label(ResourceKind::Image, 12, 0, None), "12");
+        assert_eq!(
+            count_label(ResourceKind::Container, 60, 42, Some(3)),
+            "3/60"
+        );
+    }
+
+    #[test]
+    fn the_health_word_is_split_off_the_status_and_coloured() {
+        assert_eq!(
+            split_health("Up 2 minutes (healthy)"),
+            ("Up 2 minutes", Some(("healthy", Color::Success)))
+        );
+        assert_eq!(
+            split_health("Up 3 hours (unhealthy)"),
+            ("Up 3 hours", Some(("unhealthy", Color::Error)))
+        );
+        assert_eq!(
+            split_health("Up 5 seconds (health: starting)"),
+            ("Up 5 seconds", Some(("starting", Color::Warning)))
+        );
+        assert_eq!(
+            split_health("Exited (0) 3 hours ago"),
+            ("Exited (0) 3 hours ago", None)
+        );
+        assert_eq!(split_health("Up 2 minutes"), ("Up 2 minutes", None));
+        assert_eq!(split_health(""), ("", None));
     }
 }

@@ -105,6 +105,9 @@ pub struct Sidebar {
     /// live while cancelling still costs nothing: the record is untouched until
     /// the picker is confirmed.
     pub(crate) colour_preview: Option<(ProjectGroupKey, gpui::Hsla)>,
+    /// The agent the rail's single Agents button toggles: the last one started
+    /// from the rail in this window.
+    pub(crate) last_agent: Option<&'static str>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -168,6 +171,7 @@ impl Sidebar {
             contents: SidebarContents::default(),
             selection: None,
             colour_preview: None,
+            last_agent: None,
             drop_gap: None,
             rail_menu: None,
             recent_projects_popover_handle: PopoverMenuHandle::default(),

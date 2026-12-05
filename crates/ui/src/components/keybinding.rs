@@ -181,6 +181,7 @@ impl RenderOnce for KeyBinding {
                 })
                 .gap(DynamicSpacing::Base04.rems(cx))
                 .flex_none()
+                .font_buffer(cx)
                 .children(keystrokes.iter().map(|keystroke| {
                     h_flex()
                         .flex_none()
@@ -387,7 +388,7 @@ impl RenderOnce for Key {
         let single_char = self.key.len() == 1;
         let size = self
             .size
-            .unwrap_or_else(|| TextSize::default().rems(cx).into());
+            .unwrap_or_else(|| TextSize::XSmall.rems(cx).into());
 
         div()
             .py_0()

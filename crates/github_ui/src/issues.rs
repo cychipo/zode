@@ -39,8 +39,8 @@ pub use issue_list_render::updated_label;
 pub(crate) use issue_actions::target_line;
 pub(crate) use issue_detail_write_render::callout;
 pub(crate) use issue_editor::{markdown_editor, single_line_editor};
-pub(crate) use issue_editor_render::{composer_field, editor_field, render_target};
-pub(crate) use issue_row_render::render_label_chip;
+pub(crate) use issue_editor_render::{editor_field, render_target};
+pub(crate) use issue_row_render::{render_label_chip, render_plain_label_chip};
 pub(crate) use issue_type_picker::named_color;
 
 #[cfg(test)]

@@ -53,12 +53,12 @@ pub(crate) enum Untitled {
 /// background executor — keeping the trait synchronous is what lets the whole
 /// crate be tested without a window or an async runtime.
 ///
-/// Nothing here deletes anything. [`Self::deletion`] only *builds* what a
-/// delete would take — a list of paths to trash, or a command to hand another
-/// CLI — and the caller performs it: paths through its own `Fs`, a command
-/// through a process spawn. The one destructive act in this feature therefore
-/// happens in the layer that also owns the confirmation dialog, not behind a
-/// trait method that could be called by accident.
+/// [`Self::deletion`] only *builds* what a delete would take — a list of paths
+/// to trash, or a command to hand another CLI — and the caller performs it:
+/// paths through its own `Fs`, a command through a process spawn. The one
+/// exception is [`Self::remove_from_store`], for a store with neither: it is
+/// called only by the layer that also owns the confirmation dialog, and only
+/// when `deletion` answered [`Deletion::Store`].
 pub trait SessionProvider: Send + Sync {
     fn agent(&self) -> crate::AgentKind;
 
@@ -202,4 +202,33 @@ pub trait SessionProvider: Send + Sync {
 
     /// What a delete has to do to really remove this session. See [`Deletion`].
     fn deletion(&self, session: &SessionSummary) -> Deletion;
+
+    /// Whether a delete is on offer at all. `false` for a store that is not
+    /// this editor's to edit and whose CLI has no command that deletes; the
+    /// caller disables the control rather than offering one that cannot work.
+    fn offers_delete(&self) -> bool {
+        true
+    }
+
+    /// Removes the session `id` from the agent's own store, for a store whose
+    /// [`Self::deletion`] answers [`Deletion::Store`]. Blocking.
+    ///
+    /// The one method here that deletes. Only the layer that has already asked
+    /// for confirmation calls it, and only after `deletion` said so; every
+    /// other store refuses.
+    fn remove_from_store(&self, _id: &str) -> Result<()> {
+        anyhow::bail!(
+            "{} sessions are not removed from their store by Zode",
+            self.agent().label()
+        )
+    }
+
+    /// Whether the session was opened over more than one folder, so it belongs
+    /// to no single checkout and is not removed with one. Blocking.
+    ///
+    /// A session this cannot read counts as spanning several: removing a
+    /// checkout never takes a session on a guess.
+    fn spans_several_folders(&self, _session: &SessionSummary) -> bool {
+        false
+    }
 }

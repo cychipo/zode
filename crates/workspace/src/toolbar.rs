@@ -5,6 +5,7 @@ use gpui::{
 };
 use language::LanguageRegistry;
 use std::sync::Arc;
+use ui::design_metrics::editor as editor_metrics;
 use ui::prelude::*;
 use ui::{h_flex, v_flex};
 
@@ -112,6 +113,7 @@ impl Render for Toolbar {
             return div();
         }
 
+        let has_secondary_items = self.secondary_items().count() > 0;
         let secondary_items = self.secondary_items().map(|item| item.to_any());
 
         let has_left_items = self.left_items().count() > 0;
@@ -120,24 +122,29 @@ impl Render for Toolbar {
         v_flex()
             .group("toolbar")
             .relative()
-            .py(DynamicSpacing::Base06.rems(cx))
-            .px(DynamicSpacing::Base08.rems(cx))
+            .debug_selector(|| "toolbar".into())
+            .px(px(editor_metrics::TOOLBAR_PADDING_X))
+            // The primary row is as tall as the design's breadcrumb bar on its
+            // own; only a secondary row (the search bar) needs room around it.
+            .when(has_secondary_items, |this| {
+                this.py(DynamicSpacing::Base06.rems(cx))
+            })
             .when(has_left_items || has_right_items, |this| {
                 this.gap(DynamicSpacing::Base06.rems(cx))
             })
             .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
+            .border_color(cx.theme().colors().border)
             .bg(cx.theme().colors().toolbar_background)
             .when(has_left_items || has_right_items, |this| {
                 this.child(
                     h_flex()
-                        .items_start()
+                        .items_center()
                         .justify_between()
                         .gap(DynamicSpacing::Base08.rems(cx))
                         .when(has_left_items, |this| {
                             this.child(
                                 h_flex()
-                                    .min_h_8()
+                                    .min_h(px(editor_metrics::TOOLBAR_HEIGHT))
                                     .flex_auto()
                                     .justify_start()
                                     .overflow_x_hidden()
@@ -147,7 +154,7 @@ impl Render for Toolbar {
                         .when(has_right_items, |this| {
                             this.child(
                                 h_flex()
-                                    .h_8()
+                                    .h(px(editor_metrics::TOOLBAR_HEIGHT))
                                     .flex_row_reverse()
                                     .when(has_left_items, |this| this.flex_none())
                                     .justify_end()
@@ -283,5 +290,59 @@ impl<T: ToolbarItemView> ToolbarItemViewHandle for Entity<T> {
 
     fn contribute_context(&self, context: &mut KeyContext, cx: &App) {
         self.read(cx).contribute_context(context, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, px};
+
+    struct Breadcrumb;
+
+    impl EventEmitter<ToolbarItemEvent> for Breadcrumb {}
+
+    impl Render for Breadcrumb {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .debug_selector(|| "toolbar-item".into())
+                .h(px(16.))
+                .child("src")
+        }
+    }
+
+    impl ToolbarItemView for Breadcrumb {
+        fn set_active_pane_item(
+            &mut self,
+            _active_pane_item: Option<&dyn ItemHandle>,
+            _window: &mut Window,
+            _cx: &mut Context<Self>,
+        ) -> ToolbarItemLocation {
+            ToolbarItemLocation::PrimaryLeft
+        }
+    }
+
+    #[gpui::test]
+    async fn the_primary_row_is_36_high_and_inset_14_with_nothing_below_it(
+        cx: &mut TestAppContext,
+    ) {
+        crate::tests::init_test(cx);
+        let (_toolbar, cx) = cx.add_window_view(|window, cx| {
+            let mut toolbar = Toolbar::new();
+            toolbar.add_item(cx.new(|_| Breadcrumb), window, cx);
+            toolbar
+        });
+        cx.run_until_parked();
+
+        let toolbar = cx.debug_bounds("toolbar").expect("the toolbar is drawn");
+        let item = cx
+            .debug_bounds("toolbar-item")
+            .expect("its breadcrumb item is drawn");
+        assert_eq!(
+            toolbar.size.height,
+            px(37.),
+            "a 36 high row and the border under it"
+        );
+        assert_eq!(item.origin.x - toolbar.origin.x, px(14.));
     }
 }

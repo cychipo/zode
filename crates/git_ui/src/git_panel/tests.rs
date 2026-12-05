@@ -2225,6 +2225,44 @@ fn test_tracking_status_label_covers_every_case() {
     );
 }
 
+#[test]
+fn test_tracking_status_color_follows_what_needs_doing() {
+    use crate::git_panel::commits_section::tracking_status_color;
+
+    let tracked = |ahead, behind| upstream(UpstreamTrackingStatus { ahead, behind }.into());
+
+    assert_eq!(tracking_status_color(Some(&tracked(0, 0))), Color::Success);
+    assert_eq!(tracking_status_color(Some(&tracked(2, 0))), Color::Accent);
+    assert_eq!(tracking_status_color(Some(&tracked(0, 3))), Color::Warning);
+    assert_eq!(
+        tracking_status_color(Some(&tracked(2, 3))),
+        Color::Warning,
+        "a branch that has diverged must not read as merely ahead"
+    );
+    assert_eq!(tracking_status_color(None), Color::Muted);
+    assert_eq!(
+        tracking_status_color(Some(&upstream(UpstreamTracking::Gone))),
+        Color::Warning
+    );
+}
+
+#[test]
+fn test_commit_age_label_is_compact_and_changes_unit_at_each_boundary() {
+    use crate::git_panel::commits_section::commit_age_label;
+
+    assert_eq!(commit_age_label(-30), "now", "a clock that moved backwards");
+    assert_eq!(commit_age_label(59), "now");
+    assert_eq!(commit_age_label(60), "1m ago");
+    assert_eq!(commit_age_label(3_599), "59m ago");
+    assert_eq!(commit_age_label(3_600), "1h ago");
+    assert_eq!(commit_age_label(86_399), "23h ago");
+    assert_eq!(commit_age_label(86_400), "1d ago");
+    assert_eq!(commit_age_label(5 * 86_400), "5d ago");
+    assert_eq!(commit_age_label(7 * 86_400), "1w ago");
+    assert_eq!(commit_age_label(30 * 86_400), "1mo ago");
+    assert_eq!(commit_age_label(365 * 86_400), "1y ago");
+}
+
 async fn init_commits_panel(
     cx: &mut TestAppContext,
 ) -> (Entity<GitPanel>, Entity<Repository>, VisualTestContext) {
@@ -2866,14 +2904,18 @@ async fn test_commit_row_keeps_its_subject_beside_two_long_refs(cx: &mut TestApp
         .expect("that row must draw a subject");
 
     // The row follows `ui_font_size` like the `Changes` list above it, rather than a pixel constant
-    // that leaves this section at one density while its neighbour grows with the font.
+    // that leaves this section at one density while its neighbour grows with the font. Its height
+    // is the design's 30px at a 16px font, so at 17px it is 31.875 and no longer within a pixel of
+    // the 30px the row used to be.
     let rem_size = cx.update(|window, _| window.rem_size());
+    let expected = ui::rems_from_px(ui::design_metrics::commit_row::HEIGHT).to_pixels(rem_size);
     assert!(
-        (row.size.height - rem_size * 1.75).abs() <= px(1.),
+        (row.size.height - expected).abs() <= px(1.),
         "a commit row is {:?} tall at a rem of {:?}, so it no longer tracks the UI font size \
-         (1.75rem, rounded to whole pixels)",
+         (expected {:?}, the design's 30px in rems)",
         row.size.height,
-        rem_size
+        rem_size,
+        expected
     );
 
     assert!(
@@ -3715,9 +3757,14 @@ fn repository_rows_height(cx: &mut VisualTestContext) -> Pixels {
 
 /// Presses the boundary between `Repositories` and `Changes` and moves it by `delta`.
 fn drag_repositories_boundary(cx: &mut VisualTestContext, delta: Pixels) {
+    drag_section_boundary(cx, "repositories-section-resize-handle", delta);
+}
+
+/// Presses the section handle `selector` names and moves it by `delta`.
+fn drag_section_boundary(cx: &mut VisualTestContext, selector: &'static str, delta: Pixels) {
     let handle = cx
-        .debug_bounds("repositories-section-resize-handle")
-        .expect("an expanded Repositories section has a handle on its boundary with Changes");
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("an expanded section draws its {selector}"));
     let start = handle.center();
     let modifiers = gpui::Modifiers::default();
     // Hit-testing reads the hover state the last mouse move left behind.
@@ -3810,4 +3857,255 @@ async fn test_repositories_section_height_survives_serialization(cx: &mut TestAp
             Some(COMMITS_SECTION_MAX_HEIGHT)
         );
     });
+}
+
+#[gpui::test]
+fn each_changed_file_state_has_its_own_letter_in_its_own_colour(cx: &mut TestAppContext) {
+    use git::status::{FileStatus, TrackedStatus};
+
+    init_test(cx);
+    let tracked = |code| {
+        FileStatus::Tracked(TrackedStatus {
+            index_status: code,
+            worktree_status: code,
+        })
+    };
+    cx.update(|cx| {
+        let colors = cx.theme().colors().clone();
+        let conflicted: FileStatus = UnmergedStatus {
+            first_head: UnmergedStatusCode::Updated,
+            second_head: UnmergedStatusCode::Updated,
+        }
+        .into();
+        let cases = [
+            (conflicted, "!", colors.version_control_conflict),
+            (
+                tracked(StatusCode::Deleted),
+                "D",
+                colors.version_control_deleted,
+            ),
+            (
+                tracked(StatusCode::Modified),
+                "M",
+                colors.version_control_modified,
+            ),
+            (FileStatus::Untracked, "U", colors.version_control_added),
+            (
+                tracked(StatusCode::Added),
+                "A",
+                colors.version_control_added,
+            ),
+        ];
+        for (status, letter, color) in cases {
+            assert_eq!(
+                status_letter::status_letter(status, cx),
+                (letter, color),
+                "{status:?}"
+            );
+        }
+    });
+}
+
+#[gpui::test]
+fn only_the_discarding_entries_of_the_overflow_menu_are_destructive(cx: &mut TestAppContext) {
+    init_test(cx);
+    let cx = cx.add_empty_window();
+    let menu = cx.update(|window, cx| {
+        let focus_handle = cx.focus_handle();
+        git_panel_context_menu(
+            focus_handle,
+            GitMenuState {
+                has_tracked_changes: true,
+                has_staged_changes: true,
+                has_unstaged_changes: true,
+                has_new_changes: true,
+                has_discardable_changes: true,
+                sort_by_path: false,
+                has_stash_items: true,
+                tree_view: false,
+                can_uncommit: true,
+                show_branch_diff: false,
+            },
+            window,
+            cx,
+        )
+    });
+    cx.update(|_, cx| {
+        let menu = menu.read(cx);
+        for label in [
+            "Discard Tracked Changes",
+            "Trash Untracked Files",
+            "Discard All Changes…",
+        ] {
+            assert_eq!(menu.entry_destructive(label), Some(true), "{label}");
+        }
+        for label in ["Stash All", "Stash Pop", "Open Diff", "Uncommit"] {
+            assert_eq!(menu.entry_destructive(label), Some(false), "{label}");
+        }
+    });
+}
+
+#[gpui::test]
+async fn a_changed_file_row_is_25_high_under_a_commit_box_of_38_and_a_36_high_button(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(
+        path!("/project"),
+        json!({ ".git": {}, "tracked": "tracked\n" }),
+    )
+    .await;
+    fs.set_head_and_index_for_repo(
+        path!("/project/.git").as_ref(),
+        &[("tracked", "old tracked\n".into())],
+    );
+
+    let project = Project::test(fs.clone(), [Path::new(path!("/project"))], cx).await;
+    let window_handle =
+        cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window_handle
+        .read_with(cx, |mw, _| mw.workspace().clone())
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+    // The design's pixel sizes are written for the app's 16px UI size; the test
+    // settings store starts at 14.
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(16.0.into());
+            });
+        })
+    });
+    let panel = workspace.update_in(cx, GitPanel::new);
+
+    let handle = cx.update_window_entity(&panel, |panel, _, _| {
+        std::mem::replace(&mut panel.update_visible_entries_task, Task::ready(()))
+    });
+    cx.executor().advance_clock(2 * UPDATE_DEBOUNCE);
+    handle.await;
+
+    let status_entry_index = panel.update_in(cx, |panel, _, _| {
+        panel
+            .entries
+            .iter()
+            .position(|entry| entry.status_entry().is_some())
+            .expect("the modified file is listed")
+    });
+    let panel_for_draw = panel.clone();
+    cx.draw(
+        gpui::point(px(0.), px(0.)),
+        gpui::size(px(360.), px(800.)),
+        |_, _| panel_for_draw.into_any_element(),
+    );
+
+    let row_selector: &'static str =
+        Box::leak(format!("git-entry-{status_entry_index}").into_boxed_str());
+    let row = cx
+        .debug_bounds(row_selector)
+        .expect("the changed file's row is drawn");
+    assert_eq!(row.size.height, px(25.));
+    let editor_box = cx
+        .debug_bounds("commit-editor-container")
+        .expect("the commit message box is drawn");
+    assert!(
+        editor_box.size.height >= px(38.),
+        "the message box is at least 38 high, got {:?}",
+        editor_box.size.height
+    );
+    let button = cx
+        .debug_bounds("commit-button-group")
+        .expect("the commit button is drawn");
+    assert_eq!(button.size.height, px(36.));
+}
+
+/// Folds `Changes` and expands `section`, the arrangement where nothing above a top-edge handle
+/// stretches to take up the panel's spare height.
+fn fold_changes_and_expand(
+    panel: &Entity<GitPanel>,
+    section: PanelSectionKind,
+    cx: &mut VisualTestContext,
+) {
+    panel.update_in(cx, |panel, _, cx| {
+        if panel.section_expanded(PanelSectionKind::Changes) {
+            panel.toggle_section(PanelSectionKind::Changes, cx);
+        }
+        if !panel.section_expanded(section) {
+            panel.toggle_section(section, cx);
+        }
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+/// Drags `selector` down by 40 and checks the seam moved with the pointer while the section under
+/// it gave up the same 40.
+fn assert_handle_follows_a_drag_down(
+    panel: &Entity<GitPanel>,
+    selector: &'static str,
+    height: impl Fn(&GitPanel) -> Pixels,
+    cx: &mut VisualTestContext,
+) {
+    let handle_before = cx
+        .debug_bounds(selector)
+        .expect("the expanded section draws its handle")
+        .center()
+        .y;
+    let height_before = panel.read_with(cx, |panel, _| height(panel));
+
+    drag_section_boundary(cx, selector, px(40.));
+
+    let handle_after = cx
+        .debug_bounds(selector)
+        .expect("the expanded section draws its handle")
+        .center()
+        .y;
+    assert_eq!(
+        handle_after,
+        handle_before + px(40.),
+        "the seam follows the pointer down, as every other split does"
+    );
+    assert_eq!(
+        panel.read_with(cx, |panel, _| height(panel)),
+        height_before - px(40.),
+        "and the section under it gives up the same height"
+    );
+}
+
+#[gpui::test]
+async fn test_with_changes_folded_the_commits_seam_follows_a_drag(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(path!("/root"), json!({ ".git": {} })).await;
+    let (_project, _workspace, panel, mut cx) =
+        init_reload_repositories_panel_in_open_dock(&fs, Path::new(path!("/root")), cx).await;
+    let cx = &mut cx;
+
+    fold_changes_and_expand(&panel, PanelSectionKind::Commits, cx);
+    assert_handle_follows_a_drag_down(
+        &panel,
+        "commits-section-resize-handle",
+        |panel| panel.commits_section_height,
+        cx,
+    );
+}
+
+#[gpui::test]
+async fn test_with_changes_folded_the_graph_seam_follows_a_drag(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(path!("/root"), json!({ ".git": {} })).await;
+    let (_project, _workspace, panel, mut cx) =
+        init_reload_repositories_panel_in_open_dock(&fs, Path::new(path!("/root")), cx).await;
+    let cx = &mut cx;
+
+    fold_changes_and_expand(&panel, PanelSectionKind::Graph, cx);
+    assert_handle_follows_a_drag_down(
+        &panel,
+        "graph-section-resize-handle",
+        |panel| panel.graph_section_height,
+        cx,
+    );
 }

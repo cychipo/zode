@@ -1,6 +1,6 @@
 //! Reading the session histories that agent CLIs leave on disk.
 //!
-//! Four agents, four unrelated stores, one trait:
+//! Five agents, five unrelated stores, one trait:
 //!
 //! - **Claude Code** appends JSONL to `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl`
 //!   with a sidecar directory of subagent transcripts beside it.
@@ -13,14 +13,20 @@
 //!   database, `~/.local/share/opencode/opencode.db`, and offers no way for
 //!   another program to write to it -- so unlike the other three, deleting an
 //!   opencode session means asking its own CLI, not moving a file to the trash.
+//! - **Antigravity** keeps a summary row per conversation in
+//!   `~/.gemini/antigravity-cli/conversation_summaries.db`; the conversations
+//!   themselves are binary, so it has a history list and no transcript. `agy`
+//!   has no command that deletes, so a delete removes that one conversation's
+//!   rows and files here, through [`SessionProvider::remove_from_store`].
 //!
 //! Neither format is documented and neither belongs to this editor, so the rule
 //! throughout is that a field degrades on its own: a store that has changed shape
-//! costs a column, never the panel. Nothing here is async and nothing here
-//! deletes — callers run these on a background executor, and the one destructive
-//! act goes through the app's own `Fs`, or the agent's own CLI, in the layer that
+//! costs a column, never the panel. Nothing here is async — callers run these on
+//! a background executor — and the destructive act goes through the app's own
+//! `Fs`, the agent's own CLI, or `remove_from_store`, always from the layer that
 //! owns the confirmation.
 
+mod antigravity;
 mod claude;
 mod claude_log;
 mod codex;
@@ -31,6 +37,7 @@ mod session_index;
 mod summary;
 pub mod wire;
 
+pub use antigravity::AntigravityProvider;
 pub use claude::{ClaudeProvider, last_permission_mode as last_claude_permission_mode};
 pub use codex::CodexProvider;
 pub use copilot::CopilotProvider;
@@ -52,6 +59,7 @@ pub fn default_providers() -> Vec<Arc<dyn SessionProvider>> {
         Arc::new(CodexProvider::new(CodexProvider::default_root())),
         Arc::new(CopilotProvider::new(CopilotProvider::default_root())),
         Arc::new(OpenCodeProvider::new(OpenCodeProvider::default_root())),
+        Arc::new(AntigravityProvider::new(AntigravityProvider::default_root())),
     ]
 }
 
@@ -66,6 +74,9 @@ pub fn provider_for(agent: AgentKind) -> Arc<dyn SessionProvider> {
         AgentKind::Codex => Arc::new(CodexProvider::new(CodexProvider::default_root())),
         AgentKind::Copilot => Arc::new(CopilotProvider::new(CopilotProvider::default_root())),
         AgentKind::OpenCode => Arc::new(OpenCodeProvider::new(OpenCodeProvider::default_root())),
+        AgentKind::Antigravity => {
+            Arc::new(AntigravityProvider::new(AntigravityProvider::default_root()))
+        }
     }
 }
 
@@ -86,4 +97,28 @@ pub fn list_all(providers: &[Arc<dyn SessionProvider>]) -> Vec<SessionSummary> {
     }
     sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     sessions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A store left out of the defaults is a history list that never shows.
+    #[test]
+    fn every_agent_has_a_default_store() {
+        let agents: Vec<AgentKind> = default_providers()
+            .iter()
+            .map(|provider| provider.agent())
+            .collect();
+        for agent in [
+            AgentKind::Claude,
+            AgentKind::Codex,
+            AgentKind::Copilot,
+            AgentKind::OpenCode,
+            AgentKind::Antigravity,
+        ] {
+            assert!(agents.contains(&agent), "{} has no store", agent.label());
+            assert_eq!(provider_for(agent).agent(), agent);
+        }
+    }
 }

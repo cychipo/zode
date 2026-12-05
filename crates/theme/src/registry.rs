@@ -8,8 +8,9 @@ use parking_lot::RwLock;
 use thiserror::Error;
 
 use crate::{
-    Appearance, AppearanceContent, ChevronIcons, DEFAULT_ICON_THEME_NAME, DirectoryIcons,
-    IconDefinition, IconTheme, IconThemeFamilyContent, Theme, ThemeFamily, default_icon_theme,
+    Appearance, AppearanceContent, ChevronIcons, DEFAULT_DARK_THEME, DEFAULT_ICON_THEME_NAME,
+    DEFAULT_LIGHT_THEME, DirectoryIcons, IconDefinition, IconTheme, IconThemeFamilyContent, Theme,
+    ThemeFamily, default_icon_theme,
 };
 
 /// The metadata for a theme.
@@ -22,9 +23,16 @@ pub struct ThemeMeta {
 }
 
 /// An error indicating that the theme with the given name was not found.
+///
+/// Only reachable if the registry holds neither bundled theme, which
+/// [`ThemeRegistry::new`] rules out.
 #[derive(Debug, Error, Clone)]
 #[error("theme not found: {0}")]
 pub struct ThemeNotFoundError(pub SharedString);
+
+fn is_bundled_name(name: &str) -> bool {
+    name == DEFAULT_DARK_THEME || name == DEFAULT_LIGHT_THEME
+}
 
 /// An error indicating that the icon theme with the given name was not found.
 #[derive(Debug, Error, Clone)]
@@ -108,16 +116,9 @@ impl ThemeRegistry {
             assets,
         };
 
-        // We're loading the Zode default theme, as we need a theme to be loaded
-        // for tests.
-        registry.insert_theme_families([crate::fallback_themes::zed_default_themes()]);
-
-        let default_icon_theme = crate::default_icon_theme();
-        registry
-            .state
-            .write()
-            .icon_themes
-            .insert(default_icon_theme.name.clone(), default_icon_theme);
+        // The compile-time pair stands in until the bundled asset file replaces it,
+        // and is what tests and a failed asset load run on.
+        registry.insert_theme_families([crate::fallback_themes::zode_fallback_themes()]);
 
         registry
     }
@@ -133,6 +134,8 @@ impl ThemeRegistry {
     }
 
     /// Inserts the given theme families into the registry.
+    ///
+    /// Only the two bundled themes are accepted; see [`Self::get`].
     pub fn insert_theme_families(&self, families: impl IntoIterator<Item = ThemeFamily>) {
         for family in families.into_iter() {
             self.insert_themes(family.themes);
@@ -142,7 +145,10 @@ impl ThemeRegistry {
     /// Registers theme families for use in tests.
     #[cfg(any(test, feature = "test-support"))]
     pub fn register_test_themes(&self, families: impl IntoIterator<Item = ThemeFamily>) {
-        self.insert_theme_families(families);
+        let mut state = self.state.write();
+        for theme in families.into_iter().flat_map(|family| family.themes) {
+            state.themes.insert(theme.name.clone(), Arc::new(theme));
+        }
     }
 
     /// Registers icon themes for use in tests.
@@ -157,24 +163,36 @@ impl ThemeRegistry {
     }
 
     /// Inserts the given themes into the registry.
+    ///
+    /// A theme is accepted only under one of the two bundled names. Zode ships
+    /// "Zode Dark" and "Zode Light" and nothing else is selectable, so a family
+    /// from an extension or from the user's themes folder has no way in: it would
+    /// be listed, never chosen, and a bundled name taken by it would repaint the
+    /// built-in theme for everyone.
     pub fn insert_themes(&self, themes: impl IntoIterator<Item = Theme>) {
         let mut state = self.state.write();
         for theme in themes.into_iter() {
-            state.themes.insert(theme.name.clone(), Arc::new(theme));
+            if is_bundled_name(&theme.name) {
+                state.themes.insert(theme.name.clone(), Arc::new(theme));
+            } else {
+                log::debug!(
+                    "not registering theme {:?}: only the bundled themes are",
+                    theme.name
+                );
+            }
         }
     }
 
     /// Removes the themes with the given names from the registry.
+    ///
+    /// The bundled themes are not removable. Every lookup resolves to them (see
+    /// [`Self::get`]), and an extension being uninstalled is enough to reach this
+    /// with their names in hand.
     pub fn remove_user_themes(&self, themes_to_remove: &[SharedString]) {
         self.state
             .write()
             .themes
-            .retain(|name, _| !themes_to_remove.contains(name))
-    }
-
-    /// Removes all themes from the registry.
-    pub fn clear(&self) {
-        self.state.write().themes.clear();
+            .retain(|name, _| is_bundled_name(name) || !themes_to_remove.contains(name))
     }
 
     /// Returns the names of all themes in the registry.
@@ -197,17 +215,41 @@ impl ThemeRegistry {
             .collect()
     }
 
-    /// Returns the theme with the given name.
-    pub fn get(&self, name: &str) -> Result<Arc<Theme>, ThemeNotFoundError> {
-        self.state
-            .read()
-            .themes
-            .get(name)
-            .ok_or_else(|| ThemeNotFoundError(name.to_string().into()))
-            .cloned()
+    /// Returns the bundled theme with the given name, if that is one.
+    pub fn find(&self, name: &str) -> Option<Arc<Theme>> {
+        self.state.read().themes.get(name).cloned()
     }
 
-    /// Returns the default icon theme.
+    /// Returns the theme with the given name, or the dark theme when the name is
+    /// not one of the bundled two.
+    ///
+    /// **The name is only a preference.** The theme set is fixed: a `theme` written
+    /// into settings by an older version or another editor, and a theme an
+    /// extension ships, all resolve here, and none of them can fail. Use
+    /// [`Self::find`] to tell a bundled name from any other, and
+    /// [`Self::get_for_appearance`] to answer "the light one" or "the dark one".
+    pub fn get(&self, name: &str) -> Result<Arc<Theme>, ThemeNotFoundError> {
+        let state = self.state.read();
+        state
+            .themes
+            .get(name)
+            .or_else(|| state.themes.get(DEFAULT_DARK_THEME))
+            .cloned()
+            .ok_or_else(|| ThemeNotFoundError(DEFAULT_DARK_THEME.into()))
+    }
+
+    /// Returns the bundled theme of the given appearance.
+    pub fn get_for_appearance(
+        &self,
+        appearance: Appearance,
+    ) -> Result<Arc<Theme>, ThemeNotFoundError> {
+        self.get(match appearance {
+            Appearance::Light => DEFAULT_LIGHT_THEME,
+            Appearance::Dark => DEFAULT_DARK_THEME,
+        })
+    }
+
+    /// Returns the default icon theme, the set made for dark surfaces.
     pub fn default_icon_theme(&self) -> Result<Arc<IconTheme>, IconThemeNotFoundError> {
         self.get_icon_theme(DEFAULT_ICON_THEME_NAME)
     }
@@ -215,16 +257,13 @@ impl ThemeRegistry {
     /// Returns the metadata of all icon themes in the registry.
     ///
     /// Always exactly one: this build ships a single icon theme and does not offer
-    /// a choice of them — see [`Self::get_icon_theme`].
+    /// a choice of them — see [`Self::get_icon_theme`]. It is drawn once per
+    /// appearance, but under one name, so that is still one entry.
     pub fn list_icon_themes(&self) -> Vec<ThemeMeta> {
-        self.default_icon_theme()
-            .map(|theme| {
-                vec![ThemeMeta {
-                    name: theme.name.clone(),
-                    appearance: theme.appearance,
-                }]
-            })
-            .unwrap_or_default()
+        vec![ThemeMeta {
+            name: DEFAULT_ICON_THEME_NAME.into(),
+            appearance: Appearance::Dark,
+        }]
     }
 
     /// Returns this build's icon theme, whatever was asked for.
@@ -238,25 +277,31 @@ impl ThemeRegistry {
     /// reaches it: the resolution path is shared with the *colour* theme, which is
     /// freely configurable, and pulling the icon half out of those functions would
     /// put a working feature at risk to remove a dead one.
+    ///
+    /// The answer is the dark-surface set; callers that know the surface use
+    /// [`Self::icon_theme_for_appearance`]. It stays a `Result` because extension
+    /// plumbing resolves icon themes by name and expects a miss to be possible.
     pub fn get_icon_theme(&self, _name: &str) -> Result<Arc<IconTheme>, IconThemeNotFoundError> {
-        self.state
-            .read()
-            .icon_themes
-            .get(DEFAULT_ICON_THEME_NAME)
-            .ok_or_else(|| IconThemeNotFoundError(DEFAULT_ICON_THEME_NAME.into()))
-            .cloned()
+        Ok(crate::default_icon_theme())
+    }
+
+    /// Returns the icon set made for `appearance`: its tints are baked into the
+    /// artwork, so the one drawn on a light surface is not the one drawn on a dark
+    /// one. Both carry the same name and the same associations.
+    pub fn icon_theme_for_appearance(&self, appearance: Appearance) -> Arc<IconTheme> {
+        crate::icon_theme_for_appearance(appearance)
     }
 
     /// Removes the icon themes with the given names from the registry.
     ///
-    /// The built-in icon theme is not removable. Since [`Self::get_icon_theme`]
-    /// resolves everything to that one entry, dropping it would leave every file
-    /// and folder in the editor with no icon at all — and an extension being
-    /// uninstalled is enough to reach this with the reserved name in hand.
+    /// The built-in icon theme is not in the registry's table at all — it is
+    /// served directly — so an extension being uninstalled cannot take the file
+    /// icons with it, whatever names it passes.
     pub fn remove_icon_themes(&self, icon_themes_to_remove: &[SharedString]) {
-        self.state.write().icon_themes.retain(|name, _| {
-            name.as_ref() == DEFAULT_ICON_THEME_NAME || !icon_themes_to_remove.contains(name)
-        })
+        self.state
+            .write()
+            .icon_themes
+            .retain(|name, _| !icon_themes_to_remove.contains(name))
     }
 
     /// Loads the icon theme from the icon theme family and adds it to the registry.
@@ -384,6 +429,103 @@ mod tests {
         }
     }
 
+    fn theme_named(name: &str, appearance: Appearance) -> Theme {
+        let mut theme = crate::fallback_themes::fallback_theme(appearance);
+        theme.name = name.to_string().into();
+        theme
+    }
+
+    fn family_of(themes: Vec<Theme>) -> ThemeFamily {
+        ThemeFamily {
+            id: "test".into(),
+            name: "Test".into(),
+            author: String::new().into(),
+            themes,
+            scales: crate::default_color_scales(),
+        }
+    }
+
+    fn zode_names() -> Vec<SharedString> {
+        vec![
+            crate::DEFAULT_DARK_THEME.into(),
+            crate::DEFAULT_LIGHT_THEME.into(),
+        ]
+    }
+
+    /// The fixed pair, whatever else is asked of the registry.
+    #[test]
+    fn a_fresh_registry_lists_exactly_the_two_themes() {
+        assert_eq!(ThemeRegistry::default().list_names(), zode_names());
+    }
+
+    /// An old setting, a hand-typed name or a theme an extension used to ship all
+    /// still resolve, to the dark theme.
+    #[test]
+    fn a_name_that_is_not_bundled_resolves_to_the_dark_theme() {
+        let registry = ThemeRegistry::default();
+        for asked_for in ["One Dark", "", "zode dark", "Ayu Light"] {
+            assert_eq!(
+                registry
+                    .get(asked_for)
+                    .map(|theme| theme.name.to_string())
+                    .ok(),
+                Some(crate::DEFAULT_DARK_THEME.to_string()),
+                "asking for {asked_for:?}"
+            );
+        }
+        assert_eq!(
+            registry
+                .get(crate::DEFAULT_LIGHT_THEME)
+                .map(|theme| theme.appearance)
+                .ok(),
+            Some(Appearance::Light),
+            "the light theme is still reachable by its own name"
+        );
+    }
+
+    #[test]
+    fn the_theme_for_an_appearance_is_the_one_of_that_appearance() {
+        let registry = ThemeRegistry::default();
+        for (appearance, name) in [
+            (Appearance::Dark, crate::DEFAULT_DARK_THEME),
+            (Appearance::Light, crate::DEFAULT_LIGHT_THEME),
+        ] {
+            let theme = registry.get_for_appearance(appearance).ok();
+            assert_eq!(theme.as_ref().map(|theme| theme.name.as_ref()), Some(name));
+            assert_eq!(theme.map(|theme| theme.appearance), Some(appearance));
+        }
+    }
+
+    /// Families arrive from a bundled asset file and from nowhere else; a family
+    /// carrying any other name is dropped rather than listed.
+    #[test]
+    fn a_theme_with_another_name_is_not_accepted() {
+        let registry = ThemeRegistry::default();
+        registry.insert_theme_families([family_of(vec![
+            theme_named("One Dark", Appearance::Dark),
+            theme_named("Gruvbox", Appearance::Light),
+        ])]);
+
+        assert_eq!(registry.list_names(), zode_names());
+        assert_eq!(
+            registry
+                .get("Gruvbox")
+                .map(|theme| theme.name.to_string())
+                .ok(),
+            Some(crate::DEFAULT_DARK_THEME.to_string())
+        );
+    }
+
+    /// Uninstalling an extension reaches `remove_user_themes` with whatever names
+    /// it carried; the bundled pair must survive that.
+    #[test]
+    fn the_bundled_themes_cannot_be_removed() {
+        let registry = ThemeRegistry::default();
+        registry.remove_user_themes(&zode_names());
+
+        assert_eq!(registry.list_names(), zode_names());
+    }
+
     /// The locked contract, asserted directly rather than inferred from the
     /// icons that come out the other end.
     #[test]
@@ -405,6 +547,59 @@ mod tests {
                 "asking for {asked_for:?} must still resolve to the built-in set"
             );
         }
+    }
+
+    #[test]
+    fn the_icon_theme_is_zode_icons() {
+        let registry = ThemeRegistry::default();
+        assert_eq!(
+            registry.get_icon_theme("").unwrap().name.as_ref(),
+            "Zode Icons"
+        );
+        assert_eq!(
+            registry
+                .get_icon_theme("Material Icon Theme")
+                .unwrap()
+                .name
+                .as_ref(),
+            "Zode Icons"
+        );
+    }
+
+    /// One name for the setting, two sets of artwork: the tints are baked into
+    /// the files, so a light surface needs its own.
+    #[test]
+    fn the_icon_theme_for_an_appearance_draws_from_that_appearances_set() {
+        let registry = ThemeRegistry::default();
+        for (appearance, directory) in
+            [(Appearance::Dark, "/dark/"), (Appearance::Light, "/light/")]
+        {
+            let theme = registry.icon_theme_for_appearance(appearance);
+            assert_eq!(theme.name.as_ref(), DEFAULT_ICON_THEME_NAME);
+            assert_eq!(theme.appearance, appearance);
+            assert!(
+                theme
+                    .file_icons
+                    .values()
+                    .all(|icon| icon.path.contains(directory)),
+                "{appearance:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_zode_icons_are_listed() {
+        let registry = ThemeRegistry::default();
+        registry
+            .load_icon_theme(contributed_family("Something Else"), Path::new("icons"))
+            .unwrap();
+
+        let names = registry
+            .list_icon_themes()
+            .into_iter()
+            .map(|meta| meta.name.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["Zode Icons".to_string()]);
     }
 
     /// A registered-but-unreachable theme must not be advertised as a choice —

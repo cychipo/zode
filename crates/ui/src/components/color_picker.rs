@@ -9,6 +9,7 @@
 //! is in the mapping between a point and a colour, and that mapping is the only
 //! part that can be tested without a window.
 
+use crate::design_metrics::dialog;
 use crate::prelude::*;
 use gpui::{
     Bounds, DismissEvent, EventEmitter, Hsla, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
@@ -118,7 +119,7 @@ impl EventEmitter<ColorChanged> for ColorPicker {}
 impl EventEmitter<DismissEvent> for ColorPicker {}
 
 const AREA_HEIGHT: Pixels = px(140.);
-const HUE_HEIGHT: Pixels = px(14.);
+const HUE_HEIGHT: Pixels = px(10.);
 const HANDLE_SIZE: Pixels = px(12.);
 /// One arrow press. Small enough to tune with, large enough to cross the area
 /// without holding the key for a minute.
@@ -217,7 +218,7 @@ impl Render for ColorPicker {
         v_flex()
             .key_context("ColorPicker")
             .w_full()
-            .gap_2()
+            .gap(px(12.))
             .child(
                 // Two stacked gradients rather than a grid of swatches: white to
                 // the pure hue across, transparent to black down. Two quads for
@@ -228,7 +229,7 @@ impl Render for ColorPicker {
                     .relative()
                     .w_full()
                     .h(AREA_HEIGHT)
-                    .rounded_sm()
+                    .rounded(px(dialog::COLOUR_HEX_RADIUS))
                     .overflow_hidden()
                     .bg(linear_gradient(
                         90.,
@@ -304,7 +305,9 @@ impl Render for ColorPicker {
                     .debug_selector(|| "colour-picker-hue".into())
                     .w_full()
                     .h(HUE_HEIGHT)
-                    .rounded_sm()
+                    .rounded(px(HUE_HEIGHT.as_f32() / 2.))
+                    .border_1()
+                    .border_color(colors.border_variant)
                     .overflow_hidden()
                     .children(hue_bar_stops().into_iter().map(|(from, to)| {
                         div().flex_1().h_full().bg(linear_gradient(
@@ -344,24 +347,37 @@ impl Render for ColorPicker {
             .child(
                 h_flex()
                     .w_full()
-                    .gap_1()
-                    .justify_between()
+                    .gap_2()
+                    .items_center()
                     .child(
                         div()
-                            .size(px(20.))
-                            .rounded_sm()
+                            .size(px(dialog::COLOUR_SWATCH))
+                            .flex_none()
+                            .rounded(px(dialog::COLOUR_SWATCH_RADIUS))
                             .border_1()
-                            .border_color(colors.border)
+                            .border_color(colors.border_selected)
                             .bg(current),
                     )
                     .child(
-                        Label::new(workspace_hex(current))
-                            .size(LabelSize::Small)
-                            .color(if self.hex_error {
-                                Color::Error
-                            } else {
-                                Color::Muted
-                            }),
+                        h_flex()
+                            .flex_1()
+                            .h(px(dialog::COLOUR_HEX_HEIGHT))
+                            .px(px(10.))
+                            .items_center()
+                            .rounded(px(dialog::COLOUR_HEX_RADIUS))
+                            .border_1()
+                            .border_color(colors.border_variant)
+                            .bg(colors.background)
+                            .child(
+                                Label::new(workspace_hex(current))
+                                    .size(LabelSize::Row)
+                                    .buffer_font(cx)
+                                    .color(if self.hex_error {
+                                        Color::Error
+                                    } else {
+                                        Color::Default
+                                    }),
+                            ),
                     ),
             )
     }
