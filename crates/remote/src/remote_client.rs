@@ -315,6 +315,29 @@ impl From<&State> for ConnectionState {
     }
 }
 
+/// What the end of the proxy process means for the connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProxyExit {
+    /// The client asked the remote processes to shut down, so an exit of any
+    /// kind -- the server closing its end of the streams included -- is the
+    /// shutdown finishing.
+    AfterShutdown,
+    ServerNotRunning,
+    Unexpected,
+}
+
+impl ProxyExit {
+    fn new(exit_code: i32, shutting_down: bool) -> Self {
+        if shutting_down {
+            return Self::AfterShutdown;
+        }
+        match ProxyLaunchError::from_exit_code(exit_code) {
+            Some(ProxyLaunchError::ServerNotRunning) => Self::ServerNotRunning,
+            None => Self::Unexpected,
+        }
+    }
+}
+
 pub struct RemoteClient {
     client: Arc<ChannelClient>,
     unique_identifier: String,
@@ -837,6 +860,13 @@ impl RemoteClient {
         }
     }
 
+    /// Whether the remote processes were asked to shut down: `shutdown_processes`
+    /// takes the state for good, while every other change replaces it within
+    /// the same update.
+    fn is_shutting_down(&self) -> bool {
+        self.state.is_none()
+    }
+
     fn monitor(
         this: WeakEntity<Self>,
         io_task: Task<Result<i32>>,
@@ -844,24 +874,32 @@ impl RemoteClient {
     ) -> Task<Result<()>> {
         cx.spawn(async move |cx| {
             let result = io_task.await;
+            let shutting_down = this.read_with(cx, |this, _| this.is_shutting_down())?;
 
             match result {
-                Ok(exit_code) => {
-                    if let Some(error) = ProxyLaunchError::from_exit_code(exit_code) {
-                        match error {
-                            ProxyLaunchError::ServerNotRunning => {
-                                log::error!("failed to reconnect because server is not running");
-                                this.update(cx, |this, cx| {
-                                    this.set_state(State::ServerNotRunning, cx);
-                                })?;
-                            }
-                        }
-                    } else {
+                Ok(exit_code) => match ProxyExit::new(exit_code, shutting_down) {
+                    ProxyExit::AfterShutdown => {
+                        log::info!(
+                            "proxy process exited with {exit_code} after the remote processes were asked to shut down"
+                        );
+                    }
+                    ProxyExit::ServerNotRunning => {
+                        log::error!("failed to reconnect because server is not running");
+                        this.update(cx, |this, cx| {
+                            this.set_state(State::ServerNotRunning, cx);
+                        })?;
+                    }
+                    ProxyExit::Unexpected => {
                         log::error!("proxy process terminated unexpectedly: {exit_code}");
                         this.update(cx, |this, cx| {
                             this.reconnect(cx).ok();
                         })?;
                     }
+                },
+                Err(error) if shutting_down => {
+                    log::info!(
+                        "remote io task ended with {error:#} after the remote processes were asked to shut down"
+                    );
                 }
                 Err(error) => {
                     log::warn!(
@@ -1349,6 +1387,25 @@ impl RemoteConnectionOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proxy_exit_after_a_requested_shutdown_is_expected() {
+        let server_not_running = ProxyLaunchError::ServerNotRunning.to_exit_code();
+
+        assert_eq!(ProxyExit::new(1, true), ProxyExit::AfterShutdown);
+        assert_eq!(
+            ProxyExit::new(server_not_running, true),
+            ProxyExit::AfterShutdown,
+            "the server may be gone before the proxy checks on it"
+        );
+        assert_eq!(ProxyExit::new(0, true), ProxyExit::AfterShutdown);
+
+        assert_eq!(ProxyExit::new(1, false), ProxyExit::Unexpected);
+        assert_eq!(
+            ProxyExit::new(server_not_running, false),
+            ProxyExit::ServerNotRunning
+        );
+    }
 
     #[test]
     fn test_ssh_display_name_prefers_nickname() {

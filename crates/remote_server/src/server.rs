@@ -887,6 +887,21 @@ pub enum ExecuteProxyError {
 }
 
 impl ExecuteProxyError {
+    /// Whether forwarding ended because the server closed its end of the
+    /// streams, as it does when it quits -- a shutdown the client asked for
+    /// among others. Whether that was expected is for the client to say; a
+    /// server that is gone afterwards is still reported below.
+    fn is_server_closing_its_streams(&self) -> bool {
+        match self {
+            Self::StdoutTask(error) | Self::StderrTask(error) => error.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::UnexpectedEof)
+            }),
+            _ => false,
+        }
+    }
+
     pub fn to_exit_code(&self) -> i32 {
         match self {
             ExecuteProxyError::ServerNotRunning(proxy_launch_error) => {
@@ -1009,7 +1024,11 @@ pub(crate) fn execute_proxy(
             result = stderr_task.fuse() => result.map_err(ExecuteProxyError::StderrTask),
         }
     }) {
-        log::error!("encountered error while forwarding messages: {forwarding_result:#}",);
+        if forwarding_result.is_server_closing_its_streams() {
+            log::info!("the server closed the connection: {forwarding_result:#}");
+        } else {
+            log::error!("encountered error while forwarding messages: {forwarding_result:#}",);
+        }
         if !matches!(smol::block_on(check_server_running(server_pid)), Ok(true)) {
             log::error!("server exited unexpectedly");
             return Err(ExecuteProxyError::ServerNotRunning(
@@ -1413,6 +1432,37 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn the_server_closing_its_streams_is_told_apart_from_a_failure() {
+        let ended_stream = smol::block_on(handle_io(
+            futures::io::Cursor::new(Vec::new()),
+            futures::io::sink(),
+            "stdout",
+        ))
+        .expect_err("a stream that ends stops forwarding");
+        assert!(ExecuteProxyError::StdoutTask(ended_stream).is_server_closing_its_streams());
+
+        let stderr_closed = anyhow!(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "stderr closed"
+        ));
+        assert!(ExecuteProxyError::StderrTask(stderr_closed).is_server_closing_its_streams());
+
+        let broken_pipe = anyhow!(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+            .context("failed to write message to stdout");
+        assert!(!ExecuteProxyError::StdoutTask(broken_pipe).is_server_closing_its_streams());
+
+        let client_gone = smol::block_on(handle_io(
+            futures::io::Cursor::new(Vec::new()),
+            futures::io::sink(),
+            "stdin",
+        ))
+        .expect_err("a stream that ends stops forwarding");
+        assert!(
+            !ExecuteProxyError::StdinTask(client_gone).is_server_closing_its_streams(),
+            "stdin ending is the client's side, not the server's"
+        );
+    }
     /// A folder under the system's temporary one, removed when this is dropped.
     struct ScratchDirectory(PathBuf);
 
