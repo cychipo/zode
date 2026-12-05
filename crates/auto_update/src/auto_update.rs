@@ -733,9 +733,14 @@ impl AutoUpdater {
             .await
             .context("Failed to create installer dir")?;
         let target_path = Self::target_path(&installer_dir).await?;
-        download_release(&target_path, release, client)
-            .await
-            .with_context(|| format!("Failed to download update to {}", target_path.display()))?;
+        // Hashing the release as it streams in is CPU work over the whole file, so it
+        // runs off the main thread rather than in this foreground task.
+        cx.background_spawn({
+            let target_path = target_path.clone();
+            async move { download_release(&target_path, release, client).await }
+        })
+        .await
+        .with_context(|| format!("Failed to download update to {}", target_path.display()))?;
 
         this.update(cx, |this, cx| {
             this.status = AutoUpdateStatus::Installing {
@@ -834,7 +839,13 @@ impl AutoUpdater {
         match OS {
             "macos" => install_release_macos(&installer_dir, target_path, cx).await,
             "linux" => install_release_linux(&installer_dir, target_path, cx).await,
-            "windows" => install_release_windows(target_path).await,
+            // Starting the installer is a synchronous `CreateProcess`, which on Windows waits
+            // for antivirus to scan a freshly downloaded executable: seconds, not
+            // milliseconds, so it stays off the main thread.
+            "windows" => {
+                cx.background_spawn(install_release_windows(target_path.to_owned()))
+                    .await
+            }
             unsupported_os => anyhow::bail!("not supported: {unsupported_os}"),
         }
     }
@@ -1249,8 +1260,8 @@ async fn cleanup_windows() -> Result<()> {
     Ok(())
 }
 
-async fn install_release_windows(downloaded_installer: &Path) -> Result<Option<PathBuf>> {
-    let mut cmd = new_command(downloaded_installer);
+async fn install_release_windows(downloaded_installer: PathBuf) -> Result<Option<PathBuf>> {
+    let mut cmd = new_command(&downloaded_installer);
     cmd.arg("/verysilent")
         .arg("/update=true")
         .arg("!desktopicon")
@@ -1448,6 +1459,9 @@ mod tests {
         cx.background_executor.allow_parking();
         zlog::init_test();
         let release_available = Arc::new(AtomicBool::new(false));
+        // Hashing and writing a release of a hundred megabytes or more must not run on the
+        // thread that draws the UI.
+        let downloaded_on_main_thread = Arc::new(parking_lot::Mutex::new(None));
 
         let (dmg_tx, dmg_rx) = oneshot::channel::<String>();
 
@@ -1465,10 +1479,14 @@ mod tests {
 
             let release_available = Arc::clone(&release_available);
             let dmg_rx = Arc::new(parking_lot::Mutex::new(Some(dmg_rx)));
+            let executor = cx.background_executor().clone();
+            let downloaded_on_main_thread = downloaded_on_main_thread.clone();
             let fake_client_http = FakeHttpClient::create(move |req| {
                 let release_available = release_available.load(atomic::Ordering::Relaxed);
                 let dmg_rx = dmg_rx.clone();
                 let latest_path = latest_path.clone();
+                let executor = executor.clone();
+                let downloaded_on_main_thread = downloaded_on_main_thread.clone();
                 async move {
                     if latest_path == req.uri().path() {
                         // A real GitHub release host, because the updater now refuses to
@@ -1490,6 +1508,7 @@ mod tests {
                         );
                         return Ok(Response::builder().status(200).body(body.into()).unwrap());
                     } else if req.uri().path() == "/new-download" {
+                        *downloaded_on_main_thread.lock() = Some(executor.is_main_thread());
                         return Ok(Response::builder()
                             .status(200)
                             .body({
@@ -1593,6 +1612,11 @@ mod tests {
         let path = will_restart.await.unwrap().unwrap();
         assert_eq!(path, tmp_dir.path().join("zed"));
         assert_eq!(std::fs::read_to_string(path).unwrap(), FAKE_UPDATE_BODY);
+        assert_eq!(
+            *downloaded_on_main_thread.lock(),
+            Some(false),
+            "the release must be downloaded and hashed off the main thread"
+        );
     }
 
     /// The point of the digest is to reject bytes that are not the published ones, and a

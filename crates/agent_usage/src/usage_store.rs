@@ -480,6 +480,10 @@ impl AgentUsageStore {
     }
 
     /// Reads both agents' quota once, concurrently.
+    ///
+    /// The read runs on the background executor: it spawns `codex`, may shell
+    /// out to the keychain, and waits on HTTP, and any one of those blocking
+    /// for a moment is a moment the whole UI does not draw.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.fetching {
             return;
@@ -505,9 +509,15 @@ impl AgentUsageStore {
 
         let http_client = cx.http_client();
         let executor = cx.background_executor().clone();
+        let reading = cx.background_spawn(read_both(
+            target,
+            claude_on,
+            codex_on,
+            http_client,
+            executor,
+        ));
         self._fetch = Some(cx.spawn(async move |this, cx| {
-            let (claude_outcome, codex_outcome) =
-                read_both(target, claude_on, codex_on, http_client, executor).await;
+            let (claude_outcome, codex_outcome) = reading.await;
 
             this.update(cx, |this, cx| {
                 this.apply(claude_outcome, codex_outcome, Utc::now());
