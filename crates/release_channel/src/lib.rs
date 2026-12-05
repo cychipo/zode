@@ -37,6 +37,13 @@ pub static RELEASE_CHANNEL: LazyLock<ReleaseChannel> =
 /// copies of this string would be two things to change and one to forget.
 pub const RELEASE_REPO: &str = "tgiap04/zode";
 
+/// The AppUserModelID of the current release channel, Windows only. See
+/// [`ReleaseChannel::app_user_model_id`].
+#[cfg(target_os = "windows")]
+pub fn app_user_model_id() -> &'static str {
+    RELEASE_CHANNEL.app_user_model_id()
+}
+
 /// The app identifier for the current release channel, Windows only.
 #[cfg(target_os = "windows")]
 pub fn app_identifier() -> &'static str {
@@ -240,6 +247,14 @@ impl ReleaseChannel {
         }
     }
 
+    /// Returns the AppUserModelID Windows groups this channel's windows and
+    /// toasts under: the installer gives it to the Start menu shortcut, and
+    /// toasts posted under an ID that no shortcut carries are refused. Must
+    /// match `$appUserId` in `script/bundle-windows.ps1`.
+    pub fn app_user_model_id(&self) -> &'static str {
+        self.app_id()
+    }
+
     /// Returns the query parameter for this [`ReleaseChannel`].
     pub fn release_query_param(&self) -> Option<&'static str> {
         match self {
@@ -272,6 +287,57 @@ impl FromStr for ReleaseChannel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The installer and the running app must claim the same ID, or the
+    /// shortcut and the process group apart and toasts are refused.
+    #[test]
+    fn each_channel_claims_the_app_user_model_id_the_installer_gives_it() {
+        let script = include_str!("../../../script/bundle-windows.ps1");
+        let installer = script
+            .split_once("function BuildInstaller")
+            .map(|(_, installer)| installer)
+            .expect("bundle-windows.ps1 builds the installer");
+
+        let mut channel = None;
+        let mut found = Vec::new();
+        for line in installer.lines().map(str::trim) {
+            if let Some(name) = line
+                .strip_suffix(" {")
+                .and_then(|name| name.strip_prefix('"'))
+                .and_then(|name| name.strip_suffix('"'))
+            {
+                channel = ReleaseChannel::from_str(name).ok();
+            } else if let Some(id) = line
+                .strip_prefix("$appUserId = \"")
+                .and_then(|id| id.strip_suffix('"'))
+            {
+                let channel = channel.expect("$appUserId is set inside a channel's block");
+                found.push((channel, id));
+            }
+        }
+
+        found.sort_by_key(|(channel, _)| channel.dev_name());
+        let mut expected = ReleaseChannel::ALL
+            .iter()
+            .map(|channel| (*channel, channel.app_user_model_id()))
+            .collect::<Vec<_>>();
+        expected.sort_by_key(|(channel, _)| channel.dev_name());
+        assert_eq!(found, expected);
+    }
+
+    /// Sharing upstream Zed's ID merges Zode into an installed Zed's taskbar
+    /// button and brands Zode's toasts as Zed's.
+    #[test]
+    fn no_channel_claims_upstream_zeds_app_user_model_id() {
+        for channel in ReleaseChannel::ALL {
+            let id = channel.app_user_model_id();
+            assert!(!id.starts_with("ZedIndustries."), "{channel:?} claims {id}");
+            assert!(
+                id.len() <= 128 && !id.contains(char::is_whitespace),
+                "{channel:?} claims {id:?}, which Windows does not accept"
+            );
+        }
+    }
 
     #[test]
     fn build_metadata_is_dropped() {
