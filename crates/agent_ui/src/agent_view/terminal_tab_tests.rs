@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent_view::{AgentView, SessionIntent, SessionOrigin, State};
+use crate::agent_view::{SessionIntent, SessionOrigin};
 use fs::FakeFs;
 use gpui::{
     AppContext as _, Bounds, Entity, Pixels, TestAppContext, VisualContext as _, VisualTestContext,
@@ -8,6 +8,7 @@ use gpui::{
 use project::{AgentId, Project};
 use serde_json::json;
 use settings::SettingsStore;
+use std::sync::Arc;
 use terminal::Terminal;
 use terminal::terminal_settings::{AlternateScroll, CursorShape};
 use terminal_view::TerminalView;
@@ -31,7 +32,15 @@ fn init(cx: &mut TestAppContext) {
 struct Rig {
     view: Entity<AgentView>,
     terminal_view: Entity<TerminalView>,
+    fs: Arc<FakeFs>,
     workspace: Entity<workspace::Workspace>,
+}
+
+impl Rig {
+    fn terminal(&self, cx: &mut VisualTestContext) -> Entity<Terminal> {
+        self.terminal_view
+            .read_with(cx, |view, _| view.terminal().clone())
+    }
 }
 
 /// A terminal with no process behind it.
@@ -117,6 +126,7 @@ async fn rig(cx: &mut TestAppContext) -> (Rig, &mut VisualTestContext) {
         Rig {
             view,
             terminal_view,
+            fs,
             workspace,
         },
         cx,
@@ -248,4 +258,153 @@ async fn the_shell_left_behind_keeps_its_last_row_on_the_bottom_inset(cx: &mut T
         "below the shell's last row is the inset and nothing else, got {gap_below:?}"
     );
     assert!(top > cells.top(), "the part row goes above the first row");
+}
+
+/// What a drop onto the tab typed, and the entries it was made from.
+struct DropFixture {
+    first: workspace::SelectedEntry,
+    second: workspace::SelectedEntry,
+}
+
+/// Puts two files into the project, one in a folder, and finds their entries.
+async fn project_entries_to_drop(rig: &Rig, cx: &mut VisualTestContext) -> DropFixture {
+    rig.fs
+        .insert_tree(
+            path!("/w"),
+            json!({ "src": { "main.rs": "" }, "notes.txt": "" }),
+        )
+        .await;
+    cx.run_until_parked();
+    let project = rig.view.read_with(cx, |view, _| view.project.clone());
+    project.read_with(cx, |project, cx| {
+        let worktree = project
+            .visible_worktrees(cx)
+            .next()
+            .expect("the project has its worktree")
+            .read(cx);
+        let entry = |path: &str| workspace::SelectedEntry {
+            worktree_id: worktree.id(),
+            entry_id: worktree
+                .entry_for_path(util::rel_path::RelPath::unix(path).expect("a relative path"))
+                .expect("the file is in the worktree")
+                .id,
+        };
+        DropFixture {
+            first: entry("src/main.rs"),
+            second: entry("notes.txt"),
+        }
+    })
+}
+
+fn dragged(fixture: &DropFixture) -> workspace::DraggedSelection {
+    workspace::DraggedSelection {
+        active_selection: fixture.first,
+        marked_selections: Arc::from([fixture.first, fixture.second]),
+    }
+}
+
+/// Hands `dropped` to the tab the way the pane does when a drag ends on it.
+fn drop_on_the_tab(rig: &Rig, dropped: &dyn Any, cx: &mut VisualTestContext) -> bool {
+    let pane = rig
+        .workspace
+        .read_with(cx, |workspace, _| workspace.active_pane().clone());
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            let tab = pane.active_item().expect("the tab is in the pane");
+            tab.handle_drop(pane, dropped, window, cx)
+        })
+    })
+}
+
+fn pty_writes(rig: &Rig, cx: &mut VisualTestContext) -> Vec<String> {
+    rig.terminal(cx)
+        .update(cx, |terminal, _| terminal.take_input_log())
+        .into_iter()
+        .map(|bytes| String::from_utf8(bytes).expect("a drop types text"))
+        .collect()
+}
+
+/// Dragging from the project panel onto an agent tab types what a plain
+/// terminal would, with the paths relative to the folder the agent runs in,
+/// which is how it takes a file mention.
+#[gpui::test]
+async fn a_project_entry_dropped_on_the_tab_types_its_relative_path(cx: &mut TestAppContext) {
+    let (rig, cx) = rig(cx).await;
+    let fixture = project_entries_to_drop(&rig, cx).await;
+    pty_writes(&rig, cx);
+
+    assert!(drop_on_the_tab(&rig, &dragged(&fixture), cx));
+    assert_eq!(
+        pty_writes(&rig, cx),
+        vec![terminal_view::dropped_paths_text(&[
+            PathBuf::from("src").join("main.rs"),
+            PathBuf::from("notes.txt"),
+        ])]
+    );
+
+    assert!(drop_on_the_tab(&rig, &fixture.first.entry_id, cx));
+    assert_eq!(
+        pty_writes(&rig, cx),
+        vec![terminal_view::dropped_paths_text(&[
+            PathBuf::from("src").join("main.rs")
+        ])]
+    );
+}
+
+#[gpui::test]
+async fn a_file_from_outside_the_project_types_its_full_path(cx: &mut TestAppContext) {
+    let (rig, cx) = rig(cx).await;
+    pty_writes(&rig, cx);
+
+    let outside = PathBuf::from(path!("/elsewhere/screenshot.png"));
+    let external = ExternalPaths(vec![outside.clone()].into());
+    assert!(drop_on_the_tab(&rig, &external, cx));
+    assert_eq!(
+        pty_writes(&rig, cx),
+        vec![terminal_view::dropped_paths_text(&[outside])]
+    );
+}
+
+#[gpui::test]
+async fn a_drop_the_tab_does_not_understand_is_left_to_the_pane(cx: &mut TestAppContext) {
+    let (rig, cx) = rig(cx).await;
+    pty_writes(&rig, cx);
+
+    assert!(!drop_on_the_tab(&rig, &42_u32, cx));
+    assert!(pty_writes(&rig, cx).is_empty());
+}
+
+/// A tab still starting has no terminal to type into, so the pane keeps the
+/// drop and opens the file.
+#[gpui::test]
+async fn a_tab_without_a_terminal_leaves_a_drop_to_the_pane(cx: &mut TestAppContext) {
+    let (rig, cx) = rig(cx).await;
+    let fixture = project_entries_to_drop(&rig, cx).await;
+    rig.view.update(cx, |view, _| view.state = State::Starting);
+    pty_writes(&rig, cx);
+
+    assert!(!drop_on_the_tab(&rig, &dragged(&fixture), cx));
+    assert!(pty_writes(&rig, cx).is_empty());
+}
+
+#[test]
+fn a_path_is_made_relative_only_below_its_base() {
+    let base = PathBuf::from(path!("/w"));
+    assert_eq!(
+        relative_to(PathBuf::from(path!("/w/src/main.rs")), Some(&base)),
+        PathBuf::from("src").join("main.rs")
+    );
+    assert_eq!(
+        relative_to(PathBuf::from(path!("/elsewhere/a.txt")), Some(&base)),
+        PathBuf::from(path!("/elsewhere/a.txt"))
+    );
+    assert_eq!(
+        relative_to(base.clone(), Some(&base)),
+        base,
+        "the base itself stays a path rather than becoming empty"
+    );
+    assert_eq!(
+        relative_to(PathBuf::from(path!("/w/a.txt")), None),
+        PathBuf::from(path!("/w/a.txt"))
+    );
 }

@@ -14,7 +14,6 @@ use gpui::{
     Pixels, Point, Render, ScrollWheelEvent, Styled, Subscription, Task, WeakEntity, actions,
     anchored, deferred, div,
 };
-use itertools::Itertools;
 use menu;
 use persistence::TerminalDb;
 use project::{Project, ProjectEntryId, search::SearchQuery};
@@ -51,7 +50,7 @@ use ui::{
     prelude::*,
     scrollbars::{self, ScrollbarVisibility},
 };
-use util::ResultExt;
+use util::{ResultExt, shell::ShellKind};
 use workspace::{
     CloseActiveItem, DraggedSelection, DraggedTab, NewCenterTerminal, NewTerminal, Pane,
     ToolbarItemLocation, Workspace, WorkspaceId, delete_unloaded_items,
@@ -67,6 +66,65 @@ use zode_actions::assistant::InlineAssist;
 
 struct ImeState {
     marked_text: String,
+}
+
+/// What a drop of paths types into a text box, quoted for the system shell.
+/// See [`dropped_paths_text_for_shell`].
+pub fn dropped_paths_text(paths: &[PathBuf]) -> String {
+    dropped_paths_text_for_shell(paths, ShellKind::system())
+}
+
+/// What a drop of paths types into a shell of `shell_kind`: each path quoted
+/// so the shell reads it back as one literal word, set off by spaces so several
+/// stay apart and the cursor ends clear of the last one. Empty when no path
+/// can be typed.
+///
+/// A path holding a control character is left out: no quoting stops a newline
+/// from pressing Enter or an ESC from ending a bracketed paste early.
+pub fn dropped_paths_text_for_shell(paths: &[PathBuf], shell_kind: ShellKind) -> String {
+    let mut text = String::new();
+    for path in paths {
+        let quoted = path
+            .to_str()
+            .filter(|path| !path.chars().any(char::is_control))
+            .and_then(|path| shell_kind.try_quote_for_typing(path));
+        match quoted {
+            Some(quoted) => {
+                text.push(' ');
+                text.push_str(&quoted);
+            }
+            None => log::warn!("left out a dropped path that cannot be typed into a shell safely"),
+        }
+    }
+    if !text.is_empty() {
+        text.push(' ');
+    }
+    text
+}
+
+/// The absolute paths a drop from the project panel stands for, or `None` when
+/// the drop is not one.
+pub fn dropped_entry_paths(dropped: &dyn Any, project: &Project, cx: &App) -> Option<Vec<PathBuf>> {
+    if let Some(selection) = dropped.downcast_ref::<DraggedSelection>() {
+        Some(
+            selection
+                .items()
+                .map(|selected_entry| selected_entry.entry_id)
+                .filter_map(|entry_id| project.path_for_entry(entry_id, cx))
+                .filter_map(|project_path| project.absolute_path(&project_path, cx))
+                .collect(),
+        )
+    } else if let Some(&entry_id) = dropped.downcast_ref::<ProjectEntryId>() {
+        Some(
+            project
+                .path_for_entry(entry_id, cx)
+                .and_then(|project_path| project.absolute_path(&project_path, cx))
+                .into_iter()
+                .collect(),
+        )
+    } else {
+        None
+    }
 }
 
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
@@ -852,13 +910,35 @@ impl TerminalView {
         });
     }
 
-    fn add_paths_to_terminal(&self, paths: &[PathBuf], window: &mut Window, cx: &mut App) {
-        let mut text = paths.iter().map(|path| format!(" {path:?}")).join("");
-        text.push(' ');
+    pub fn add_paths_to_terminal(&self, paths: &[PathBuf], window: &mut Window, cx: &mut App) {
+        let text = dropped_paths_text_for_shell(paths, self.shell_kind(cx));
         window.focus(&self.focus_handle(cx), cx);
+        if text.is_empty() {
+            return;
+        }
         self.terminal.update(cx, |terminal, _| {
             terminal.paste(&text);
         });
+    }
+
+    /// The shell reading this terminal's input: the one it runs here, or for
+    /// a terminal on a remote host, the host's shell.
+    fn shell_kind(&self, cx: &App) -> ShellKind {
+        if let Some(shell_kind) = self.terminal.read(cx).local_shell_kind() {
+            return shell_kind;
+        }
+        let Some(project) = self.project.upgrade() else {
+            return ShellKind::system();
+        };
+        let project = project.read(cx);
+        let Some(remote_client) = project.remote_client() else {
+            return ShellKind::system();
+        };
+        let shell = remote_client
+            .read(cx)
+            .shell()
+            .unwrap_or_else(util::shell::get_default_system_shell);
+        ShellKind::new(&shell, project.path_style(cx).is_windows())
     }
 
     fn send_text(&mut self, text: &SendText, _: &mut Window, cx: &mut Context<Self>) {
@@ -1677,27 +1757,9 @@ impl Item for TerminalView {
             }
 
             return false;
-        } else if let Some(selection) = dropped.downcast_ref::<DraggedSelection>() {
-            let project = project.read(cx);
-            let paths = selection
-                .items()
-                .map(|selected_entry| selected_entry.entry_id)
-                .filter_map(|entry_id| project.path_for_entry(entry_id, cx))
-                .filter_map(|project_path| project.absolute_path(&project_path, cx))
-                .collect::<Vec<_>>();
-
+        } else if let Some(paths) = dropped_entry_paths(dropped, project.read(cx), cx) {
             if !paths.is_empty() {
                 self.add_paths_to_terminal(&paths, window, cx);
-            }
-
-            return true;
-        } else if let Some(&entry_id) = dropped.downcast_ref::<ProjectEntryId>() {
-            let project = project.read(cx);
-            if let Some(path) = project
-                .path_for_entry(entry_id, cx)
-                .and_then(|project_path| project.absolute_path(&project_path, cx))
-            {
-                self.add_paths_to_terminal(&[path], window, cx);
             }
 
             return true;
@@ -2156,11 +2218,13 @@ mod tests {
     use workspace::item::test::{TestItem, TestProjectItem};
     use workspace::{AppState, MultiWorkspace, SelectedEntry};
 
+    /// The paths in these tests hold nothing a shell treats specially, so they
+    /// are typed as they are.
     fn expected_drop_text(paths: &[PathBuf]) -> String {
         let mut text = String::new();
         for path in paths {
             text.push(' ');
-            text.push_str(&format!("{path:?}"));
+            text.push_str(&path.to_string_lossy());
         }
         text.push(' ');
         text
@@ -2530,6 +2594,204 @@ mod tests {
     }
 
     // Terminal drag/drop test
+
+    #[cfg(unix)]
+    const HOSTILE_FILE_NAMES: &[&str] = &[
+        "$(printf injected).txt",
+        "`printf injected`.txt",
+        "it's here.txt",
+        "a b\"c.txt",
+        "back\\slash\\",
+        "${HOME}~#*?[x]{a,b}!^%;&|<>.txt",
+        "ünïcode ✓.txt",
+        "-leading-dash",
+    ];
+
+    /// Each word a shell reads back from `text`, as `printf` prints it.
+    #[cfg(unix)]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a plain unit test, with no executor for the shell to block"
+    )]
+    fn words_a_shell_reads(shell: &str, text: &str) -> Option<Vec<String>> {
+        let output = std::process::Command::new(shell)
+            .arg("-c")
+            .arg(format!("printf '%s\\0'{text}"))
+            .output()
+            .ok()?;
+        assert!(output.status.success(), "{shell} rejected {text:?}");
+        let stdout = String::from_utf8(output.stdout).expect("printf echoes UTF-8 back");
+        Some(stdout.split_terminator('\0').map(str::to_string).collect())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_path_reaches_a_posix_shell_as_one_inert_word() {
+        for name in HOSTILE_FILE_NAMES {
+            let path = PathBuf::from("/tmp/dropped").join(name);
+            let text = dropped_paths_text(std::slice::from_ref(&path));
+            for shell in ["/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash"] {
+                if !Path::new(shell).exists() {
+                    continue;
+                }
+                let Some(words) = words_a_shell_reads(shell, &text) else {
+                    continue;
+                };
+                assert_eq!(
+                    words,
+                    vec![path.to_string_lossy().into_owned()],
+                    "{shell} read {text:?} as something else"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn several_dropped_paths_stay_apart() {
+        let paths = HOSTILE_FILE_NAMES
+            .iter()
+            .map(|name| PathBuf::from("/tmp/dropped").join(name))
+            .collect::<Vec<_>>();
+        let text = dropped_paths_text(&paths);
+        assert!(text.starts_with(' ') && text.ends_with(' '), "{text:?}");
+        let words = words_a_shell_reads("/bin/sh", &text).expect("/bin/sh runs");
+        let expected = paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(words, expected);
+    }
+
+    #[test]
+    fn a_dropped_path_with_a_control_character_is_left_out() {
+        let kept = PathBuf::from("/tmp/dropped/plain.txt");
+        for name in ["line\nbreak.txt", "escape\u{1b}[201~.txt", "carriage\r.txt"] {
+            let hostile = PathBuf::from("/tmp/dropped").join(name);
+            let text = dropped_paths_text(&[hostile.clone(), kept.clone()]);
+            assert!(
+                !text.chars().any(char::is_control),
+                "a control character reached the text: {text:?}"
+            );
+            assert_eq!(text, dropped_paths_text(std::slice::from_ref(&kept)));
+            assert_eq!(dropped_paths_text(&[hostile]), "");
+        }
+    }
+
+    #[test]
+    fn a_dropped_path_is_quoted_for_the_shell_the_terminal_runs() {
+        let path = PathBuf::from("C:\\Users\\me\\$(evil) it's`x`.txt");
+        assert_eq!(
+            dropped_paths_text_for_shell(std::slice::from_ref(&path), ShellKind::Pwsh),
+            " 'C:\\Users\\me\\$(evil) it''s`x`.txt' "
+        );
+        assert_eq!(
+            dropped_paths_text_for_shell(std::slice::from_ref(&path), ShellKind::PowerShell),
+            " 'C:\\Users\\me\\$(evil) it''s`x`.txt' "
+        );
+        assert_eq!(
+            dropped_paths_text_for_shell(
+                &[PathBuf::from("C:\\a b\\100% (draft) & more.txt")],
+                ShellKind::Cmd
+            ),
+            " ^\"C:\\a b\\100%%cd:~,% ^(draft^) ^& more.txt^\" "
+        );
+        assert_eq!(
+            dropped_paths_text_for_shell(&[PathBuf::from("/tmp/it's")], ShellKind::Posix),
+            " \"/tmp/it's\" "
+        );
+
+        let typographic = PathBuf::from("C:\\x\u{2019};calc;\u{2019}.txt");
+        for shell_kind in [ShellKind::Pwsh, ShellKind::PowerShell] {
+            assert_eq!(
+                dropped_paths_text_for_shell(std::slice::from_ref(&typographic), shell_kind),
+                " 'C:\\x\u{2019}\u{2019};calc;\u{2019}\u{2019}.txt' "
+            );
+        }
+        assert_eq!(
+            dropped_paths_text_for_shell(&[PathBuf::from("/tmp/it's")], ShellKind::Nushell),
+            " r#'/tmp/it's'# "
+        );
+        assert_eq!(
+            dropped_paths_text_for_shell(&[PathBuf::from("/tmp/hi!it's")], ShellKind::Tcsh),
+            " '/tmp/hi'\\!'it'\\''s' "
+        );
+    }
+
+    /// A task, or anything else, can run a terminal in a shell other than the
+    /// one the settings name; a drop is typed for the shell actually running.
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn a_drop_is_quoted_for_the_terminals_own_shell_not_the_settings(
+        cx: &mut TestAppContext,
+    ) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let directory =
+            std::env::temp_dir().join(format!("zode-terminal-drop-shell-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let program = directory.join("pwsh");
+        std::fs::remove_file(&program).ok();
+        std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+
+        let builder = cx
+            .update(|cx| {
+                terminal::TerminalBuilder::new(
+                    None,
+                    None,
+                    task::Shell::Program(program.to_string_lossy().into_owned()),
+                    Default::default(),
+                    CursorShape::default(),
+                    terminal::terminal_settings::AlternateScroll::On,
+                    None,
+                    vec![],
+                    0,
+                    false,
+                    0,
+                    None,
+                    cx,
+                    vec![],
+                    PathStyle::local(),
+                )
+            })
+            .await
+            .unwrap();
+        let path = PathBuf::from("/tmp/it's");
+        let written = window_handle
+            .update(cx, |multi_workspace, window, cx| {
+                let workspace = multi_workspace.workspace().clone();
+                let terminal = cx.new(|cx| builder.subscribe(cx));
+                let terminal_view = cx.new(|cx| {
+                    TerminalView::new(
+                        terminal.clone(),
+                        workspace.downgrade(),
+                        None,
+                        project.downgrade(),
+                        window,
+                        cx,
+                    )
+                });
+                terminal_view.update(cx, |terminal_view, cx| {
+                    terminal_view.add_paths_to_terminal(std::slice::from_ref(&path), window, cx)
+                });
+                let written = terminal.update(cx, |terminal, _| terminal.take_input_log());
+                written
+                    .into_iter()
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .collect::<String>()
+            })
+            .unwrap();
+        std::fs::remove_dir_all(&directory).log_err();
+
+        let expected = dropped_paths_text_for_shell(std::slice::from_ref(&path), ShellKind::Pwsh);
+        assert_ne!(
+            expected,
+            dropped_paths_text_for_shell(std::slice::from_ref(&path), ShellKind::Posix)
+        );
+        assert!(
+            written.contains(&expected),
+            "typed {written:?}, expected {expected:?} for the terminal's pwsh"
+        );
+    }
 
     #[gpui::test]
     async fn test_handle_drop_writes_paths_for_all_drop_types(cx: &mut TestAppContext) {

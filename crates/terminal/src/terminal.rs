@@ -2660,6 +2660,16 @@ impl Terminal {
         })
     }
 
+    /// The kind of shell this terminal runs on this machine, which is what reads
+    /// its input. `None` for a terminal on a remote host: the program it runs
+    /// here only carries the connection, such as `ssh`.
+    pub fn local_shell_kind(&self) -> Option<util::shell::ShellKind> {
+        if self.is_remote_terminal {
+            return None;
+        }
+        Some(self.template.shell.shell_kind(cfg!(windows)))
+    }
+
     pub fn working_directory(&self) -> Option<PathBuf> {
         if self.is_remote_terminal {
             // We can't yet reliably detect the working directory of a shell on the
@@ -3241,6 +3251,71 @@ mod tests {
             .unwrap();
         let terminal = cx.new(|cx| builder.subscribe(cx));
         (terminal, completion_rx)
+    }
+
+    /// The shell a terminal runs is what reads what is typed or dropped into
+    /// it, whatever the settings say; a terminal on a remote host has no local
+    /// shell to go by.
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn a_terminal_reports_the_kind_of_shell_it_runs(cx: &mut TestAppContext) {
+        init_test(cx);
+        let directory =
+            std::env::temp_dir().join(format!("zode-terminal-shell-kind-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let program = directory.join("pwsh");
+        std::fs::remove_file(&program).ok();
+        std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+
+        let builder = cx
+            .update(|cx| {
+                TerminalBuilder::new(
+                    None,
+                    None,
+                    task::Shell::Program(program.to_string_lossy().into_owned()),
+                    HashMap::default(),
+                    CursorShape::default(),
+                    AlternateScroll::On,
+                    None,
+                    vec![],
+                    0,
+                    false,
+                    0,
+                    None,
+                    cx,
+                    vec![],
+                    PathStyle::local(),
+                )
+            })
+            .await
+            .unwrap();
+        let local = cx.new(|cx| builder.subscribe(cx));
+        let (commands, _commands_rx) = unbounded();
+        let remote = cx.new(|cx| {
+            TerminalBuilder::new_remote_backed(
+                commands,
+                RemoteBackedOptions::default(),
+                CursorShape::default(),
+                AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                PathStyle::local(),
+            )
+            .unwrap()
+            .subscribe(cx)
+        });
+
+        assert_eq!(
+            local.read_with(cx, |terminal, _| terminal.local_shell_kind()),
+            Some(util::shell::ShellKind::Pwsh)
+        );
+        assert_eq!(
+            remote.read_with(cx, |terminal, _| terminal.local_shell_kind()),
+            None
+        );
+        drop(local);
+        std::fs::remove_dir_all(&directory).log_err();
     }
 
     /// A program that cannot start must not leave its SIGCHLD handler behind:

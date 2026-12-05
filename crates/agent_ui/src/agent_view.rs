@@ -2806,6 +2806,16 @@ impl workspace::item::Item for AgentView {
         actions
     }
 
+    fn handle_drop(
+        &self,
+        _active_pane: &Pane,
+        dropped: &dyn std::any::Any,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.take_dropped_paths(dropped, window, cx)
+    }
+
     /// The vendor's glyph — except while the agent is answering, when
     /// `tab_content` draws the typing mark in this slot's place.
     ///
