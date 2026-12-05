@@ -240,7 +240,7 @@ fn menu_for(
             Some(ContextMenu::build(window, cx, move |menu, _, _| {
                 let menu = menu
                     .row_height(overlay::MENU_ITEM_HEIGHT_LAUNCHER)
-                    .fixed_width(rems_from_px(overlay::LAUNCHER_MENU_WIDTH).into());
+                    .min_width(rems_from_px(overlay::LAUNCHER_MENU_WIDTH).into());
                 let menu = entry_items(menu, &this);
                 // Not in `Entry`/`entry_items`: that list also feeds the empty
                 // state, and splitting a window with nothing in it would

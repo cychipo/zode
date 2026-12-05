@@ -321,6 +321,11 @@ actions!(
 
 const MAX_NAVIGATION_HISTORY_LEN: usize = 1024;
 
+/// The widest a tab's name may draw. Past it the name ends in `…`; the tab's
+/// tooltip carries the whole of it. Wide enough for every file name the design
+/// shows, so no example in it is cut.
+pub const TAB_LABEL_MAX_WIDTH: f32 = 200.;
+
 pub enum Event {
     AddItem {
         item: Box<dyn ItemHandle>,
@@ -439,6 +444,8 @@ pub struct Pane {
     >,
     render_tab_bar: Rc<dyn Fn(&mut Pane, &mut Window, &mut Context<Pane>) -> AnyElement>,
     show_tab_bar_buttons: bool,
+    /// The floating window's shorter strip of smaller pills.
+    compact_tab_bar: bool,
     max_tabs: Option<NonZeroUsize>,
     use_max_tabs: bool,
     _subscriptions: Vec<Subscription>,
@@ -545,6 +552,24 @@ pub enum Side {
     Right,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum CloseButtonVisibility {
+    Always,
+    OnHover,
+    Hidden,
+}
+
+impl CloseButtonVisibility {
+    fn for_tab(setting: ShowCloseButton, is_active: bool) -> Self {
+        match setting {
+            ShowCloseButton::Always => Self::Always,
+            ShowCloseButton::Hover if is_active => Self::Always,
+            ShowCloseButton::Hover => Self::OnHover,
+            ShowCloseButton::Hidden => Self::Hidden,
+        }
+    }
+}
+
 #[derive(Copy, Clone)]
 enum PinOperation {
     Pin,
@@ -619,6 +644,7 @@ impl Pane {
             render_tab_bar_buttons: Rc::new(default_render_tab_bar_buttons),
             render_tab_bar: Rc::new(Self::render_tab_bar),
             show_tab_bar_buttons: TabBarSettings::get_global(cx).show_tab_bar_buttons,
+            compact_tab_bar: false,
             display_nav_history_buttons: Some(
                 TabBarSettings::get_global(cx).show_nav_history_buttons,
             ),
@@ -843,6 +869,12 @@ impl Pane {
         F: 'static + Fn(&Window, &mut Context<Pane>) -> bool,
     {
         self.should_display_tab_bar = Rc::new(should_display_tab_bar);
+    }
+
+    /// Draws this pane's tabs as a 36px strip of 26px pills, for a pane inside a
+    /// window that is itself small.
+    pub fn set_compact_tab_bar(&mut self, compact: bool) {
+        self.compact_tab_bar = compact;
     }
 
     pub fn set_should_display_welcome_page(&mut self, should_display_welcome_page: bool) {
@@ -2238,8 +2270,10 @@ impl Pane {
         cx.emit(Event::RemovedItem { item: item.clone() });
         if self.items.is_empty() {
             item.deactivated(window, cx);
+            // Also when the pane stays open: its toolbar holds the active
+            // item, and would keep the removed one alive.
+            self.update_toolbar(window, cx);
             if close_pane_if_empty {
-                self.update_toolbar(window, cx);
                 cx.emit(Event::Remove {
                     focus_on_pane: focus_on_pane_if_closed,
                 });
@@ -2901,6 +2935,7 @@ impl Pane {
         let show_close_button = &settings.show_close_button;
         let indicator = render_item_indicator(item.boxed_clone(), cx);
         let tab_tooltip_content = item.tab_tooltip_content(cx);
+        let tab_text = item.tab_content_text(detail, cx);
         let item_id = item.item_id();
         let is_first_item = ix == 0;
         let is_last_item = ix == self.items.len() - 1;
@@ -2949,6 +2984,7 @@ impl Pane {
                 ClosePosition::Right => ui::TabCloseSide::End,
             })
             .toggle_state(is_active)
+            .when(self.compact_tab_bar, |tab| tab.compact())
             .on_click(cx.listener({
                 let item_handle = item.boxed_clone();
                 move |pane: &mut Self, event: &ClickEvent, window, cx| {
@@ -3048,12 +3084,14 @@ impl Pane {
                         close_pinned: false,
                     };
                     end_slot_tooltip_text = "Close Tab";
-                    match show_close_button {
-                        ShowCloseButton::Always => IconButton::new("close tab", IconName::Close),
-                        ShowCloseButton::Hover => {
+                    match CloseButtonVisibility::for_tab(*show_close_button, is_active) {
+                        CloseButtonVisibility::Always => {
+                            IconButton::new("close tab", IconName::Close)
+                        }
+                        CloseButtonVisibility::OnHover => {
                             IconButton::new("close tab", IconName::Close).visible_on_hover("")
                         }
-                        ShowCloseButton::Hidden => return this,
+                        CloseButtonVisibility::Hidden => return this,
                     }
                     .shape(IconButtonShape::Square)
                     .icon_color(Color::Muted)
@@ -3094,7 +3132,18 @@ impl Pane {
                     } else {
                         None
                     })
-                    .child(label)
+                    .child(
+                        // Cut at a width, not a character count: a tab that grows with
+                        // its name pushes every other tab out of view, and the name
+                        // the tooltip below spells out in full is what the `…` hides.
+                        div()
+                            .min_w_0()
+                            .max_w(px(TAB_LABEL_MAX_WIDTH))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(label),
+                    )
                     .map(|this| match tab_tooltip_content {
                         Some(TabTooltipContent::Text(text)) => {
                             if capability.editable() {
@@ -3109,7 +3158,10 @@ impl Pane {
                         Some(TabTooltipContent::Custom(element_fn)) => {
                             this.tooltip(move |window, cx| element_fn(window, cx))
                         }
-                        None => this,
+                        // Every tab names itself in full on hover, whether or not its
+                        // item has a richer tooltip of its own.
+                        None if tab_text.is_empty() => this,
+                        None => this.tooltip(Tooltip::text(tab_text)),
                     })
                     .when(capability == Capability::Read && has_file_icon, |this| {
                         this.child(read_only_toggle(true))
@@ -3557,6 +3609,7 @@ impl Pane {
         cx: &mut Context<Pane>,
     ) -> TabBar {
         tab_bar
+            .when(self.compact_tab_bar, |tab_bar| tab_bar.compact())
             .when(
                 self.display_nav_history_buttons.unwrap_or_default(),
                 |tab_bar| {
@@ -3648,11 +3701,9 @@ impl Pane {
             .flex_none()
             .child(pinned_tab_bar)
             .child(
-                TabBar::new("unpinned_tab_bar").child(self.render_unpinned_tabs_container(
-                    unpinned_tabs,
-                    tab_count,
-                    cx,
-                )),
+                TabBar::new("unpinned_tab_bar")
+                    .when(self.compact_tab_bar, |tab_bar| tab_bar.compact())
+                    .child(self.render_unpinned_tabs_container(unpinned_tabs, tab_count, cx)),
             )
             .into_any_element()
     }
@@ -5057,17 +5108,22 @@ impl Render for DraggedTab {
 
 /// What the "+" of a centre pane offers: everything opens into that pane.
 pub(crate) fn new_item_menu(menu: ContextMenu) -> ContextMenu {
+    new_item_menu_with_terminal(menu, NewCenterTerminal::default().boxed_clone())
+}
+
+/// The same list, with `terminal` as what "New Terminal" runs. The bottom
+/// panel's own "+" offers this list too, and its terminals open there.
+pub fn new_item_menu_with_terminal(menu: ContextMenu, terminal: Box<dyn Action>) -> ContextMenu {
     let menu = menu
         .row_height(overlay_metrics::MENU_ITEM_HEIGHT_LARGE)
-        .fixed_width(rems_from_px(overlay_metrics::NEW_MENU_WIDTH).into())
+        .min_width(rems_from_px(overlay_metrics::NEW_MENU_WIDTH).into())
         .action("New File", NewFile.boxed_clone())
         .action("Open File", ToggleFileFinder::default().boxed_clone())
         .separator()
         .action("Search Project", DeploySearch::default().boxed_clone())
         .action("Search Symbols", ToggleProjectSymbols.boxed_clone())
         .separator()
-        // The bottom panel's own "+" opens terminals there.
-        .action("New Terminal", NewCenterTerminal::default().boxed_clone());
+        .action("New Terminal", terminal);
 
     // The agents belong on this menu because they open into
     // this pane: an agent is an item of the centre panes, so
@@ -5114,6 +5170,25 @@ mod tests {
     use settings::SettingsStore;
     use theme::LoadThemes;
     use util::TryFutureExt;
+
+    #[test]
+    fn test_close_button_visibility_follows_setting_and_active_tab() {
+        use CloseButtonVisibility::{Always, Hidden, OnHover};
+        for (setting, is_active, expected) in [
+            (ShowCloseButton::Hover, true, Always),
+            (ShowCloseButton::Hover, false, OnHover),
+            (ShowCloseButton::Always, true, Always),
+            (ShowCloseButton::Always, false, Always),
+            (ShowCloseButton::Hidden, true, Hidden),
+            (ShowCloseButton::Hidden, false, Hidden),
+        ] {
+            assert_eq!(
+                CloseButtonVisibility::for_tab(setting, is_active),
+                expected,
+                "{setting:?} active={is_active}"
+            );
+        }
+    }
 
     // drop_call_count is a Cell here because `handle_drop` takes &self, not &mut self.
     struct CustomDropHandlingItem {
@@ -7623,6 +7698,37 @@ mod tests {
         assert_item_labels(&pane, ["A*"], cx);
     }
 
+    /// A pane left open with no items must not keep its last item alive through
+    /// its toolbar, which would keep whatever the item owns (a webview, a
+    /// terminal) running after its tab is gone.
+    #[gpui::test]
+    async fn test_removing_the_last_item_of_a_pane_that_stays_open_releases_it(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+
+        let item = add_labeled_item(&pane, "A", false, cx);
+        let weak_item = item.downgrade();
+        let item_id = item.item_id();
+        drop(item);
+
+        pane.update_in(cx, |pane, window, cx| {
+            pane.remove_item(item_id, false, false, window, cx)
+        });
+        cx.run_until_parked();
+
+        assert_eq!(pane.read_with(cx, |pane, _| pane.items_len()), 0);
+        assert!(
+            weak_item.upgrade().is_none(),
+            "the removed item is still held by its pane"
+        );
+    }
+
     #[gpui::test]
     async fn test_remove_item_ordering_neighbour(cx: &mut TestAppContext) {
         init_test(cx);
@@ -9395,5 +9501,134 @@ mod new_item_menu_tests {
                 "one terminal entry: {labels:?}"
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod tab_label_tests {
+    use super::*;
+    use crate::Workspace;
+    use gpui::{TestAppContext, VisualTestContext};
+    use project::FakeFs;
+    use settings::SettingsStore;
+
+    /// An item whose tab is one plain label of whatever length it is given.
+    struct TitledItem {
+        focus_handle: gpui::FocusHandle,
+        title: String,
+    }
+
+    impl TitledItem {
+        fn new(title: &str, cx: &mut Context<Self>) -> Self {
+            Self {
+                focus_handle: cx.focus_handle(),
+                title: title.to_string(),
+            }
+        }
+    }
+
+    impl EventEmitter<()> for TitledItem {}
+
+    impl Focusable for TitledItem {
+        fn focus_handle(&self, _cx: &App) -> gpui::FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for TitledItem {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            gpui::Empty
+        }
+    }
+
+    impl Item for TitledItem {
+        type Event = ();
+
+        fn tab_content_text(&self, _detail: usize, _cx: &App) -> gpui::SharedString {
+            self.title.clone().into()
+        }
+
+        fn tab_content(
+            &self,
+            _params: TabContentParams,
+            _window: &Window,
+            _cx: &App,
+        ) -> AnyElement {
+            Label::new(self.title.clone()).into_any_element()
+        }
+    }
+
+    async fn pane_with_tab<'a>(
+        title: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Pane>, &'a mut VisualTestContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        pane.update_in(cx, |pane, window, cx| {
+            let item = Box::new(cx.new(|cx| TitledItem::new(title, cx)));
+            pane.add_item(item, true, true, None, window, cx);
+        });
+        cx.run_until_parked();
+        (pane, cx)
+    }
+
+    /// The tab holds the label's own width up to the cap and no further: a name of
+    /// a hundred and twenty characters is about 840px of text.
+    #[gpui::test]
+    async fn a_long_tab_name_stops_growing_at_the_cap(cx: &mut TestAppContext) {
+        let long = "a-very-long-file-name-".repeat(6);
+        let (_pane, cx) = pane_with_tab(&long, cx).await;
+        let tab = cx.debug_bounds("TAB-0").expect("the tab is drawn");
+        // The cap, the icon-less gap, the close slot and the tab's padding.
+        assert!(
+            tab.size.width < px(TAB_LABEL_MAX_WIDTH + 90.),
+            "the tab took {:?} for a {} character name",
+            tab.size.width,
+            long.len()
+        );
+        assert!(
+            tab.size.width > px(TAB_LABEL_MAX_WIDTH),
+            "the label was cut well before its cap: {:?}",
+            tab.size.width
+        );
+    }
+
+    #[gpui::test]
+    async fn a_short_tab_name_keeps_its_own_width(cx: &mut TestAppContext) {
+        let (_pane, cx) = pane_with_tab("main.rs", cx).await;
+        let tab = cx.debug_bounds("TAB-0").expect("the tab is drawn");
+        assert!(
+            tab.size.width < px(TAB_LABEL_MAX_WIDTH),
+            "{:?}",
+            tab.size.width
+        );
+    }
+
+    /// The floating window's pane asks for the compact strip.
+    #[gpui::test]
+    async fn a_compact_pane_draws_a_36_high_strip(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_with_tab("main.rs", cx).await;
+        let height = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("TAB_BAR")
+                .expect("the bar is drawn")
+                .size
+                .height
+        };
+        // The regular bar is 40 at the design's UI size, so it scales with it.
+        assert_ne!(height(cx), px(36.));
+        pane.update(cx, |pane, cx| {
+            pane.set_compact_tab_bar(true);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(height(cx), px(36.));
     }
 }

@@ -1116,7 +1116,7 @@ pub(crate) mod element {
     use gpui::{
         Along, AnyElement, App, Axis, BorderStyle, Bounds, Element, GlobalElementId,
         HitboxBehavior, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-        Pixels, Point, Size, Style, WeakEntity, Window, point, px, relative, size,
+        Pixels, Point, Size, Style, WeakEntity, Window, px, relative, size,
     };
     use gpui::{CursorStyle, Hitbox};
     use parking_lot::Mutex;
@@ -1145,27 +1145,15 @@ pub(crate) mod element {
 
     impl SplitHandleParts {
         pub(super) fn new(strip: Bounds<Pixels>, axis: Axis) -> Self {
-            use ui::design_metrics::split_handle as metrics;
-
             let hairline = px(1.);
             let edge = |offset: Pixels| Bounds {
                 origin: strip.origin.apply_along(axis, |origin| origin + offset),
                 size: strip.size.apply_along(axis, |_| hairline),
             };
-            let grip_size = Size::default()
-                .apply_along(axis, |_| px(metrics::GRIP_THICKNESS))
-                .apply_along(axis.invert(), |_| px(metrics::GRIP_LENGTH));
-            let center = strip.center();
             Self {
                 strip,
                 edges: [edge(px(0.)), edge(strip.size.along(axis) - hairline)],
-                grip: Bounds {
-                    origin: point(
-                        center.x - grip_size.width / 2.,
-                        center.y - grip_size.height / 2.,
-                    ),
-                    size: grip_size,
-                },
+                grip: ui::split_grip_bounds(strip, axis),
             }
         }
     }
@@ -1570,6 +1558,11 @@ pub(crate) mod element {
                     }
 
                     let colors = cx.theme().colors();
+                    let highlighted = handle.hitbox.is_hovered(window)
+                        || layout
+                            .dragged_handle
+                            .borrow()
+                            .is_some_and(|dragged_ix| dragged_ix == ix);
                     let parts = SplitHandleParts::new(handle.hitbox.bounds, self.axis);
                     window.paint_quad(gpui::fill(parts.strip, colors.background));
                     for edge in parts.edges {
@@ -1578,7 +1571,7 @@ pub(crate) mod element {
                     window.paint_quad(gpui::quad(
                         parts.grip,
                         px(ui::design_metrics::split_handle::GRIP_RADIUS),
-                        colors.border_selected,
+                        ui::split_grip_color(highlighted, cx),
                         0.,
                         gpui::transparent_black(),
                         BorderStyle::Solid,
@@ -1611,8 +1604,17 @@ pub(crate) mod element {
                         let flexes = self.flexes.clone();
                         let child_bounds = child.bounds;
                         let axis = self.axis;
+                        let handle_hitbox = handle.hitbox.clone();
                         move |e: &MouseMoveEvent, phase, window, cx| {
                             let dragged_handle = dragged_handle.borrow();
+                            // The grip is painted, so it does not repaint itself when
+                            // the pointer reaches the strip; ask for a frame when what
+                            // the last one showed no longer holds.
+                            let highlighted_now =
+                                handle_hitbox.is_hovered(window) || *dragged_handle == Some(ix);
+                            if phase.bubble() && highlighted_now != highlighted {
+                                window.refresh();
+                            }
                             if phase.bubble() && *dragged_handle == Some(ix) {
                                 Self::compute_resize(
                                     &flexes,
@@ -1633,9 +1635,9 @@ pub(crate) mod element {
 
             window.on_mouse_event({
                 let dragged_handle = layout.dragged_handle.clone();
-                move |_: &MouseUpEvent, phase, _window, _cx| {
-                    if phase.bubble() {
-                        dragged_handle.replace(None);
+                move |_: &MouseUpEvent, phase, window, _cx| {
+                    if phase.bubble() && dragged_handle.replace(None).is_some() {
+                        window.refresh();
                     }
                 }
             });
@@ -1655,6 +1657,7 @@ pub(crate) mod element {
     #[cfg(test)]
     mod split_handle_tests {
         use super::*;
+        use gpui::point;
 
         fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
             Bounds {

@@ -8248,15 +8248,32 @@ impl Workspace {
             leader_border_for_pane(follower_states, &pane, window, cx)
         });
 
+        let resize_handle = dock.update(cx, |dock, cx| dock.render_resize_handle(cx));
+
         // No surface treatment: with the centre flush, a margin here would be the
         // only seam left and would read as a stray grey channel beside one dock.
+        //
+        // The clip sits on an inner box so the resize handle, a sibling of it,
+        // can straddle the seam without being cut in half -- see
+        // `Dock::render_resize_handle`. The zero minimums stand in for what
+        // `overflow_hidden` used to give this flex item: without them it could
+        // not be narrower than its panel's content.
         let mut container = div()
+            .relative()
             .flex()
             .flex_none()
             .self_stretch()
-            .overflow_hidden()
-            .child(dock.clone())
-            .children(leader_border);
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .flex()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(dock.clone())
+                    .children(leader_border),
+            )
+            .children(resize_handle);
 
         // Apply sizing only when the dock is open. When closed the dock is still
         // included in the element tree so its focus handle remains mounted — without

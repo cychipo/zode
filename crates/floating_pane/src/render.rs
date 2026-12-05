@@ -18,7 +18,7 @@ use gpui::{
 };
 use ui::design_metrics::{floating_window as metrics, overlay};
 use ui::prelude::*;
-use ui::{ContextMenu, ContextMenuEntry, ListItem, OverlayShadow, PopoverMenu, Tooltip};
+use ui::{ContextMenu, ContextMenuEntry, OverlayShadow, PopoverMenu, Tooltip};
 use workspace::{
     ActivatePaneDown, ActivatePaneLeft, ActivatePaneRight, ActivatePaneUp, ActivePaneDecorator,
     MovePaneDown, MovePaneLeft, MovePaneRight, MovePaneUp, SplitDirection, SwapPaneDown,
@@ -95,6 +95,38 @@ pub(crate) fn tab_bar_split_button(this: WeakEntity<FloatingPane>) -> AnyElement
 /// Wide enough to hit without aiming, narrow enough that the tab bar and the
 /// terminal underneath keep their own clicks.
 const GRIP: Pixels = px(6.);
+
+/// How thick the four edge strips are, corners excluded.
+///
+/// Thinner than a corner on purpose: a scrollbar in a pane that reaches the
+/// window's edge sits 4px in, and a strip that wide pulled the window's size
+/// instead of the thumb.
+const EDGE_GRIP: Pixels = px(3.);
+
+/// A floor on a launcher tile's width; the window's width decides how many
+/// columns of at least this fit, so a wider window gains columns rather than
+/// wider tiles.
+const TILE_MIN_WIDTH: Pixels = px(132.);
+const TILE_HEIGHT: Pixels = px(76.);
+const TILE_GAP: Pixels = px(8.);
+const LAUNCHER_PADDING: Pixels = px(16.);
+
+/// How many launcher columns fit across a body this wide.
+///
+/// Never zero -- a window narrower than one tile still shows them, one a row --
+/// and never more than there are entries, which would stretch nothing and
+/// leave the row's end empty.
+pub(crate) fn launcher_columns(body_width: Pixels, entries: usize) -> u16 {
+    let inner = body_width - LAUNCHER_PADDING * 2. + TILE_GAP;
+    let fits = (inner / (TILE_MIN_WIDTH + TILE_GAP)).floor();
+    let fits = if fits.is_finite() && fits >= 1. {
+        fits as usize
+    } else {
+        1
+    };
+    let columns = fits.min(entries).max(1);
+    u16::try_from(columns).unwrap_or(u16::MAX)
+}
 
 /// What the window's frame is painted with: the editor fill behind the panes, the
 /// control border around it, and the panel fill of the strip that moves it.
@@ -348,7 +380,8 @@ impl FloatingPane {
                     // terminal decided for somebody what they came for, and a
                     // blank rectangle would have told them nothing.
                     .child(if self.is_empty(cx) {
-                        self.render_empty_state(cx)
+                        // Less the frame's one-pixel border on either side.
+                        self.render_empty_state(placement.size.width - px(2.), cx)
                     } else if let Some(zoomed) = zoomed {
                         // `PaneGroup::render` draws whichever pane matches its
                         // `zoomed` argument as an empty `div` -- the workspace
@@ -531,10 +564,10 @@ impl FloatingPane {
             .map(|handle| match grip {
                 // Edges span the side they sit on, inset by the corner squares
                 // so the corner keeps its own reach.
-                Grip::North => handle.top_0().left(GRIP).right(GRIP).h(GRIP),
-                Grip::South => handle.bottom_0().left(GRIP).right(GRIP).h(GRIP),
-                Grip::West => handle.left_0().top(GRIP).bottom(GRIP).w(GRIP),
-                Grip::East => handle.right_0().top(GRIP).bottom(GRIP).w(GRIP),
+                Grip::North => handle.top_0().left(GRIP).right(GRIP).h(EDGE_GRIP),
+                Grip::South => handle.bottom_0().left(GRIP).right(GRIP).h(EDGE_GRIP),
+                Grip::West => handle.left_0().top(GRIP).bottom(GRIP).w(EDGE_GRIP),
+                Grip::East => handle.right_0().top(GRIP).bottom(GRIP).w(EDGE_GRIP),
                 Grip::NorthWest => handle.top_0().left_0().size(GRIP),
                 Grip::NorthEast => handle.top_0().right_0().size(GRIP),
                 Grip::SouthWest => handle.bottom_0().left_0().size(GRIP),
@@ -567,48 +600,69 @@ impl FloatingPane {
             .into_any_element()
     }
 
-    /// The same list, laid out as the window's body.
+    /// The same list, laid out as the window's body: a grid of tiles.
     ///
     /// This is what a freshly opened window shows. Opening straight onto a
     /// terminal would decide for somebody what they came for; a blank rectangle
-    /// would tell them nothing.
-    fn render_empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// would tell them nothing. A grid rather than one entry per row, which
+    /// left most of a window's width empty and pushed half the list out of
+    /// sight.
+    fn render_empty_state(&self, body_width: Pixels, cx: &mut Context<Self>) -> AnyElement {
+        let entries = Entry::all();
+        let colors = cx.theme().colors();
+        let (tile_fill, tile_border) = (colors.panel_background, colors.border);
+        let (hover_fill, hover_border) = (colors.element_hover, colors.border_variant);
+        let label_color = Color::Custom(ui::brand_text_secondary(cx));
         v_flex()
+            .id("floating-pane-empty-scroll")
             .size_full()
-            .items_center()
-            .justify_center()
-            .p_4()
+            // Not `justify_center`: centred content taller than the window
+            // overflows both ends and the top rows could not be scrolled to. The
+            // auto margin below centres the grid while it fits and pins it to the
+            // top once it does not.
+            .overflow_y_scroll()
+            .p(LAUNCHER_PADDING)
             .debug_selector(|| "floating-pane-empty".into())
             .child(
-                v_flex()
-                    .w(rems(20.))
-                    .children(Entry::all().iter().map(|entry| {
+                div()
+                    .my_auto()
+                    .w_full()
+                    .grid()
+                    .grid_cols(launcher_columns(body_width, entries.len()))
+                    .gap(TILE_GAP)
+                    .children(entries.iter().map(|entry| {
                         let entry = *entry;
-                        div()
+                        v_flex()
+                            .id(entry.id())
                             .debug_selector(move || format!("floating-pane-entry-{}", entry.id()))
+                            .h(TILE_HEIGHT)
+                            .min_w_0()
+                            .px_2()
+                            .gap_2()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(overlay::SURFACE_RADIUS))
+                            .bg(tile_fill)
+                            .border_1()
+                            .border_color(tile_border)
+                            .cursor_pointer()
+                            .hover(move |tile| tile.bg(hover_fill).border_color(hover_border))
                             .child(
-                                ListItem::new(entry.id())
-                                    .inset(true)
-                                    .menu_entry(
-                                        overlay::MENU_ITEM_HEIGHT_LAUNCHER,
-                                        overlay::MENU_ITEM_RADIUS,
-                                    )
-                                    .start_slot(
-                                        Icon::new(entry.icon())
-                                            .size(IconSize::Small)
-                                            .color(Color::Muted),
-                                    )
-                                    .child(
-                                        Label::new(entry.label())
-                                            .color(Color::Custom(ui::brand_text_secondary(cx)))
-                                            .truncate(),
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            entry.run(this, window, cx)
-                                        },
-                                    )),
+                                Icon::new(entry.icon())
+                                    .size(IconSize::Medium)
+                                    .color(Color::Muted),
                             )
+                            .child(
+                                div().w_full().text_center().child(
+                                    Label::new(entry.label())
+                                        .size(LabelSize::Small)
+                                        .color(label_color)
+                                        .truncate(),
+                                ),
+                            )
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                entry.run(this, window, cx)
+                            }))
                     })),
             )
             .into_any_element()
@@ -701,6 +755,24 @@ mod tests {
     use theme::{Appearance, DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, GlobalTheme, ThemeRegistry};
 
     use super::*;
+
+    #[test]
+    fn the_launcher_gains_columns_with_width_and_never_drops_to_none() {
+        let entries = 17;
+        // The opening window, 720 wide less its border.
+        assert_eq!(launcher_columns(px(718.), entries), 4);
+        assert_eq!(launcher_columns(px(1278.), entries), 8);
+        // The smallest window the grips allow.
+        assert_eq!(launcher_columns(px(318.), entries), 2);
+        assert_eq!(launcher_columns(px(100.), entries), 1);
+        assert_eq!(launcher_columns(px(0.), entries), 1);
+        assert_eq!(
+            launcher_columns(px(1278.), 3),
+            3,
+            "no more columns than there are tiles"
+        );
+        assert_eq!(launcher_columns(px(1278.), 0), 1);
+    }
 
     #[gpui::test]
     fn the_frame_is_the_editor_fill_in_a_control_border_over_a_panel_title_strip(

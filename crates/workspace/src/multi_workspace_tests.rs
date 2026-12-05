@@ -3810,6 +3810,7 @@ async fn deleting_a_linked_worktree_does_not_add_it_to_the_rail(cx: &mut TestApp
             sha: "abc123".into(),
             is_main: false,
             is_bare: false,
+            is_prunable: false,
         },
     )
     .await;

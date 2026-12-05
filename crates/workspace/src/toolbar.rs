@@ -133,7 +133,7 @@ impl Render for Toolbar {
                 this.gap(DynamicSpacing::Base06.rems(cx))
             })
             .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
+            .border_color(cx.theme().colors().border)
             .bg(cx.theme().colors().toolbar_background)
             .when(has_left_items || has_right_items, |this| {
                 this.child(
