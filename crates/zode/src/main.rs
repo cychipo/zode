@@ -427,6 +427,11 @@ fn main() {
         zode_actions::init();
 
         release_channel::init(app_version, cx);
+        // Only a bundle has an icon of its own; a binary run straight from
+        // `target/` gets the generic one in the Dock.
+        if cfg!(target_os = "macos") && !zode::is_app_bundle_build(option_env!("ZODE_BUNDLE")) {
+            cx.set_dock_icon(zode::app_icon_png(*release_channel::RELEASE_CHANNEL));
+        }
         gpui_tokio::init(cx);
         if let Some(app_commit_sha) = app_commit_sha {
             AppCommitSha::set_global(app_commit_sha, cx);

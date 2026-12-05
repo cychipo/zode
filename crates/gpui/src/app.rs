@@ -2261,6 +2261,11 @@ impl App {
         self.platform.set_dock_menu(menus, &self.keymap.borrow())
     }
 
+    /// Shows the PNG `image` as the app's Dock icon, replacing the one the system picked.
+    pub fn set_dock_icon(&self, image: &[u8]) {
+        self.platform.set_dock_icon(image)
+    }
+
     /// Shows `icon` in the system tray, replaces it, or removes it with `None`.
     pub fn set_tray_icon(&self, icon: Option<TrayIcon>) {
         self.platform.set_tray_icon(icon)

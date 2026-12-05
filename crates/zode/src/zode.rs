@@ -1172,20 +1172,28 @@ pub fn apply_theme_window_background(cx: &mut App) {
     }
 }
 
+/// The release channel's app icon as a 512 pixel PNG.
+pub fn app_icon_png(release_channel: ReleaseChannel) -> &'static [u8] {
+    match release_channel {
+        ReleaseChannel::Dev => include_bytes!("../resources/app-icon-dev.png"),
+        ReleaseChannel::Nightly => include_bytes!("../resources/app-icon-nightly.png"),
+        ReleaseChannel::Preview => include_bytes!("../resources/app-icon-preview.png"),
+        ReleaseChannel::Stable => include_bytes!("../resources/app-icon.png"),
+    }
+}
+
+/// Whether this binary was built to run from an app bundle, which brings its own
+/// icon. `zode_bundle` is the `ZODE_BUNDLE` the bundling scripts build with.
+pub fn is_app_bundle_build(zode_bundle: Option<&str>) -> bool {
+    zode_bundle == Some("true")
+}
+
 fn open_about_window(cx: &mut App) {
     fn about_window_icon(release_channel: ReleaseChannel) -> Arc<Image> {
-        let bytes = match release_channel {
-            ReleaseChannel::Dev => include_bytes!("../resources/app-icon-dev.png").as_slice(),
-            ReleaseChannel::Nightly => {
-                include_bytes!("../resources/app-icon-nightly.png").as_slice()
-            }
-            ReleaseChannel::Preview => {
-                include_bytes!("../resources/app-icon-preview.png").as_slice()
-            }
-            ReleaseChannel::Stable => include_bytes!("../resources/app-icon.png").as_slice(),
-        };
-
-        Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            app_icon_png(release_channel).to_vec(),
+        ))
     }
 
     struct AboutWindow {
@@ -2292,6 +2300,29 @@ mod tests {
             .unwrap();
 
         futures::future::join_all(all_tasks).await;
+    }
+
+    #[test]
+    fn only_a_bundle_build_counts_as_bundled() {
+        assert!(is_app_bundle_build(Some("true")));
+        assert!(!is_app_bundle_build(None));
+        assert!(!is_app_bundle_build(Some("")));
+        assert!(!is_app_bundle_build(Some("false")));
+    }
+
+    #[test]
+    fn every_channel_has_an_app_icon_png() {
+        for release_channel in [
+            ReleaseChannel::Dev,
+            ReleaseChannel::Nightly,
+            ReleaseChannel::Preview,
+            ReleaseChannel::Stable,
+        ] {
+            assert!(
+                app_icon_png(release_channel).starts_with(b"\x89PNG\r\n\x1a\n"),
+                "{release_channel:?}"
+            );
+        }
     }
 
     #[gpui::test]

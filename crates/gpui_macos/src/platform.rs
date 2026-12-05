@@ -1082,6 +1082,25 @@ impl Platform for MacPlatform {
         }
     }
 
+    fn set_dock_icon(&self, image: &[u8]) {
+        unsafe {
+            let data: id = msg_send![
+                class!(NSData),
+                dataWithBytes: image.as_ptr()
+                length: image.len() as NSUInteger
+            ];
+            let icon: id = msg_send![class!(NSImage), alloc];
+            let icon: id = msg_send![icon, initWithData: data];
+            if icon.is_null() {
+                log::error!("the Dock icon is not an image macOS can read");
+                return;
+            }
+            let app: id = msg_send![APP_CLASS, sharedApplication];
+            let _: () = msg_send![app, setApplicationIconImage: icon];
+            let _: () = msg_send![icon, release];
+        }
+    }
+
     fn set_tray_icon(&self, icon: Option<gpui::TrayIcon>) {
         unsafe {
             let mut state = self.0.lock();

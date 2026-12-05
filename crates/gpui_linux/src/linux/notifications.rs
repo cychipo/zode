@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use futures::StreamExt as _;
@@ -17,6 +17,27 @@ use parking_lot::Mutex;
 /// `NotificationClosed` and this cap is what keeps the map from growing
 /// forever across a session the daemon never tells us about.
 const MAX_TRACKED_NOTIFICATIONS: usize = 64;
+
+/// The app id the first window was given, which is also the name of the app's
+/// desktop file. Notifications name it in the `desktop-entry` hint: without it
+/// a daemon has no way to find the app, so it shows no app icon at all.
+static DESKTOP_ENTRY: OnceLock<String> = OnceLock::new();
+
+/// Records the app id windows are given. Every window of a process gets the
+/// same one, so the first is kept.
+pub(crate) fn remember_desktop_entry(app_id: &str) {
+    DESKTOP_ENTRY.get_or_init(|| app_id.to_owned());
+}
+
+fn notification_hints<'a>(
+    desktop_entry: Option<&'a str>,
+) -> HashMap<&'static str, zbus::zvariant::Value<'a>> {
+    let mut hints = HashMap::new();
+    if let Some(desktop_entry) = desktop_entry {
+        hints.insert("desktop-entry", zbus::zvariant::Value::from(desktop_entry));
+    }
+    hints
+}
 
 /// `org.freedesktop.Notifications`, the desktop-notification convention every
 /// mainstream Linux notification daemon implements -- `mako`, `dunst`,
@@ -162,7 +183,7 @@ pub(crate) fn deliver_notification(
                     &notification.title,
                     &notification.body,
                     &["default", "Open"],
-                    HashMap::new(),
+                    notification_hints(DESKTOP_ENTRY.get().map(String::as_str)),
                     -1,
                 )
                 .await
@@ -288,4 +309,21 @@ fn start_notification_listener(
             }
         })
         .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hints_name_the_desktop_entry_once_it_is_known() {
+        assert!(notification_hints(None).is_empty());
+
+        let hints = notification_hints(Some("io.github.tgiap04.zode"));
+        assert_eq!(hints.len(), 1);
+        assert_eq!(
+            hints.get("desktop-entry"),
+            Some(&zbus::zvariant::Value::from("io.github.tgiap04.zode"))
+        );
+    }
 }

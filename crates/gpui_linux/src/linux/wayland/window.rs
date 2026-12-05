@@ -1254,6 +1254,7 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn set_app_id(&mut self, app_id: &str) {
+        crate::linux::remember_desktop_entry(app_id);
         let mut state = self.borrow_mut();
         if let Some(toplevel) = state.surface_state.toplevel() {
             toplevel.set_app_id(app_id.to_owned());

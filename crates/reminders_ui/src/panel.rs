@@ -223,16 +223,20 @@ impl RemindersPanel {
     fn stepper(
         id: &'static str,
         value: u32,
+        bordered: bool,
         on_change: impl Fn(bool, &mut App) + Clone + 'static,
         cx: &App,
     ) -> impl IntoElement {
         let down = on_change.clone();
         let colors = cx.theme().colors();
         h_flex()
-            .rounded(px(STEPPER_RADIUS))
-            .border_1()
-            .border_color(colors.border_selected)
-            .bg(colors.element_background)
+            .when(bordered, |stepper| {
+                stepper
+                    .rounded(px(STEPPER_RADIUS))
+                    .border_1()
+                    .border_color(colors.border_selected)
+                    .bg(colors.element_background)
+            })
             .child(
                 IconButton::new(SharedString::from(format!("{id}-down")), IconName::Dash)
                     .icon_size(IconSize::XSmall)
@@ -440,6 +444,7 @@ impl RemindersPanel {
                             .child(Self::stepper(
                                 "focus-length",
                                 minutes_of(settings.focus.focus),
+                                true,
                                 {
                                     let shown = minutes_of(settings.focus.focus);
                                     move |up, cx| {
@@ -469,6 +474,7 @@ impl RemindersPanel {
                             .child(Self::stepper(
                                 "break-length",
                                 minutes_of(settings.focus.short_break),
+                                true,
                                 {
                                     let shown = minutes_of(settings.focus.short_break);
                                     move |up, cx| {
@@ -527,7 +533,7 @@ impl RemindersPanel {
         )
         .icon_size(IconSize::XSmall)
         .size(ButtonSize::Compact)
-        .when(!running, |button| button.style(ButtonStyle::Brand))
+        .style(ButtonStyle::Filled)
         .on_click(move |_, _, cx| {
             entity.update(cx, |reminders, cx| {
                 if running {
@@ -543,6 +549,7 @@ impl RemindersPanel {
         };
         let id = reminder_id(kind);
         let ring = div()
+            .debug_selector(|| format!("reminder-ring-{id}"))
             .relative()
             .size(REMINDER_RING_SIZE)
             .flex_none()
@@ -569,6 +576,7 @@ impl RemindersPanel {
             );
         h_flex()
             .gap_2p5()
+            .p(px(8.))
             .child(ring)
             .child(
                 v_flex()
@@ -586,6 +594,7 @@ impl RemindersPanel {
                 row.child(Self::stepper(
                     id,
                     minutes_of(interval),
+                    false,
                     move |up, cx| step_interval(kind, minutes_of(interval), up, cx),
                     cx,
                 ))
@@ -607,7 +616,7 @@ impl RemindersPanel {
     fn reminders_card(&self, reminders: &Entity<Reminders>, cx: &App) -> impl IntoElement {
         let paused = self.paused(cx);
         let entity = reminders.clone();
-        let mut rows = v_flex().gap_3();
+        let mut rows = v_flex();
         for kind in ReminderKind::ALL {
             rows = rows.child(self.reminder_row(kind, reminders, cx));
         }
@@ -637,7 +646,13 @@ impl RemindersPanel {
                         }),
                     ),
             )
-            .child(self.card(cx).child(rows))
+            .child(
+                self.card(cx)
+                    .p(px(6.))
+                    .gap_0()
+                    .debug_selector(|| "reminders-card".into())
+                    .child(rows),
+            )
     }
 
     fn style_row(&self, style: ReminderStyle, cx: &App) -> impl IntoElement {

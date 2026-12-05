@@ -190,6 +190,9 @@ pub trait Platform: 'static {
 
     fn set_dock_menu(&self, menu: Vec<MenuItem>, keymap: &Keymap);
     fn perform_dock_menu_action(&self, _action: usize) {}
+    /// Shows the PNG `image` as the app's Dock icon, replacing the one the system
+    /// picked. Honored on macOS.
+    fn set_dock_icon(&self, _image: &[u8]) {}
     /// Shows `icon` in the system tray (the macOS menu bar), replaces the one shown, or
     /// removes it with `None`.
     fn set_tray_icon(&self, _icon: Option<TrayIcon>) {}

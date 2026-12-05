@@ -776,3 +776,37 @@ mod panel_colours {
         });
     }
 }
+
+mod rows {
+    use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext, px};
+    use settings::SettingsStore;
+
+    /// Overlays2 draws the reminders as one card with 6px of padding and rows with
+    /// 8px of their own, the row's start button as a plain secondary button.
+    #[gpui::test]
+    async fn the_reminders_card_pads_6_and_each_row_8(cx: &mut TestAppContext) {
+        super::bubble::init(cx, true);
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.theme.ui_font_size = Some(16.0.into());
+                });
+            })
+        });
+        cx.simulate_tray_click();
+        let window = cx.windows()[0];
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let card = cx
+            .debug_bounds("reminders-card")
+            .expect("the reminders card is drawn");
+        let ring = cx
+            .debug_bounds("reminder-ring-water")
+            .expect("the water row is drawn");
+        // 1px border, 6px card padding, 8px row padding.
+        assert_eq!(ring.origin.x - card.origin.x, px(1. + 6. + 8.));
+    }
+}
