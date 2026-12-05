@@ -14,7 +14,8 @@ use ui::{Indicator, Tooltip, prelude::*, right_click_menu};
 use workspace::DraggedProject;
 
 /// A tile with 4px of air above and below, so tiles stand 8px apart.
-const RAIL_ITEM_SIZE: Pixels = px(44.0);
+pub(crate) const RAIL_ITEM_SIZE_PX: f32 = 44.0;
+pub(crate) const RAIL_ITEM_SIZE: Pixels = px(RAIL_ITEM_SIZE_PX);
 
 const TILE_MARKER_HEIGHT: f32 = 18.0;
 /// The tile's own top edge (4px into the row) plus the design's 9.
@@ -1038,5 +1039,61 @@ mod badge_tests {
         });
         redraw(cx);
         assert!(cx.debug_bounds(badge(active)).is_none());
+    }
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use crate::rail_test_support::{TwoProjects, two_projects};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    /// Counts the tooltips built from now on. GPUI builds a tooltip only once
+    /// the pointer has rested on its element's hitbox for the show delay, so a
+    /// new `ui::Tooltip` is the proof the element is hovered at all.
+    fn count_tooltips(cx: &mut VisualTestContext) -> (Rc<Cell<usize>>, gpui::Subscription) {
+        let built = Rc::new(Cell::new(0));
+        let subscription = cx.update(|_, cx| {
+            let built = built.clone();
+            cx.observe_new::<ui::Tooltip>(move |_, _, _| built.set(built.get() + 1))
+        });
+        (built, subscription)
+    }
+
+    fn rest_on(selector: &'static str, cx: &mut VisualTestContext) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("the rail must draw {selector}"));
+        // Two moves, as a hand makes: the first enters the window, the second
+        // lands inside the element.
+        cx.simulate_mouse_move(bounds.origin, None, Modifiers::none());
+        cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn resting_on_a_rail_project_shows_its_tooltip(cx: &mut TestAppContext) {
+        let (TwoProjects { .. }, cx) = two_projects(cx).await;
+        let (built, _subscription) = count_tooltips(cx);
+        rest_on("project-rail-item:0", cx);
+        assert!(
+            built.get() > 0,
+            "no tooltip for the project under the pointer"
+        );
+    }
+
+    #[gpui::test]
+    async fn resting_on_a_rail_button_shows_its_tooltip(cx: &mut TestAppContext) {
+        let (TwoProjects { .. }, cx) = two_projects(cx).await;
+        let (built, _subscription) = count_tooltips(cx);
+        rest_on("ICON-Sparkle", cx);
+        assert!(
+            built.get() > 0,
+            "no tooltip for the button under the pointer"
+        );
     }
 }

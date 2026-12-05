@@ -39,6 +39,8 @@ pub struct WorkspaceSettingsContent {
     ///
     /// Default: []
     pub hidden_rail_buttons: Option<Vec<String>>,
+    /// What a click on the rail's Agents button starts.
+    pub rail_agents: Option<RailAgentsSettingsContent>,
     /// Whether or not to prompt the user to confirm before closing the application.
     ///
     /// Default: false
@@ -525,6 +527,79 @@ pub struct StatusBarSettingsContent {
     ///
     /// Default: true
     pub app_version_button: Option<bool>,
+}
+
+/// What a left click on the rail's Agents button opens.
+#[with_fallible_options]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct RailAgentsSettingsContent {
+    /// Which agent the button opens. An agent taken off the rail falls back to
+    /// the one used last.
+    ///
+    /// Default: "last_used"
+    pub default_agent: Option<RailDefaultAgent>,
+    /// How a session the button starts asks before the agent acts. Applies
+    /// only when the click starts a new session, never to one already open.
+    ///
+    /// Default: "normal"
+    pub default_mode: Option<RailAgentMode>,
+}
+
+/// The agent the rail's Agents button opens.
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Eq,
+    PartialEq,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantNames,
+    strum::VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RailDefaultAgent {
+    /// The agent used last, or the first on the rail before any.
+    #[default]
+    LastUsed,
+    Claude,
+    Codex,
+    Antigravity,
+    Copilot,
+    Opencode,
+}
+
+/// How a session started from the rail's Agents button handles the agent's
+/// permission prompts.
+///
+/// `Normal` is the default and must stay so: skipping the prompts lets the
+/// agent act without asking, so it is only ever the reader's explicit choice.
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Eq,
+    PartialEq,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantNames,
+    strum::VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RailAgentMode {
+    /// Whatever the checkout is set to, which is to keep asking unless it was
+    /// turned off there.
+    #[default]
+    Normal,
+    /// Skip the permission prompts. Refused, as from the agents menu, when the
+    /// installed agent cannot confirm its flag for it.
+    WithoutPermissionPrompts,
 }
 
 /// How much of an agent's quota the status bar shows.

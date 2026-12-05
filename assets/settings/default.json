@@ -106,6 +106,17 @@
   },
   // Buttons left off the rail, by name. Right-click the rail to choose them.
   "hidden_rail_buttons": [],
+  // What a left click on the rail's Agents button opens.
+  "rail_agents": {
+    // Which agent it opens: "last_used", "claude", "codex", "antigravity",
+    // "copilot" or "opencode". An agent taken off the rail falls back to the
+    // one used last.
+    "default_agent": "last_used",
+    // How a new session asks before the agent acts: "normal" keeps the
+    // permission prompts; "without_permission_prompts" skips them, which lets
+    // the agent act without asking. An agent already open is shown as it is.
+    "default_mode": "normal",
+  },
   // Layout mode of the bottom dock. Defaults to "contained"
   //   choices: contained, full, left_aligned, right_aligned
   "bottom_dock_layout": "contained",
@@ -886,7 +897,7 @@
     // Whether to show the Devices panel button in the right dock.
     "button": true,
     // Default width of the Devices panel.
-    "default_width": 320,
+    "default_width": 392,
     // Whether simulator and emulator windows follow the project that last
     // booted, ran or showed them: switching projects hides the windows of the
     // project left (they keep running) and brings back those of the project
@@ -906,7 +917,7 @@
     // Whether to hide the gitignore entries in the project panel.
     "hide_gitignore": false,
     // Default width of the project panel.
-    "default_width": 240,
+    "default_width": 440,
     // Spacing between worktree entries in the project panel. Can be 'comfortable' or 'standard'.
     "entry_spacing": "comfortable",
     // Whether to show file icons in the project panel.
@@ -1083,7 +1094,7 @@
     // own side so its button appears in the rail rather than the status bar.
     "dock": "left",
     // Default width of the git panel.
-    "default_width": 360,
+    "default_width": 430,
     // Style of the git status indicator in the panel.
     //
     // Choices: label_color, icon
@@ -1644,6 +1655,13 @@
     // The most rows one export to a file writes. An export that reaches it
     // stops and says so, so a table of unbounded size cannot fill a disk
     "export_row_limit": 1000000,
+  },
+  // The Docker and Database views
+  "data_tools": {
+    // The font family of their monospace text: result cells, the SQL box,
+    // image names, ports, inspect values and logs. null uses the terminal's
+    // font family, and the buffer's when that is not set either
+    "font_family": null,
   },
   // Settings specific to journaling
   "journal": {
@@ -2560,16 +2578,6 @@
   "context_servers": {},
   // Configures the agent CLIs that can be opened as a tab.
   "agent_servers": {},
-  // How agent tabs are shown.
-  "agent_view": {
-    // Which view a new agent tab opens in: "terminal" for the agent's own
-    // command-line interface, or "ui" for a chat view drawn from its
-    // transcript while the agent keeps running in its terminal. The chat view
-    // is available for Claude Code sessions on this machine; remote projects
-    // always open the terminal. A tab remembers the view it was last switched
-    // to.
-    "default_view_mode": "terminal",
-  },
   "debugger": {
     "stepping_granularity": "line",
     "save_breakpoints": true,

@@ -118,10 +118,6 @@ pub struct SettingsContent {
 
     pub agent_servers: Option<AllAgentServersSettings>,
 
-    /// How agent tabs are shown. Not `agent`: that key belonged to settings
-    /// this fork removed, and the settings migration deletes it on load.
-    pub agent_view: Option<AgentViewSettingsContent>,
-
     /// Configuration of audio in Zode.
     pub audio: Option<AudioSettingsContent>,
 
@@ -204,6 +200,9 @@ pub struct SettingsContent {
     pub project_footprint_indicator: Option<bool>,
 
     pub database: Option<DatabaseSettingsContent>,
+
+    /// The font of the Docker and Database views.
+    pub data_tools: Option<DataToolsSettingsContent>,
 
     pub journal: Option<JournalSettingsContent>,
 
@@ -994,6 +993,18 @@ pub struct DatabaseSettingsContent {
     ///
     /// Default: 1000000
     pub export_row_limit: Option<u64>,
+}
+
+/// Settings for the Docker and Database views.
+#[with_fallible_options]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
+pub struct DataToolsSettingsContent {
+    /// The font family of the monospace text in the Docker and Database views:
+    /// result cells, the SQL box, image names, ports, inspect values and logs.
+    /// Fallbacks, features and weight follow the terminal's.
+    ///
+    /// Default: null (the terminal's font family, else the buffer's)
+    pub font_family: Option<FontFamilyName>,
 }
 
 /// Settings specific to journaling

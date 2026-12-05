@@ -257,3 +257,35 @@ async fn the_colour_modal_previews_the_initials_the_rail_tile_draws(cx: &mut Tes
         "and one with its own gets those"
     );
 }
+
+/// The colour dialog offers a grid of presets above the free-form picker, and a
+/// click on one is the colour Set Colour writes. The whole dialog, footer
+/// included, stays inside the box it is drawn in.
+#[gpui::test]
+async fn a_preset_swatch_picks_its_colour_and_the_dialog_still_fits(cx: &mut TestAppContext) {
+    let (open, cx) = one_open_project(cx).await;
+    use_design_font_size(cx);
+    open_colour_modal(&open, cx);
+
+    let modal = cx
+        .debug_bounds("colour-modal")
+        .expect("the colour modal must be drawn");
+    assert!(
+        modal.size.height < px(640.),
+        "the grid pushed the dialog to its height cap, where the footer is cut off: {modal:?}"
+    );
+
+    let swatch = cx
+        .debug_bounds("COLOR_SWATCH-3")
+        .expect("the preset grid is on the dialog");
+    cx.simulate_click(swatch.center(), gpui::Modifiers::default());
+    redraw(cx);
+    cx.dispatch_action(menu::Confirm);
+    redraw(cx);
+
+    let colour = open
+        .multi_workspace
+        .read_with(cx, |mw, _| mw.project_presentation(&open.key).colour)
+        .expect("Set Colour wrote the picked colour");
+    assert_eq!(ui::preset_index(colour), Some(3));
+}

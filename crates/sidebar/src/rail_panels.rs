@@ -1,5 +1,5 @@
 use crate::Sidebar;
-use crate::rail::{rail_block, rail_button};
+use crate::rail::rail_button;
 use gpui::{AnyElement, App, Context, Entity, Window};
 use std::sync::Arc;
 use ui::{Tooltip, prelude::*};
@@ -73,13 +73,11 @@ impl Sidebar {
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Vec<AnyElement> {
         let panels = self.rail_panels(cx);
-        if panels.is_empty() {
-            return None;
-        }
-
-        let dock = self.rail_dock(cx)?;
+        let Some(dock) = self.rail_dock(cx).filter(|_| !panels.is_empty()) else {
+            return Vec::new();
+        };
 
         let mut buttons = Vec::with_capacity(panels.len());
         for panel in panels.iter() {
@@ -104,7 +102,7 @@ impl Sidebar {
 
             let button = rail_button(panel.persistent_name(), icon).toggle_state(is_showing);
 
-            buttons.push(if is_showing {
+            let button = if is_showing {
                 // Takes this panel out of the stack and leaves the rest —
                 // the dock's own toggle action would take them all down with
                 // it. Driven through the dock entity rather than an action
@@ -137,14 +135,11 @@ impl Sidebar {
                     // runs inside `Sidebar::update`, and showing a panel reaches
                     // back into the workspace. See `render_rail_footer`.
                     .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
-            });
+            };
+            buttons.push(button.into_any_element());
         }
 
-        if buttons.is_empty() {
-            return None;
-        }
-
-        Some(rail_block(buttons, cx))
+        buttons
     }
 }
 

@@ -64,7 +64,7 @@ Xem [Ngôn ngữ](./languages.md) để biết cách thiết lập cho từng ng
 
 Zode tích hợp sẵn trợ lý AI. Agent mở thành một tab bên cạnh các file của bạn thay vì trong một bảng riêng:
 
-- Nhấn biểu tượng Claude Code, Codex, Antigravity, Copilot hoặc opencode trên thanh bên để mở agent đó — nó chạy như một phiên terminal của CLI riêng của agent, trong một tab bên cạnh các file của bạn.
+- Nhấn nút Agents trên thanh bên để mở agent bạn dùng gần nhất, hoặc chuột phải để chọn Claude Code, Codex, Antigravity, Copilot hay opencode — nó chạy như một phiên terminal của CLI riêng của agent, trong một tab bên cạnh các file của bạn.
 - Mỗi agent cần cài CLI riêng: lần lượt là `claude`, `codex`, `agy`, `copilot` và `opencode`. Nhấn vào agent chưa có CLI thì Zode đưa ra lệnh cài của nhà cung cấp, không im lặng báo lỗi.
 - Để mở phiên thứ hai của một agent đã mở, dùng menu `+` trên thanh tab và chọn "New Claude Code", "New Codex", "New Antigravity", "New Copilot" hoặc "New opencode".
 

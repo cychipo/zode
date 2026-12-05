@@ -79,7 +79,7 @@ fn fill_project_menu(
     } = facts;
     let mut menu = menu
         .row_height(overlay::MENU_ITEM_HEIGHT_PROJECT)
-        .fixed_width(rems_from_px(overlay::PROJECT_MENU_WIDTH).into());
+        .min_width(rems_from_px(overlay::PROJECT_MENU_WIDTH).into());
     let entry = |menu: ContextMenu,
                  text: &'static str,
                  icon: IconName,
@@ -247,7 +247,7 @@ mod tests {
 
     /// The design's menu: 240 wide, rows 29 high.
     #[gpui::test]
-    async fn the_menu_is_240_wide_with_29px_rows(cx: &mut TestAppContext) {
+    async fn the_menu_is_at_least_240_wide_with_29px_rows(cx: &mut TestAppContext) {
         init_test(cx);
         cx.update(|cx| {
             use gpui::UpdateGlobal as _;
@@ -265,12 +265,16 @@ mod tests {
                 AvailableSpace::Definite(px(800.)),
                 AvailableSpace::Definite(px(800.)),
             ),
-            |_, _| div().child(menu),
+            // A flex row, as a popover is: the menu is as wide as its labels and
+            // its 240 floor, not as wide as the box it stands in.
+            |_, _| div().flex().child(menu),
         );
         let row = cx
             .debug_bounds("MENU_ROW-Copy Project Path")
             .expect("the row is drawn");
         assert_eq!(row.size.height, px(29.));
-        assert_eq!(row.size.width, px(240. - 2. * 6.));
+        // 240 is the floor; the longest label decides past it, so none is cut.
+        assert!(row.size.width >= px(240. - 2. * 6.), "{:?}", row.size.width);
+        assert!(row.size.width < px(480.), "{:?}", row.size.width);
     }
 }

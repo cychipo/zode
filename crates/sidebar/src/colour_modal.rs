@@ -10,8 +10,8 @@ use gpui::{DismissEvent, Entity, EventEmitter, Focusable, Hsla, SharedString, We
 use project::ProjectGroupKey;
 use ui::design_metrics::dialog;
 use ui::{
-    COLOR_PICKER_KEY_STEP, ColorChanged, ColorPicker, KeyBinding, Modal, ModalFooter, ModalHeader,
-    Section, prelude::*, preview_tile,
+    COLOR_PICKER_KEY_STEP, ColorChanged, ColorPicker, ColorSwatches, KeyBinding, Modal,
+    ModalFooter, ModalHeader, Section, prelude::*, preview_tile,
 };
 use workspace::{ModalView, MultiWorkspace, project_appearance::label_colour_for};
 
@@ -194,7 +194,29 @@ impl Render for ColourModal {
                             )
                             .headline(format!("Colour for {}", self.label)),
                     )
-                    .section(Section::new().child(self.picker.clone()))
+                    .section(
+                        Section::new().child(
+                            v_flex()
+                                .gap_3()
+                                // Most people want "a blue", and a swatch gets them
+                                // there without finding a point in a gradient. Picking
+                                // one moves the picker, so the preview, the hex field
+                                // and Set Colour all follow it.
+                                .child(
+                                    ColorSwatches::new("colour-swatches")
+                                        .selected(Some(colour))
+                                        .on_select({
+                                            let picker = self.picker.clone();
+                                            move |swatch, _window, cx| {
+                                                picker.update(cx, |picker, cx| {
+                                                    picker.set_colour(swatch, cx)
+                                                });
+                                            }
+                                        }),
+                                )
+                                .child(self.picker.clone()),
+                        ),
+                    )
                     .footer(
                         ModalFooter::new()
                             .start_slot(
