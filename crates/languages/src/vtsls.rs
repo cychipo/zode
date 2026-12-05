@@ -163,7 +163,12 @@ impl LspInstaller for VtslsLspAdapter {
         }
 
         self.node
-            .npm_install_packages(&container_dir, &packages_to_install)
+            .npm_install_packages_providing(
+                &container_dir,
+                &packages_to_install,
+                Self::PACKAGE_NAME,
+                &server_path,
+            )
             .await?;
 
         Ok(LanguageServerBinary {
