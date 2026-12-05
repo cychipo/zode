@@ -27,6 +27,7 @@ use windows::{
     core::*,
 };
 
+use crate::file_dialog_owners::DialogOwners;
 use crate::*;
 use gpui::*;
 
@@ -686,15 +687,8 @@ impl Platform for WindowsPlatform {
         &self,
         options: PathPromptOptions,
     ) -> Receiver<Result<Option<Vec<PathBuf>>>> {
-        let (tx, rx) = oneshot::channel();
-        let window = self.find_current_active_window();
-        self.foreground_executor()
-            .spawn(async move {
-                let _ = tx.send(file_open_dialog(options, window));
-            })
-            .detach();
-
-        rx
+        let owner = self.find_current_active_window().map(SafeHwnd::from);
+        run_dialog_on_its_own_thread(owner, move |owner| file_open_dialog(options, owner))
     }
 
     fn prompt_for_new_path(
@@ -704,15 +698,10 @@ impl Platform for WindowsPlatform {
     ) -> Receiver<Result<Option<PathBuf>>> {
         let directory = directory.to_owned();
         let suggested_name = suggested_name.map(|s| s.to_owned());
-        let (tx, rx) = oneshot::channel();
-        let window = self.find_current_active_window();
-        self.foreground_executor()
-            .spawn(async move {
-                let _ = tx.send(file_save_dialog(directory, suggested_name, window));
-            })
-            .detach();
-
-        rx
+        let owner = self.find_current_active_window().map(SafeHwnd::from);
+        run_dialog_on_its_own_thread(owner, move |owner| {
+            file_save_dialog(directory, suggested_name, owner)
+        })
     }
 
     fn can_select_mixed_files_and_dirs(&self) -> bool {
@@ -1255,6 +1244,58 @@ fn open_target_in_explorer(target: &Path) -> Result<()> {
             Err(anyhow::anyhow!("Can not open target path: {}", err))
         }
     })
+}
+
+/// Runs a modal file dialog on a thread of its own and hands back what it returns.
+///
+/// `IFileDialog::Show` runs its own message loop until the dialog closes. Called from a
+/// foreground task it held that task for as long as the dialog stayed open, and every
+/// other foreground task queued behind it: the app stopped updating and the hang
+/// detector recorded the whole time the person spent choosing a folder. The dialog
+/// still blocks input to its owner window, because `Show` disables an owner that lives
+/// on another thread just as it does one on its own, and enables it again on closing.
+/// Nothing here touches the owner's enabled state itself.
+///
+/// `Show` enables the owner on closing whatever state it found it in, so a second
+/// dialog for the same owner waits until the first has closed.
+fn run_dialog_on_its_own_thread<T: Send + 'static>(
+    owner: Option<SafeHwnd>,
+    dialog: impl FnOnce(Option<HWND>) -> Result<T> + Send + 'static,
+) -> Receiver<Result<T>> {
+    let (tx, rx) = oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name("file dialog".into())
+        .spawn(move || {
+            let _turn = owner.map(|owner| DIALOG_OWNERS.wait_for_turn(owner.as_raw().0 as isize));
+            // The owner may have closed while this dialog waited. A handle that no
+            // longer names a window is not handed to `Show`, which would fail on it.
+            let owner = owner
+                .map(|owner| owner.as_raw())
+                .filter(|owner| unsafe { IsWindow(Some(*owner)) }.as_bool());
+            let result = with_apartment_threaded_com(move || dialog(owner));
+            if tx.send(result).is_err() {
+                log::debug!("a file dialog closed after its caller stopped waiting for it");
+            }
+        });
+    // On failure the closure, and the sender in it, is dropped, so the caller sees the
+    // prompt cancelled rather than waiting forever.
+    if let Err(error) = spawned {
+        log::error!("could not start a thread for the file dialog: {error}");
+    }
+    rx
+}
+
+static DIALOG_OWNERS: DialogOwners<isize> = DialogOwners::new();
+
+fn with_apartment_threaded_com<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    // The shell's dialogs, and the shell extensions they load, need a single-threaded
+    // apartment, which a new thread does not have until it asks for one.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }
+        .ok()
+        .context("initializing COM for the file dialog")?;
+    let result = work();
+    unsafe { CoUninitialize() };
+    result
 }
 
 fn file_open_dialog(
