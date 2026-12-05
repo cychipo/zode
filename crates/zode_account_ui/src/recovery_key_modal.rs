@@ -62,6 +62,8 @@ pub struct RecoveryKeyModal {
     /// the app quits. Closing the window hands it on rather than cancelling it,
     /// because the key is usually pasted after the window is gone.
     clipboard_expiry: Option<Task<()>>,
+    /// Why the last Copy did not reach the clipboard.
+    copy_error: Option<SharedString>,
     error: Option<SharedString>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -147,6 +149,7 @@ impl RecoveryKeyModal {
             acknowledged: false,
             copied_reset: None,
             clipboard_expiry: None,
+            copy_error: None,
             error: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![edited, released],
@@ -193,16 +196,28 @@ impl RecoveryKeyModal {
         let Some(phrase) = self.phrase.clone() else {
             return;
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(phrase.to_string()));
+        // The take-back of an earlier copy stays on its schedule: a failed write
+        // may have left the clipboard as it was, or (on Windows, which empties
+        // it before writing) cleared it, and the take-back only empties a
+        // clipboard that still holds the key.
+        if let Err(error) = cx.try_write_to_clipboard(ClipboardItem::new_string(phrase.to_string()))
+        {
+            self.copied_reset = None;
+            self.copy_error = Some(format!("Could not copy the key: {error:#}").into());
+            cx.notify();
+            return;
+        }
+        self.copy_error = None;
         // Replacing the task cancels the previous one, so copying again restarts
         // the wait instead of letting the first one clear the new copy.
         self.clipboard_expiry = Some(take_back_later(phrase, cx));
         self.copied_reset = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COPIED_FEEDBACK).await;
-            _ = this.update(cx, |this, cx| {
+            this.update(cx, |this, cx| {
                 this.copied_reset = None;
                 cx.notify();
-            });
+            })
+            .ok();
         }));
         cx.notify();
     }
@@ -423,7 +438,8 @@ impl Render for RecoveryKeyModal {
             ),
         };
 
-        let modal = modal.children(self.error.clone().map(|error| {
+        let errors = self.error.iter().chain(&self.copy_error).cloned();
+        let modal = modal.children(errors.map(|error| {
             Section::new().child(
                 dialog_banner(Severity::Error, cx)
                     .items_center()
@@ -865,6 +881,75 @@ mod tests {
             Some(phrase.as_str()),
             "the first copy's timer cleared the second copy early"
         );
+    }
+
+    const CLIPBOARD_HELD: &str = "another program holds the clipboard";
+
+    /// Windows refuses the clipboard while another program has it open. The
+    /// window must not claim the key was copied, or the user leaves with
+    /// nothing to paste.
+    #[gpui::test]
+    fn a_copy_that_never_reached_the_clipboard_is_not_called_copied(cx: &mut TestAppContext) {
+        let modal = draw(RecoveryKeyMode::Create, cx);
+        cx.set_clipboard_write_error(Some(CLIPBOARD_HELD.into()));
+
+        copy_the_key(&modal, cx);
+
+        modal.read_with(cx, |modal, _| {
+            assert!(
+                modal.copied_reset.is_none(),
+                "the button says Copied for a key that is not on the clipboard"
+            );
+            let shown = modal.copy_error.as_ref().map_or("", |error| error.as_ref());
+            assert!(
+                shown.contains(CLIPBOARD_HELD),
+                "the failure was not shown: {shown:?}"
+            );
+            assert!(
+                modal.clipboard_expiry.is_none(),
+                "nothing was copied, so nothing waits to be taken back"
+            );
+        });
+        assert_eq!(clipboard_text(cx), None);
+    }
+
+    /// A failed copy must not stop or delay the take-back of a key that an
+    /// earlier copy did put on the clipboard.
+    #[gpui::test]
+    fn a_failed_copy_keeps_the_earlier_copy_on_its_schedule(cx: &mut TestAppContext) {
+        let modal = draw(RecoveryKeyMode::Create, cx);
+        let phrase = copy_the_key(&modal, cx);
+
+        cx.executor().advance_clock(CLIPBOARD_LIFETIME * 3 / 4);
+        cx.run_until_parked();
+        cx.set_clipboard_write_error(Some(CLIPBOARD_HELD.into()));
+        copy_the_key(&modal, cx);
+        cx.set_clipboard_write_error(None);
+        assert_eq!(clipboard_text(cx).as_deref(), Some(phrase.as_str()));
+
+        cx.executor().advance_clock(CLIPBOARD_LIFETIME / 2);
+        cx.run_until_parked();
+        assert_eq!(
+            clipboard_text(cx),
+            None,
+            "the failed copy pushed back the take-back of the key already copied"
+        );
+    }
+
+    #[gpui::test]
+    fn a_copy_that_works_after_a_failed_one_clears_the_failure(cx: &mut TestAppContext) {
+        let modal = draw(RecoveryKeyMode::Create, cx);
+        cx.set_clipboard_write_error(Some(CLIPBOARD_HELD.into()));
+        copy_the_key(&modal, cx);
+        cx.set_clipboard_write_error(None);
+
+        let phrase = copy_the_key(&modal, cx);
+
+        modal.read_with(cx, |modal, _| {
+            assert_eq!(modal.copy_error, None);
+            assert!(modal.copied_reset.is_some());
+        });
+        assert_eq!(clipboard_text(cx).as_deref(), Some(phrase.as_str()));
     }
 
     /// Opens the window, ticks the box, copies the key, and returns the layer
