@@ -313,6 +313,13 @@ pub trait Platform: 'static {
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem>;
     fn write_to_clipboard(&self, item: ClipboardItem);
+    /// Writes to the clipboard and says whether that worked. A platform whose
+    /// write can fail overrides this; the default reports success, because the
+    /// platform behind it has no failure it could report.
+    fn try_write_to_clipboard(&self, item: ClipboardItem) -> Result<()> {
+        self.write_to_clipboard(item);
+        Ok(())
+    }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     fn read_from_primary(&self) -> Option<ClipboardItem>;

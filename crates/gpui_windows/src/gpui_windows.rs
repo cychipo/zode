@@ -1,6 +1,8 @@
 // The Windows platform itself only builds on Windows. The policy modules below
 // hold no Windows calls, so their tests also run on the other platforms.
 #[cfg(any(test, target_os = "windows"))]
+mod clipboard_open_retry;
+#[cfg(any(test, target_os = "windows"))]
 mod file_dialog_owners;
 #[cfg(any(test, target_os = "windows"))]
 mod toast_availability;

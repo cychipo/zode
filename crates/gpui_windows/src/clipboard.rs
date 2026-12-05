@@ -1,10 +1,11 @@
 use std::sync::LazyLock;
 
-use anyhow::Result;
+use ::util::ResultExt;
+use anyhow::{Context as _, Result};
 use collections::FxHashMap;
 use itertools::Itertools;
 use windows::Win32::{
-    Foundation::{HANDLE, HGLOBAL},
+    Foundation::{E_ACCESSDENIED, HANDLE, HGLOBAL},
     System::{
         DataExchange::{
             CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats,
@@ -20,6 +21,10 @@ use windows::core::{Owned, PCWSTR};
 
 use gpui::{
     ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat, hash,
+};
+
+use crate::clipboard_open_retry::{
+    CLIPBOARD_OPEN_ATTEMPTS, CLIPBOARD_OPEN_RETRY_DELAY, retry_transient_failure,
 };
 
 const DRAGDROP_GET_FILES_COUNT: u32 = 0xFFFFFFFF;
@@ -67,30 +72,21 @@ fn get_clipboard_data(format: u32) -> Option<LockedGlobal> {
     LockedGlobal::lock(global)
 }
 
-pub(crate) fn write_to_clipboard(item: ClipboardItem) {
-    let Some(_clip) = ClipboardGuard::open() else {
-        return;
-    };
-
-    let result: Result<()> = (|| {
-        unsafe { EmptyClipboard()? };
-        for entry in item.entries() {
-            match entry {
-                ClipboardEntry::String(string) => write_string(string)?,
-                ClipboardEntry::Image(image) => write_image(image)?,
-                ClipboardEntry::ExternalPaths(_) => {}
-            }
+pub(crate) fn write_to_clipboard(item: ClipboardItem) -> Result<()> {
+    let _clip = ClipboardGuard::open()?;
+    unsafe { EmptyClipboard()? };
+    for entry in item.entries() {
+        match entry {
+            ClipboardEntry::String(string) => write_string(string)?,
+            ClipboardEntry::Image(image) => write_image(image)?,
+            ClipboardEntry::ExternalPaths(_) => {}
         }
-        Ok(())
-    })();
-
-    if let Err(e) = result {
-        log::error!("Failed to write to clipboard: {e}");
     }
+    Ok(())
 }
 
 pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
-    let _clip = ClipboardGuard::open()?;
+    let _clip = ClipboardGuard::open().log_err()?;
 
     let mut entries = Vec::new();
     let mut have_text = false;
@@ -334,17 +330,22 @@ fn gpui_to_image_format(value: ImageFormat) -> Option<image::ImageFormat> {
     }
 }
 
+/// Exists only once `OpenClipboard` has succeeded, so `CloseClipboard` is never called
+/// for an open that failed.
 struct ClipboardGuard;
 
 impl ClipboardGuard {
-    fn open() -> Option<Self> {
-        match unsafe { OpenClipboard(None) } {
-            Ok(()) => Some(Self),
-            Err(e) => {
-                log::error!("Failed to open clipboard: {e}");
-                None
-            }
-        }
+    fn open() -> Result<Self> {
+        retry_transient_failure(
+            CLIPBOARD_OPEN_ATTEMPTS,
+            CLIPBOARD_OPEN_RETRY_DELAY,
+            // Access is denied while another process holds the clipboard open.
+            |error: &windows::core::Error| error.code() == E_ACCESSDENIED,
+            std::thread::sleep,
+            || unsafe { OpenClipboard(None) },
+        )
+        .context("Failed to open clipboard")?;
+        Ok(Self)
     }
 }
 

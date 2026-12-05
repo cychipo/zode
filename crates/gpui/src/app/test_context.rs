@@ -403,6 +403,12 @@ impl TestAppContext {
         *self.test_platform.system_idle_time.borrow_mut() = idle;
     }
 
+    /// Makes every clipboard write fail with `error` until it is set back to
+    /// `None`. The clipboard keeps what it held before.
+    pub fn set_clipboard_write_error(&self, error: Option<String>) {
+        *self.test_platform.clipboard_write_error.borrow_mut() = error;
+    }
+
     /// Sets what the platform reports for `on_battery`. `None` is "cannot tell".
     pub fn set_on_battery(&self, on_battery: Option<bool>) {
         *self.test_platform.on_battery.borrow_mut() = on_battery;
@@ -1158,6 +1164,45 @@ impl AnyWindowHandle {
     ) -> Entity<V> {
         self.update(cx, |_, window, cx| cx.new(|cx| build_view(window, cx)))
             .unwrap()
+    }
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::*;
+
+    fn clipboard_text(cx: &TestAppContext) -> Option<String> {
+        cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    #[gpui::test]
+    fn a_failed_clipboard_write_is_reported_and_changes_nothing(cx: &mut TestAppContext) {
+        cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+        cx.set_clipboard_write_error(Some("another program holds the clipboard".into()));
+
+        let written =
+            cx.update(|cx| cx.try_write_to_clipboard(ClipboardItem::new_string("after".into())));
+
+        let error = written.expect_err("the failed write was reported as written");
+        assert!(
+            error
+                .to_string()
+                .contains("another program holds the clipboard"),
+            "the platform's reason was lost: {error}"
+        );
+        assert_eq!(clipboard_text(cx).as_deref(), Some("before"));
+    }
+
+    #[gpui::test]
+    fn a_clipboard_write_works_again_once_the_failure_clears(cx: &mut TestAppContext) {
+        cx.set_clipboard_write_error(Some("another program holds the clipboard".into()));
+        cx.set_clipboard_write_error(None);
+
+        let written =
+            cx.update(|cx| cx.try_write_to_clipboard(ClipboardItem::new_string("after".into())));
+
+        assert!(written.is_ok(), "{written:?}");
+        assert_eq!(clipboard_text(cx).as_deref(), Some("after"));
     }
 }
 

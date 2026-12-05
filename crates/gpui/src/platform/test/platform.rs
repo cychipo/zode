@@ -26,6 +26,9 @@ pub(crate) struct TestPlatform {
     active_display: Rc<dyn PlatformDisplay>,
     active_cursor: Mutex<CursorStyle>,
     current_clipboard_item: Mutex<Option<ClipboardItem>>,
+    /// When set, a clipboard write fails with this message and leaves the
+    /// clipboard as it was, as Windows does while another program holds it.
+    pub(crate) clipboard_write_error: RefCell<Option<String>>,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     current_primary_item: Mutex<Option<ClipboardItem>>,
     #[cfg(target_os = "macos")]
@@ -160,6 +163,7 @@ impl TestPlatform {
             active_window: Default::default(),
             expect_restart: Default::default(),
             current_clipboard_item: Mutex::new(None),
+            clipboard_write_error: Default::default(),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             current_primary_item: Mutex::new(None),
             #[cfg(target_os = "macos")]
@@ -530,7 +534,17 @@ impl Platform for TestPlatform {
     }
 
     fn write_to_clipboard(&self, item: ClipboardItem) {
+        if let Err(error) = self.try_write_to_clipboard(item) {
+            log::error!("Failed to write to clipboard: {error:#}");
+        }
+    }
+
+    fn try_write_to_clipboard(&self, item: ClipboardItem) -> Result<()> {
+        if let Some(error) = self.clipboard_write_error.borrow().as_ref() {
+            anyhow::bail!("{error}");
+        }
         *self.current_clipboard_item.lock() = Some(item);
+        Ok(())
     }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
