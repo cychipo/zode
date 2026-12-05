@@ -86,6 +86,47 @@ async fn toggling_opens_a_tab_whose_page_starts_when_shown(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn a_page_is_made_while_the_app_is_free_to_be_reentered(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+
+    add_tab(&workspace, "https://shown.test", cx);
+
+    let log = log.borrow();
+    assert_eq!(log.created, vec!["https://shown.test".to_string()]);
+    assert_eq!(
+        log.app_free_at_creation,
+        vec![true],
+        "WebView2 pumps window messages while it starts; an update held across it panics the app"
+    );
+}
+
+#[gpui::test]
+async fn a_page_asked_for_twice_before_it_is_made_is_made_once_for_the_latest_address(
+    cx: &mut TestAppContext,
+) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://first.test", cx);
+    view.update(cx, |view, cx| view.release_page(cx));
+
+    view.update_in(cx, |view, window, cx| {
+        view.navigate("https://second.test".into(), window, cx);
+        view.navigate("https://third.test".into(), window, cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        log.borrow().created,
+        vec![
+            "https://first.test".to_string(),
+            "https://third.test".to_string()
+        ]
+    );
+    assert!(view.read_with(cx, |view, _| view.has_live_page()));
+}
+
+#[gpui::test]
 async fn toggling_twice_steps_back_without_closing(cx: &mut TestAppContext) {
     let _log = init_test(cx, false);
     let (workspace, cx) = test_workspace(cx).await;
@@ -1026,6 +1067,7 @@ async fn a_page_rebuilt_for_another_user_agent_on_a_blank_tab_stays_hidden(
             cx,
         )
     });
+    cx.run_until_parked();
 
     assert_eq!(log.borrow().created.len(), 2, "the page was made again");
     assert_eq!(
@@ -1047,7 +1089,214 @@ async fn a_page_made_by_navigating_to_a_blank_address_starts_hidden(cx: &mut Tes
     view.update_in(cx, |view, window, cx| {
         view.navigate("about:blank".into(), window, cx)
     });
+    cx.run_until_parked();
 
     assert_eq!(log.borrow().created.len(), 2, "navigating made a page");
     assert_eq!(log.borrow().visible, Some(false));
+}
+
+/// WebView2 runs its message loop while it loads an address, takes or gives up
+/// focus, and closes; a page call made inside an update panics the app the
+/// moment that loop calls back into GPUI.
+#[gpui::test]
+async fn a_page_is_focused_loaded_and_closed_while_the_app_is_free(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://first.test", cx);
+
+    view.update_in(cx, |view, window, cx| {
+        view.navigate("https://second.test".into(), window, cx)
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| view.release_page(cx));
+    cx.run_until_parked();
+
+    let log = log.borrow();
+    assert!(
+        !log.app_free_at_focus.is_empty(),
+        "the shown tab's page was never focused"
+    );
+    assert!(
+        log.app_free_at_focus.iter().all(|free| *free),
+        "focus moved inside an update: {:?}",
+        log.app_free_at_focus
+    );
+    assert_eq!(log.loaded, vec!["https://second.test".to_string()]);
+    assert_eq!(log.app_free_at_load, vec![true], "loaded inside an update");
+    assert_eq!(log.app_free_at_drop, vec![true], "closed inside an update");
+}
+
+/// The address can change while the page is being made, from a task the
+/// start-up's message loop runs. The page is then sent to the new address,
+/// outside any update.
+#[gpui::test]
+async fn an_address_changed_while_the_page_was_made_is_loaded_while_the_app_is_free(
+    cx: &mut TestAppContext,
+) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://first.test", cx);
+    view.update(cx, |view, cx| view.release_page(cx));
+    cx.run_until_parked();
+    log.borrow_mut().run_tasks_while_creating = true;
+
+    view.update_in(cx, |view, window, cx| {
+        view.navigate("https://second.test".into(), window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            this.update_in(cx, |view, window, cx| {
+                view.navigate("https://third.test".into(), window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+
+    let log = log.borrow();
+    assert_eq!(
+        log.created,
+        vec![
+            "https://first.test".to_string(),
+            "https://second.test".to_string()
+        ]
+    );
+    assert_eq!(log.loaded, vec!["https://third.test".to_string()]);
+    assert_eq!(log.app_free_at_load, vec![true], "loaded inside an update");
+}
+
+#[gpui::test]
+async fn closing_a_browser_window_closes_its_page_while_the_app_is_free(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    // The page's own window goes with it, so the page asks one that stays
+    // whether the app could be updated.
+    let bystander = cx
+        .add_empty_window()
+        .update(|window, _| window.window_handle());
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        BrowserView::new("https://example.test".to_string(), 1.0, window, cx)
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| view.has_live_page()));
+    log.borrow_mut().probe_window = Some(bystander);
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+
+    let log = log.borrow();
+    assert_eq!(log.dropped, 1, "the closed window's page is still open");
+    assert_eq!(log.app_free_at_drop, vec![true], "closed inside an update");
+}
+
+/// Two tabs shown in the same frame both want a page. WebView2's start-up runs
+/// a message loop, which runs the other tab's task; one start-up must not begin
+/// inside the other's.
+#[gpui::test]
+async fn two_tabs_shown_together_make_their_pages_one_after_the_other(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    log.borrow_mut().run_tasks_while_creating = true;
+
+    let (first, second) = workspace.update_in(cx, |workspace, window, cx| {
+        let first = cx.new(|cx| BrowserView::new("https://first.test".into(), 1.0, window, cx));
+        workspace.add_item_to_active_pane(Box::new(first.clone()), None, true, window, cx);
+        let second = cx.new(|cx| BrowserView::new("https://second.test".into(), 1.0, window, cx));
+        workspace.split_item(
+            workspace::SplitDirection::Right,
+            Box::new(second.clone()),
+            window,
+            cx,
+        );
+        (first, second)
+    });
+    cx.run_until_parked();
+
+    let mut created = log.borrow().created.clone();
+    created.sort();
+    assert_eq!(
+        created,
+        vec![
+            "https://first.test".to_string(),
+            "https://second.test".to_string()
+        ]
+    );
+    assert_eq!(
+        log.borrow().nested_creations,
+        0,
+        "a page was started inside another page's start-up"
+    );
+    assert!(first.read_with(cx, |view, _| view.has_live_page()));
+    assert!(second.read_with(cx, |view, _| view.has_live_page()));
+}
+
+/// A closed tab's view, and the webview its page holds, must go with the tab.
+#[gpui::test]
+async fn closing_a_browser_tab_releases_its_view_and_page(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://closed.test", cx);
+    send_event(&view, PageEvent::TitleChanged("Closed".into()), cx);
+    view.update(cx, |view, cx| view.change_zoom(1.5, cx));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| view.has_live_page()));
+    let weak_view = view.downgrade();
+    let item_id = view.entity_id();
+    drop(view);
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.active_pane().update(cx, |pane, cx| {
+            pane.remove_item(item_id, false, false, window, cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(workspace::SERIALIZATION_THROTTLE_TIME * 2);
+    cx.run_until_parked();
+
+    weak_view.assert_released();
+    let log = log.borrow();
+    assert_eq!(log.dropped, 1, "the closed tab's page is still open");
+    assert_eq!(log.app_free_at_drop, vec![true], "closed inside an update");
+}
+
+/// Hiding a focused WebView2 window hands focus to the editor's window, and
+/// opening or closing its tools runs its message loop; either one, made inside
+/// an update, calls back into an app that cannot answer.
+#[gpui::test]
+async fn a_page_is_shown_hidden_and_inspected_while_the_app_is_free(cx: &mut TestAppContext) {
+    let log = init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://shown.test", cx);
+
+    view.update_in(cx, |view, window, cx| {
+        view.navigate("about:blank".into(), window, cx)
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| {
+        view.navigate("https://shown-again.test".into(), window, cx)
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| view.toggle_devtools(cx));
+    cx.run_until_parked();
+    view.update(cx, |view, cx| view.toggle_devtools(cx));
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+
+    let log = log.borrow();
+    assert_eq!(log.visible, Some(true));
+    assert!(
+        log.app_free_at_visibility.len() >= 3,
+        "shown, hidden and shown again: {:?}",
+        log.app_free_at_visibility
+    );
+    assert!(
+        log.app_free_at_visibility.iter().all(|free| *free),
+        "shown or hidden inside an update: {:?}",
+        log.app_free_at_visibility
+    );
+    assert_eq!(
+        log.app_free_at_devtools,
+        vec![true, true],
+        "the tools were opened or closed inside an update"
+    );
 }

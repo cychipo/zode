@@ -60,6 +60,9 @@ pub struct WindowsWindowState {
     pub last_reported_modifiers: Cell<Option<Modifiers>>,
     pub last_reported_capslock: Cell<Option<Capslock>>,
     pub hovered: Cell<bool>,
+    /// Set by `WM_DESTROY`: the user can close the window before GPUI drops
+    /// it, and the handle is invalid from then on.
+    pub destroyed: Cell<bool>,
     pub direct_manipulation: DirectManipulationHandler,
 
     pub renderer: RefCell<DirectXRenderer>,
@@ -155,6 +158,7 @@ impl WindowsWindowState {
             last_reported_modifiers: Cell::new(last_reported_modifiers),
             last_reported_capslock: Cell::new(last_reported_capslock),
             hovered: Cell::new(hovered),
+            destroyed: Cell::new(false),
             renderer: RefCell::new(renderer),
             click_state,
             current_cursor: Cell::new(current_cursor),
@@ -556,10 +560,9 @@ impl Drop for WindowsWindow {
         self.0
             .executor
             .spawn(async move {
-                let handle = this.hwnd;
-                unsafe {
-                    RevokeDragDrop(handle).log_err();
-                    DestroyWindow(handle).log_err();
+                // Drag and drop is revoked by `WM_DESTROY`, on every path.
+                if !this.state.destroyed.get() {
+                    unsafe { DestroyWindow(this.hwnd).log_err() };
                 }
             })
             .detach();

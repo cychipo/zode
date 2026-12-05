@@ -1,6 +1,6 @@
 use anyhow::Result;
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use gpui::{App, Bounds, Global, Pixels, Window};
+use gpui::{AnyWindowHandle, App, AsyncApp, Bounds, Global, Pixels};
 use std::rc::Rc;
 use std::sync::{
     Arc,
@@ -136,13 +136,16 @@ pub(crate) trait PageView {
 
 /// Makes pages. A global so tests can count what is created without a webview.
 pub(crate) trait PageViewFactory {
+    /// Called with the app free, never from inside an update: WebView2 runs a
+    /// message loop while it starts, and that loop calls back into GPUI.
     fn create(
         &self,
         url: &str,
         bounds: Bounds<Pixels>,
         user_agent: Option<&str>,
-        window: &mut Window,
+        window: AnyWindowHandle,
         events: PageEvents,
+        cx: &mut AsyncApp,
     ) -> Result<Box<dyn PageView>>;
 }
 
@@ -159,6 +162,7 @@ pub(crate) fn page_view_factory(cx: &App) -> Option<Rc<dyn PageViewFactory>> {
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod fake {
     use super::*;
+    use gpui::AppContext as _;
     use std::cell::RefCell;
 
     #[derive(Default)]
@@ -179,6 +183,28 @@ pub(crate) mod fake {
         /// What `undock_devtools` answers, and how often it was asked.
         pub(crate) devtools_open: Option<bool>,
         pub(crate) undocks: usize,
+        /// For each page made, whether the app could be updated from inside
+        /// the factory, as WebView2's message loop does while it starts.
+        pub(crate) app_free_at_creation: Vec<bool>,
+        /// The same, for each page call that runs WebView2's message loop:
+        /// loading an address, taking or giving up focus, and closing.
+        pub(crate) app_free_at_load: Vec<bool>,
+        pub(crate) app_free_at_focus: Vec<bool>,
+        pub(crate) app_free_at_drop: Vec<bool>,
+        /// Hiding a focused WebView2 window moves focus to the editor's window,
+        /// and opening or closing its tools runs its message loop, so these are
+        /// made with the app free as well.
+        pub(crate) app_free_at_visibility: Vec<bool>,
+        pub(crate) app_free_at_devtools: Vec<bool>,
+        /// Runs the app's queued tasks while a page is made, as WebView2's
+        /// message loop does.
+        pub(crate) run_tasks_while_creating: bool,
+        creating_now: usize,
+        /// Pages started while another was still being made.
+        pub(crate) nested_creations: usize,
+        /// The window a page asks whether the app could be updated, in place
+        /// of its own, for a test that closes the page's window.
+        pub(crate) probe_window: Option<AnyWindowHandle>,
     }
 
     pub(crate) struct FakePageViewFactory {
@@ -188,11 +214,26 @@ pub(crate) mod fake {
 
     struct FakePageView {
         log: Rc<RefCell<FakePageLog>>,
+        app: AsyncApp,
+        window: AnyWindowHandle,
+    }
+
+    impl FakePageView {
+        /// Whether the app could be updated now, as WebView2's message loop
+        /// would. Asked before the log is borrowed, since an update that goes
+        /// through can call this page again.
+        fn app_is_free(&self) -> bool {
+            let window = self.log.borrow().probe_window.unwrap_or(self.window);
+            self.app.clone().update_window(window, |_, _, _| ()).is_ok()
+        }
     }
 
     impl Drop for FakePageView {
         fn drop(&mut self) {
-            self.log.borrow_mut().dropped += 1;
+            let free = self.app_is_free();
+            let mut log = self.log.borrow_mut();
+            log.dropped += 1;
+            log.app_free_at_drop.push(free);
         }
     }
 
@@ -202,19 +243,36 @@ pub(crate) mod fake {
             url: &str,
             bounds: Bounds<Pixels>,
             user_agent: Option<&str>,
-            _window: &mut Window,
+            window: AnyWindowHandle,
             _events: PageEvents,
+            cx: &mut AsyncApp,
         ) -> Result<Box<dyn PageView>> {
+            let free = cx.update_window(window, |_, _, _| ()).is_ok();
+            let run_tasks = {
+                let mut log = self.log.borrow_mut();
+                log.app_free_at_creation.push(free);
+                log.creating_now += 1;
+                if log.creating_now > 1 {
+                    log.nested_creations += 1;
+                }
+                log.run_tasks_while_creating
+            };
+            if run_tasks {
+                cx.background_executor().run_until_parked();
+            }
+            let mut log = self.log.borrow_mut();
+            log.creating_now -= 1;
             if self.fail {
                 anyhow::bail!("no webview runtime");
             }
-            let mut log = self.log.borrow_mut();
             log.created.push(url.to_string());
             log.user_agents.push(user_agent.map(str::to_string));
             log.bounds = Some(bounds);
             drop(log);
             Ok(Box::new(FakePageView {
                 log: self.log.clone(),
+                app: cx.clone(),
+                window,
             }))
         }
     }
@@ -224,10 +282,16 @@ pub(crate) mod fake {
             self.log.borrow_mut().bounds = Some(bounds);
         }
         fn set_visible(&self, visible: bool) {
-            self.log.borrow_mut().visible = Some(visible);
+            let free = self.app_is_free();
+            let mut log = self.log.borrow_mut();
+            log.visible = Some(visible);
+            log.app_free_at_visibility.push(free);
         }
         fn load_url(&self, url: &str) {
-            self.log.borrow_mut().loaded.push(url.to_string());
+            let free = self.app_is_free();
+            let mut log = self.log.borrow_mut();
+            log.loaded.push(url.to_string());
+            log.app_free_at_load.push(free);
         }
         fn current_url(&self) -> Option<String> {
             self.log.borrow().current_url.clone()
@@ -237,11 +301,20 @@ pub(crate) mod fake {
         fn go_back(&self) {}
         fn go_forward(&self) {}
         fn focus(&self) {
-            self.log.borrow_mut().focused += 1;
+            let free = self.app_is_free();
+            let mut log = self.log.borrow_mut();
+            log.focused += 1;
+            log.app_free_at_focus.push(free);
         }
-        fn focus_parent(&self) {}
+        fn focus_parent(&self) {
+            let free = self.app_is_free();
+            self.log.borrow_mut().app_free_at_focus.push(free);
+        }
         fn toggle_devtools(&self) -> bool {
-            self.log.borrow_mut().devtools_toggles += 1;
+            let free = self.app_is_free();
+            let mut log = self.log.borrow_mut();
+            log.devtools_toggles += 1;
+            log.app_free_at_devtools.push(free);
             true
         }
         fn undock_devtools(&self) -> Option<bool> {

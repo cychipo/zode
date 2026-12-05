@@ -1334,7 +1334,19 @@ impl Window {
             let needs_present = needs_present.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
             let input_rate_tracker = input_rate_tracker.clone();
-            move |request_frame_options| {
+            let mut force_render_pending = false;
+            move |mut request_frame_options| {
+                // Skipped rather than failed, so the next-frame callbacks stay
+                // queued and a forced render is carried to the next frame; the
+                // platform asks for another frame soon after. `complete_frame`
+                // is left out because the platform window is reached only
+                // through the app; the one platform that needs it, Wayland,
+                // asks for frames from its event loop, never mid-update.
+                if app_is_mid_update(&cx) {
+                    force_render_pending |= request_frame_options.force_render;
+                    return;
+                }
+                request_frame_options.force_render |= std::mem::take(&mut force_render_pending);
                 let thermal_state = handle
                     .update(&mut cx, |_, _, cx| cx.thermal_state())
                     .log_err();
@@ -1489,6 +1501,9 @@ impl Window {
         platform_window.on_hit_test_window_control({
             let mut cx = cx.to_async();
             Box::new(move || {
+                if app_is_mid_update(&cx) {
+                    return None;
+                }
                 handle
                     .update(&mut cx, |_, window, _cx| {
                         for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
@@ -6043,5 +6058,105 @@ pub fn outline(
         border_widths: (1.).into(),
         border_color: border_color.into(),
         border_style,
+    }
+}
+
+/// A platform can call into a window while the app is being updated: on
+/// Windows, a Win32 call made during an update may send a message straight
+/// back into the window procedure, or run a message loop that dispatches one.
+/// Such a call cannot borrow the app; it must be put off, not reported.
+fn app_is_mid_update(cx: &crate::AsyncApp) -> bool {
+    cx.app
+        .upgrade()
+        .is_some_and(|app| app.try_borrow_mut().is_err())
+}
+
+#[cfg(test)]
+mod reentrancy_tests {
+    use crate::{Context, IntoElement, Render, RequestFrameOptions, TestAppContext, Window, div};
+    use std::{cell::Cell, rc::Rc};
+
+    struct Blank;
+
+    impl Render for Blank {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    #[crate::test]
+    fn a_frame_requested_mid_update_keeps_next_frame_callbacks(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| Blank);
+        let ran = Rc::new(Cell::new(false));
+        let platform_window = window
+            .update(cx, |_, window, _| {
+                window.on_next_frame({
+                    let ran = ran.clone();
+                    move |_, _| ran.set(true)
+                });
+                window.platform_window.as_test().cloned()
+            })
+            .expect("window is open")
+            .expect("a test window");
+
+        // On Windows a Win32 call made during an update can send a paint
+        // message straight back into the window procedure.
+        window
+            .update(cx, |_, _, _| platform_window.simulate_request_frame())
+            .expect("window is open");
+        assert!(!ran.get(), "nothing can run while the app is mid-update");
+
+        platform_window.simulate_request_frame();
+        assert!(
+            ran.get(),
+            "the next frame runs the callbacks queued before the skipped one"
+        );
+    }
+
+    struct CountsRenders(Rc<Cell<usize>>);
+
+    impl Render for CountsRenders {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.set(self.0.get() + 1);
+            div()
+        }
+    }
+
+    #[crate::test]
+    fn a_forced_render_requested_mid_update_is_kept_for_the_next_frame(cx: &mut TestAppContext) {
+        let renders = Rc::new(Cell::new(0));
+        let window = cx.add_window({
+            let renders = renders.clone();
+            move |_, _| CountsRenders(renders)
+        });
+        let platform_window = window
+            .update(cx, |_, window, _| window.platform_window.as_test().cloned())
+            .expect("window is open")
+            .expect("a test window");
+        // An inactive window throttles forced frames to one per 33ms.
+        platform_window.simulate_active_status_change(true);
+        platform_window.simulate_request_frame();
+        let settled = renders.get();
+        platform_window.simulate_request_frame();
+        assert_eq!(renders.get(), settled, "a clean window is not redrawn");
+
+        window
+            .update(cx, |_, _, _| {
+                platform_window.simulate_request_frame_with(RequestFrameOptions {
+                    require_presentation: false,
+                    force_render: true,
+                })
+            })
+            .expect("window is open");
+        assert_eq!(renders.get(), settled, "nothing can draw mid-update");
+
+        platform_window.simulate_request_frame();
+        assert_eq!(
+            renders.get(),
+            settled + 1,
+            "the next frame does the forced render the skipped one asked for"
+        );
+        platform_window.simulate_request_frame();
+        assert_eq!(renders.get(), settled + 1, "and only once");
     }
 }
