@@ -639,11 +639,12 @@ fn unavailable() -> SyncStatus {
 }
 
 async fn build_context(account: &Entity<Account>, cx: &mut gpui::AsyncApp) -> Option<SyncContext> {
-    // `api_credential` refreshes the access token when it is close to expiry,
-    // and answers `None` for every reason the caller must not proceed on:
-    // signed out, credential rejected, service unreachable.
+    // Every run here is a button the user pressed, so the backoff that holds
+    // automatic refreshes back does not apply. `None` still covers every
+    // reason the caller must not proceed on: signed out, credential rejected,
+    // service unreachable.
     let credential = account
-        .update(cx, |account, cx| account.api_credential(cx))
+        .update(cx, |account, cx| account.api_credential_for_user_action(cx))
         .await?;
     let (http_client, api_url) = account.read_with(cx, |account, _| {
         (account.http_client(), account.api_url().to_string())

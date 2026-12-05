@@ -106,6 +106,40 @@ const SAVE_ATTEMPT_PAUSES: [Duration; 2] = [Duration::from_millis(250), Duration
 const SAVE_RETRY_BASE: Duration = Duration::from_secs(30);
 const SAVE_RETRY_CAP: Duration = Duration::from_secs(15 * 60);
 
+/// The wait before the session is refreshed again after the account service
+/// could not be reached, doubled by every further failure up to the cap. Every
+/// credential asked for in the meantime is refused without a request: the
+/// relay, sync and the plan each ask on their own, and while the service is
+/// down each ask used to be a request and a warning.
+const REFRESH_RETRY_BASE: Duration = Duration::from_secs(5);
+const REFRESH_RETRY_CAP: Duration = Duration::from_secs(5 * 60);
+
+/// The pause after `failures` refreshes in a row found the service
+/// unreachable. `jitter`, in `0..1`, takes up to a quarter off, so machines
+/// that lost the service together do not all come back at the same moment.
+pub(crate) fn refresh_retry_delay(failures: u32, jitter: f64) -> Duration {
+    let doublings = failures.saturating_sub(1).min(16);
+    let wait = REFRESH_RETRY_BASE
+        .saturating_mul(2u32.pow(doublings))
+        .min(REFRESH_RETRY_CAP);
+    wait.mul_f64(1.0 - 0.25 * jitter.clamp(0.0, 1.0))
+}
+
+/// A number in `0..1` that differs from call to call, for spreading retries.
+fn jitter() -> f64 {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let bits = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    (bits >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Refreshes that found the service unreachable, and when to try again.
+struct UnreachableService {
+    failures: u32,
+    retry_not_before: Instant,
+}
+
 /// A rotation the keychain has not taken yet, and when it may be tried again.
 struct UnsavedRotation {
     failures: u32,
@@ -178,6 +212,8 @@ pub struct Account {
     /// after a rotation failed. A credential request writes it again once the
     /// backoff allows, and quitting makes a last attempt.
     unsaved_rotation: Option<UnsavedRotation>,
+    /// Set while the last refresh could not reach the service.
+    unreachable: Option<UnreachableService>,
     /// Registered while `unsaved_rotation` is set, so quitting can write the
     /// session or, failing that, remove the entry.
     quit_flush: Option<Subscription>,
@@ -214,6 +250,7 @@ impl Account {
             refreshing: None,
             session_generation: 0,
             unsaved_rotation: None,
+            unreachable: None,
             quit_flush: None,
             plan: None,
             plan_request: None,
@@ -245,10 +282,25 @@ impl Account {
             refreshing: None,
             session_generation: 0,
             unsaved_rotation: None,
+            unreachable: None,
             quit_flush: None,
             plan: None,
             plan_request: None,
         }
+    }
+
+    /// Parked in a state with the caller's keychain and no network, for a
+    /// window that reads the keychain and must send nothing.
+    #[cfg(feature = "test-support")]
+    pub fn for_test_with_keychain(
+        status: AccountStatus,
+        credentials: Arc<dyn CredentialsProvider>,
+    ) -> Self {
+        Self::for_test_with(
+            status,
+            Arc::new(http_client::BlockedHttpClient::new()),
+            credentials,
+        )
     }
 
     /// The same, but wired to a real client and keychain.
@@ -272,6 +324,7 @@ impl Account {
             refreshing: None,
             session_generation: 0,
             unsaved_rotation: None,
+            unreachable: None,
             quit_flush: None,
             plan: None,
             plan_request: None,
@@ -373,6 +426,13 @@ impl Account {
         });
     }
 
+    /// Moves the account to another state, the way signing out and in as
+    /// someone else would, without a server to do it with.
+    #[cfg(feature = "test-support")]
+    pub fn set_status_for_test(&mut self, status: AccountStatus, cx: &mut gpui::Context<Self>) {
+        self.set_status(status, cx);
+    }
+
     /// The HTTP client this account was built with.
     ///
     /// Exposed so `zode_sync` talks to the same client rather than
@@ -404,7 +464,31 @@ impl Account {
     /// This performs network I/O ONLY when a token is already held, so it
     /// cannot break the signed-out invariant: no tokens, no request, early
     /// return.
+    ///
+    /// While the service is unreachable, refreshes are paused with a growing
+    /// backoff, and a credential that needs one is refused without a request. That is for the asks nobody made by hand; a button
+    /// the user pressed goes through [`Self::api_credential_for_user_action`].
     pub fn api_credential(&mut self, cx: &mut gpui::Context<Self>) -> Task<Option<ApiCredential>> {
+        self.credential(RefreshPause::Honor, cx)
+    }
+
+    /// [`Self::api_credential`] for a request the user has just asked for
+    /// themselves -- a push, a pull, opening a vault. It refreshes even while
+    /// the pause holds the automatic asks back: the network may well be back,
+    /// and telling the user to sign in again would be wrong. A refresh already
+    /// in flight is still joined, never raced.
+    pub fn api_credential_for_user_action(
+        &mut self,
+        cx: &mut gpui::Context<Self>,
+    ) -> Task<Option<ApiCredential>> {
+        self.credential(RefreshPause::Skip, cx)
+    }
+
+    fn credential(
+        &mut self,
+        pause: RefreshPause,
+        cx: &mut gpui::Context<Self>,
+    ) -> Task<Option<ApiCredential>> {
         let Some(tokens) = self.tokens.clone() else {
             return Task::ready(None);
         };
@@ -428,11 +512,21 @@ impl Account {
             return cx.spawn(async move |_this, _cx| inflight.await);
         }
 
+        let now = cx.background_executor().now();
+        if pause == RefreshPause::Honor
+            && tokens.needs_refresh(SystemTime::now())
+            && self
+                .unreachable
+                .as_ref()
+                .is_some_and(|unreachable| now < unreachable.retry_not_before)
+        {
+            return Task::ready(None);
+        }
+
         let http_client = self.http_client.clone();
         let credentials = self.credentials.clone();
         let api_url = self.api_url.clone();
         let generation = self.session_generation;
-        let now = cx.background_executor().now();
         let previous_failures = self
             .unsaved_rotation
             .as_ref()
@@ -497,6 +591,9 @@ impl Account {
                                 }
                                 this.tokens = Some(fresh.clone());
                                 this.record_save(persisted, previous_failures, finished_at, cx);
+                                if this.unreachable.take().is_some() {
+                                    log::info!("the account service is reachable again");
+                                }
                                 false
                             })
                             .unwrap_or(false);
@@ -529,7 +626,15 @@ impl Account {
                         });
                         None
                     }
-                    Err(RefreshOutcome::Unreachable) => None,
+                    Err(RefreshOutcome::Unreachable(error)) => {
+                        let failed_at = cx.background_executor().now();
+                        _ = this.update(cx, |this, _| {
+                            if this.session_generation == generation {
+                                this.note_unreachable(&error, failed_at);
+                            }
+                        });
+                        None
+                    }
                 }
             })
             .shared();
@@ -659,8 +764,9 @@ impl Account {
                 Err(RefreshOutcome::Rejected) => {
                     _ = this.update(cx, |this, cx| this.forget_locally(cx));
                 }
-                Err(RefreshOutcome::Unreachable) => {
+                Err(RefreshOutcome::Unreachable(error)) => {
                     // Keep the credential; the user simply is not online.
+                    log::warn!("could not refresh the session, keeping it: {error}");
                 }
             }
         })
@@ -792,9 +898,36 @@ impl Account {
         self.session_generation += 1;
         self.refreshing = None;
         self.unsaved_rotation = None;
+        self.unreachable = None;
         self.quit_flush = None;
         self.plan = None;
         self.plan_request = None;
+    }
+
+    /// Starts or lengthens the pause before the next refresh. Warns when the
+    /// service is first found unreachable, not on every attempt after.
+    fn note_unreachable(&mut self, error: &str, now: Instant) {
+        let failures = self
+            .unreachable
+            .as_ref()
+            .map_or(0, |unreachable| unreachable.failures)
+            .saturating_add(1);
+        let wait = refresh_retry_delay(failures, jitter());
+        if failures == 1 {
+            log::warn!(
+                "could not refresh the session, keeping it: {error}; trying again in {}s at the earliest",
+                wait.as_secs()
+            );
+        } else {
+            log::debug!(
+                "could not refresh the session ({failures} attempts in a row): {error}; next in {}s",
+                wait.as_secs()
+            );
+        }
+        self.unreachable = Some(UnreachableService {
+            failures,
+            retry_not_before: now + wait,
+        });
     }
 
     /// Notes how the last attempt to keep the keychain current went.
@@ -894,18 +1027,22 @@ impl Account {
             Ok(fresh) => Ok(fresh),
             Err(DeviceFlowError::Rejected(_)) => Err(RefreshOutcome::Rejected),
             // Anything that is not the server refusing the token keeps the
-            // session: the safe direction to be wrong in.
-            Err(error) => {
-                log::warn!("could not refresh the session, keeping it: {error}");
-                Err(RefreshOutcome::Unreachable)
-            }
+            // session: the safe direction to be wrong in. Logged by the caller,
+            // which knows whether this is news.
+            Err(error) => Err(RefreshOutcome::Unreachable(error.to_string())),
         }
     }
 }
 
 enum RefreshOutcome {
     Rejected,
-    Unreachable,
+    Unreachable(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefreshPause {
+    Honor,
+    Skip,
 }
 
 /// How the session is filed in the keychain: under the user it names, or under
@@ -1117,6 +1254,23 @@ impl CredentialsProvider for NoCredentials {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_refresh_pause_doubles_to_a_cap_and_jitter_only_shortens_it() {
+        assert_eq!(refresh_retry_delay(1, 0.0), Duration::from_secs(5));
+        assert_eq!(refresh_retry_delay(2, 0.0), Duration::from_secs(10));
+        assert_eq!(refresh_retry_delay(4, 0.0), Duration::from_secs(40));
+        assert_eq!(refresh_retry_delay(40, 0.0), REFRESH_RETRY_CAP);
+        assert_eq!(refresh_retry_delay(u32::MAX, 0.0), REFRESH_RETRY_CAP);
+
+        let jittered = refresh_retry_delay(40, 0.999);
+        assert!(jittered <= REFRESH_RETRY_CAP && jittered >= REFRESH_RETRY_CAP.mul_f64(0.75));
+
+        for _ in 0..100 {
+            let value = jitter();
+            assert!((0.0..1.0).contains(&value), "{value}");
+        }
+    }
 
     #[test]
     fn debug_never_prints_the_access_token() {
