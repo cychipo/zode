@@ -75,9 +75,11 @@ impl LspInstaller for TailwindCssLspAdapter {
         let latest_version = latest_version.to_string();
 
         self.node
-            .npm_install_packages(
+            .npm_install_package_providing(
                 &container_dir,
-                &[(Self::PACKAGE_NAME, latest_version.as_str())],
+                Self::PACKAGE_NAME,
+                &latest_version,
+                &server_path,
             )
             .await?;
 

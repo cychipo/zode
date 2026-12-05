@@ -130,8 +130,12 @@ pub(crate) fn chosen_worktree_name(
 /// what a folder picker replaces it with. A setting the resolver rejects falls
 /// back to the repository itself rather than leaving the form empty -- the
 /// reader can see where it would go and pick elsewhere.
-pub(crate) fn default_location(repo_path: &Path, setting: &str) -> PathBuf {
-    match project::git_store::worktrees_directory_for_repo(repo_path, setting) {
+pub(crate) fn default_location(
+    repo_path: &Path,
+    setting: &str,
+    path_style: util::paths::PathStyle,
+) -> PathBuf {
+    match project::git_store::worktrees_directory_for_repo(repo_path, setting, path_style) {
         Ok(directory) => directory,
         Err(error) => {
             log::warn!("git.worktree_directory is not usable ({error}); offering the repository");
@@ -196,24 +200,7 @@ impl CreateWorktreeModal {
                 .label("Worktree name")
                 .label_size(LabelSize::Small)
         });
-        // Whether Create is enabled, the collision warning, the branch matches
-        // and the name check all read what is typed, so each keystroke redraws
-        // the form.
-        let subscriptions = [&name_input, &worktree_name_input]
-            .into_iter()
-            .map(|input| {
-                let this = cx.entity().downgrade();
-                input.read(cx).editor().clone().subscribe(
-                    Box::new(move |event, _window, cx| {
-                        if event == ErasedEditorEvent::BufferEdited {
-                            this.update(cx, |_, cx| cx.notify()).ok();
-                        }
-                    }),
-                    window,
-                    cx,
-                )
-            })
-            .collect();
+        let subscriptions = Self::redraw_on_edit(&name_input, &worktree_name_input, window, cx);
 
         Self {
             focus_handle: cx.focus_handle(),
@@ -231,6 +218,73 @@ impl CreateWorktreeModal {
             create_more: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The same form, shown again after the remote folder chooser took its
+    /// place, holding everything that was filled in and the folder picked.
+    fn reopened(
+        previous: &Entity<Self>,
+        chosen_location: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let previous = previous.read(cx);
+        let name_input = previous.name_input.clone();
+        let worktree_name_input = previous.worktree_name_input.clone();
+        let workspace = previous.workspace.clone();
+        let project_name = previous.project_name.clone();
+        let run_on = previous.run_on.clone();
+        let run_on_path = previous.run_on_path.clone();
+        let location = chosen_location.unwrap_or_else(|| previous.location.clone());
+        let mode = previous.mode;
+        let branches = previous.branches.clone();
+        let selected_branch = previous.selected_branch.clone();
+        let agent = previous.agent;
+        let create_more = previous.create_more;
+        let subscriptions = Self::redraw_on_edit(&name_input, &worktree_name_input, window, cx);
+
+        Self {
+            focus_handle: cx.focus_handle(),
+            workspace,
+            project_name,
+            run_on,
+            run_on_path,
+            location,
+            mode,
+            name_input,
+            worktree_name_input,
+            branches,
+            selected_branch,
+            agent,
+            create_more,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Whether Create is enabled, the collision warning, the branch matches
+    /// and the name check all read what is typed, so each keystroke redraws
+    /// the form.
+    fn redraw_on_edit(
+        name_input: &Entity<InputField>,
+        worktree_name_input: &Entity<InputField>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::Subscription> {
+        [name_input, worktree_name_input]
+            .into_iter()
+            .map(|input| {
+                let this = cx.entity().downgrade();
+                input.read(cx).editor().clone().subscribe(
+                    Box::new(move |event, _window, cx| {
+                        if event == ErasedEditorEvent::BufferEdited {
+                            this.update(cx, |_, cx| cx.notify()).ok();
+                        }
+                    }),
+                    window,
+                    cx,
+                )
+            })
+            .collect()
     }
 
     /// What the Create button will do, or `None` when it cannot do anything
@@ -253,19 +307,30 @@ impl CreateWorktreeModal {
         ))
     }
 
-    /// Opens the system's folder chooser and takes what it returns.
+    /// Opens a folder chooser on the host the repository lives on and takes
+    /// what it returns.
     ///
     /// Cancelling leaves the current location alone -- the form always holds a
     /// real directory, so there is no empty state to fall into.
     fn choose_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+        let options = gpui::PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
             show_hidden: false,
             prompt: Some("Choose".into()),
-        });
+        };
+        let remote_project = self
+            .workspace
+            .upgrade()
+            .map(|workspace| workspace.read(cx).project().clone())
+            .filter(|project| !project.read(cx).is_local());
+        if let Some(project) = remote_project {
+            self.choose_remote_location(project, options, window, cx);
+            return;
+        }
 
+        let chosen = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |modal, cx| {
             if let Ok(Ok(Some(mut paths))) = chosen.await
                 && let Some(directory) = paths.pop()
@@ -279,6 +344,57 @@ impl CreateWorktreeModal {
             }
         })
         .detach();
+    }
+
+    /// The system chooser lists this machine's folders, which mean nothing to
+    /// a repository on a WSL or SSH host, so a remote one is browsed through
+    /// the project's own file system instead.
+    fn choose_remote_location(
+        &mut self,
+        project: Entity<project::Project>,
+        options: gpui::PathPromptOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.workspace.clone();
+        let form = cx.entity();
+        cx.spawn_in(window, async move |_, cx| {
+            // Asked from this task rather than inside the click: the remote
+            // chooser is itself a modal, and showing it dismisses this form,
+            // which must not be in the middle of an update when that happens.
+            let chosen = workspace.update_in(cx, |workspace, window, cx| {
+                workspace.prompt_for_open_path(
+                    options,
+                    project::DirectoryLister::Project(project),
+                    window,
+                    cx,
+                )
+            })?;
+            let chosen_location = chosen
+                .await
+                .ok()
+                .flatten()
+                .and_then(|mut paths| paths.pop());
+
+            workspace.update_in(cx, |workspace, window, cx| {
+                let still_open = workspace
+                    .active_modal::<CreateWorktreeModal>(cx)
+                    .is_some_and(|active| active == form);
+                if still_open {
+                    if let Some(location) = chosen_location {
+                        form.update(cx, |form, cx| {
+                            form.location = location;
+                            cx.notify();
+                        });
+                    }
+                    return;
+                }
+                workspace.toggle_modal(window, cx, |window, cx| {
+                    CreateWorktreeModal::reopened(&form, chosen_location, window, cx)
+                });
+            })
+        })
+        .detach_and_log_err(cx);
     }
 
     fn set_mode(&mut self, mode: NameMode, window: &mut Window, cx: &mut Context<Self>) {
@@ -807,11 +923,15 @@ impl BranchPanel {
         let run_on_path: SharedString = repo.path.display().to_string().into();
         // The setting is the starting point, not a floor: the field is free to
         // be changed, and what it is changed to applies to this creation only.
+        // The repository may live on a remote host whose separators differ
+        // from this machine's.
+        let path_style = workspace.read(cx).project().read(cx).path_style(cx);
         let location = default_location(
             &repo_path,
             &project::project_settings::ProjectSettings::get_global(cx)
                 .git
                 .worktree_directory,
+            path_style,
         );
         // Read from the project rather than offered as a choice, because
         // `handle_create_worktree` reads it from the project too.
@@ -1031,13 +1151,14 @@ mod tests {
 mod location {
     use super::default_location;
     use std::path::Path;
+    use util::paths::PathStyle;
 
     const REPO: &str = "/home/dev/zode";
 
     #[test]
     fn the_form_opens_where_the_setting_points() {
         assert_eq!(
-            default_location(Path::new(REPO), "../worktrees"),
+            default_location(Path::new(REPO), "../worktrees", PathStyle::Posix),
             Path::new("/home/dev/worktrees/zode").to_path_buf(),
             "the repo's own name is appended once the path leaves the repo, \
              so two projects sharing a worktrees folder do not collide"
@@ -1047,7 +1168,7 @@ mod location {
     #[test]
     fn a_directory_inside_the_repository_resolves_too() {
         assert_eq!(
-            default_location(Path::new(REPO), ".git/zode-worktrees"),
+            default_location(Path::new(REPO), ".git/zode-worktrees", PathStyle::Posix),
             Path::new("/home/dev/zode/.git/zode-worktrees").to_path_buf()
         );
     }
@@ -1058,7 +1179,7 @@ mod location {
     fn an_unusable_setting_falls_back_to_the_repository() {
         for unusable in ["/tmp/worktrees", "", "..", "../../elsewhere"] {
             assert_eq!(
-                default_location(Path::new(REPO), unusable),
+                default_location(Path::new(REPO), unusable, PathStyle::Posix),
                 Path::new(REPO).to_path_buf(),
                 "{unusable:?} is refused by the setting's own validator"
             );
@@ -1305,5 +1426,77 @@ mod form {
             .debug_bounds("create-worktree-agent-Claude Code")
             .expect("the agent chip was not drawn");
         assert_eq!(chip.size.height, gpui::px(28.));
+    }
+
+    /// A repository on a remote host takes its folder from that host. The
+    /// system chooser would offer this machine's folders, and the test
+    /// platform's chooser panics if it is reached at all.
+    #[gpui::test]
+    async fn a_remote_repository_picks_its_location_on_the_remote_host(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let fs = project::FakeFs::new(cx.executor());
+        let (project, _server) = project::Project::test_remote(fs, cx, server_cx).await;
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+
+        let remote_prompts = Rc::new(Cell::new(0));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let remote_prompts = remote_prompts.clone();
+            workspace.set_prompt_for_open_path(Box::new(move |workspace, lister, window, cx| {
+                assert!(!lister.is_local(cx), "the chooser lists the remote host");
+                remote_prompts.set(remote_prompts.get() + 1);
+                // The real remote chooser is a modal, so it takes the form's place.
+                workspace.hide_modal(window, cx);
+                let (sender, receiver) = futures::channel::oneshot::channel();
+                sender
+                    .send(Some(vec![PathBuf::from("/home/dev/elsewhere")]))
+                    .ok();
+                receiver
+            }));
+            let weak_workspace = workspace.weak_handle();
+            workspace.toggle_modal(window, cx, |window, cx| {
+                CreateWorktreeModal::new(
+                    weak_workspace,
+                    "zode".into(),
+                    "Remote".into(),
+                    "/home/dev/zode".into(),
+                    PathBuf::from("/home/dev/worktrees/zode"),
+                    vec!["develop".into()],
+                    window,
+                    cx,
+                )
+            });
+        });
+        let modal = workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<CreateWorktreeModal>(cx)
+            })
+            .expect("the form is open");
+        type_name(&modal, "feat.parser", cx);
+
+        modal.update_in(cx, |modal, window, cx| modal.choose_location(window, cx));
+        cx.run_until_parked();
+
+        assert_eq!(remote_prompts.get(), 1, "the remote chooser was asked once");
+        let modal = workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<CreateWorktreeModal>(cx)
+            })
+            .expect("the form comes back once a folder is picked");
+        assert_eq!(
+            modal.read_with(cx, |modal, _| modal.location.clone()),
+            PathBuf::from("/home/dev/elsewhere")
+        );
+        assert_eq!(
+            typed(&modal, cx),
+            "feat.parser",
+            "what was typed survives the trip"
+        );
     }
 }

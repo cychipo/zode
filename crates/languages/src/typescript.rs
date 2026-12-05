@@ -719,7 +719,7 @@ impl LspInstaller for TypeScriptLspAdapter {
         let server_path = container_dir.join(Self::NEW_SERVER_PATH);
 
         self.node
-            .npm_install_packages(
+            .npm_install_packages_providing(
                 &container_dir,
                 &[
                     (
@@ -731,6 +731,8 @@ impl LspInstaller for TypeScriptLspAdapter {
                         &latest_version.server_version.to_string(),
                     ),
                 ],
+                Self::SERVER_PACKAGE_NAME,
+                &server_path,
             )
             .await?;
 
@@ -1687,6 +1689,85 @@ mod tests {
         assert!(
             bun_test_index.unwrap() < node_test_index.unwrap(),
             "Bun should come before Node"
+        );
+    }
+
+    /// npm left `typescript-language-server` without its entry point, beside
+    /// a complete `typescript`: only the server package is installed again.
+    #[gpui::test]
+    async fn an_install_left_without_its_server_reinstalls_only_the_server_package(
+        cx: &mut TestAppContext,
+    ) {
+        use fs::{Fs as _, RemoveOptions};
+        use node_runtime::{install_npm_package_providing, npm_package_directory};
+        use std::{cell::Cell, rc::Rc};
+
+        use crate::typescript::TypeScriptLspAdapter;
+
+        let container_dir = Path::new(path!("/languages/typescript-language-server"));
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            container_dir,
+            json!({
+                "package.json": "{}",
+                "node_modules": {
+                    "typescript": { "package.json": "{}", "lib": { "typescript.js": "" } },
+                    "typescript-language-server": { "package.json": "{}", "lib": {} },
+                },
+            }),
+        )
+        .await;
+        let server_path = container_dir.join(TypeScriptLspAdapter::NEW_SERVER_PATH);
+        let server_package =
+            npm_package_directory(container_dir, TypeScriptLspAdapter::SERVER_PACKAGE_NAME)
+                .expect("a valid package name");
+        let exists = |path: std::path::PathBuf| {
+            let fs = fs.clone();
+            async move { fs.metadata(&path).await.ok().flatten().is_some() }
+        };
+        let installs = Rc::new(Cell::new(0));
+
+        install_npm_package_providing(
+            &server_path,
+            &server_package,
+            {
+                let fs = fs.clone();
+                let installs = installs.clone();
+                let server_package = server_package.clone();
+                // npm extracts a package it has a record of only when its
+                // folder is missing.
+                async move || {
+                    installs.set(installs.get() + 1);
+                    if fs.metadata(&server_package).await?.is_none() {
+                        fs.insert_tree(&server_package, json!({ "lib": { "cli.mjs": "" } }))
+                            .await;
+                    }
+                    anyhow::Ok(())
+                }
+            },
+            exists,
+            |path| {
+                let fs = fs.clone();
+                async move {
+                    fs.remove_dir(
+                        &path,
+                        RemoveOptions {
+                            recursive: true,
+                            ignore_if_not_exists: false,
+                        },
+                    )
+                    .await
+                }
+            },
+        )
+        .await
+        .expect("the repaired install provides the server");
+
+        assert_eq!(installs.get(), 1);
+        assert!(exists(server_path).await, "the server was installed again");
+        assert!(
+            exists(container_dir.join("node_modules/typescript/lib/typescript.js")).await,
+            "the complete typescript package is kept"
         );
     }
 }

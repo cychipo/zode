@@ -401,6 +401,9 @@ impl GitStore {
         for sha in shas {
             match reader.read(sha).await {
                 Ok(commit) => commits.push(commit_data_to_proto(&commit)),
+                Err(error) if error.is::<git::repository::MissingObject>() => {
+                    log::debug!("no commit data for {sha}: {error}")
+                }
                 Err(error) => log::warn!("failed to read commit data for {sha}: {error:?}"),
             }
         }

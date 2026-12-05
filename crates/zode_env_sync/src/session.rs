@@ -1387,11 +1387,12 @@ async fn fetch_env_key(context: &SyncContext, dek: &Dek) -> Result<Option<EnvDek
 }
 
 async fn build_context(account: &Entity<Account>, cx: &mut gpui::AsyncApp) -> Option<SyncContext> {
-    // `api_credential` refreshes a near-expired token and answers `None` for
-    // every reason the caller must not proceed on: signed out, credential
-    // rejected, service unreachable.
+    // Every request here follows something the user did, so the backoff that
+    // holds automatic refreshes back does not apply. `None` still covers every
+    // reason the caller must not proceed on: signed out, credential rejected,
+    // service unreachable.
     let credential = account
-        .update(cx, |account, cx| account.api_credential(cx))
+        .update(cx, |account, cx| account.api_credential_for_user_action(cx))
         .await?;
     let (http_client, api_url) = account.read_with(cx, |account, _| {
         (account.http_client(), account.api_url().to_string())

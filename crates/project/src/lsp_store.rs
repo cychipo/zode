@@ -5160,6 +5160,19 @@ impl LspStore {
                 .collect();
         }
 
+        // A buffer that lives only here (the base text of a diff, say) has an
+        // id the host never issued; asking the host about it can only fail
+        // with "unknown buffer id". Its id comes from its entity id, so it can
+        // also equal an id the host issued to a different buffer.
+        if self
+            .buffer_store
+            .read(cx)
+            .get(buffer_id)
+            .is_none_or(|known| known.entity_id() != buffer.entity_id())
+        {
+            return Vec::default();
+        }
+
         let Some(language) = buffer.read(cx).language().cloned() else {
             return Vec::default();
         };

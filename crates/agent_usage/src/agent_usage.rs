@@ -189,7 +189,13 @@ impl Outcome {
             // name, and beside a countdown when there are stale numbers to report:
             // "Resets in 27d 2h · <this>". A sentence there is a sentence nobody
             // finishes reading — see `fixed_reasons_fit_the_panel_row`.
-            Err(claude::Unavailable::RateLimited) => Outcome::Keep("asked too often".into()),
+            Err(claude::Unavailable::RateLimited { .. }) => Outcome::Keep("asked too often".into()),
+            // Keep: the numbers were true when last read. The reads stop until
+            // Claude Code signs in again or someone presses refresh, so the
+            // reason says what to do.
+            Err(claude::Unavailable::Unauthorized(_)) => {
+                Outcome::Keep("sign-in refused; refresh to retry".into())
+            }
             // Also short. This one was 84 characters and would have overflowed
             // the panel row on its own, which nobody had noticed because it only
             // shows for a user who has set an ANTHROPIC_* variable.
@@ -1469,7 +1475,12 @@ mod tests {
         const HOSTS: [&str; 2] = ["Ubuntu-22.04", "build-box.corp.local"];
 
         let mut reasons = vec![
-            Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::RateLimited)),
+            Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::RateLimited {
+                retry_after: None,
+            })),
+            Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::Unauthorized(
+                claude::TokenFingerprint::of("fake-token"),
+            ))),
             Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::RuntimeOverride)),
             Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::NoCredentials)),
             Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::UnsupportedPlan)),
@@ -1552,7 +1563,9 @@ mod tests {
         store.set_last_polled_at(Some(now));
 
         store.apply(
-            Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::RateLimited)),
+            Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::RateLimited {
+                retry_after: None,
+            })),
             Outcome::Keep("codex would not start".into()),
             now,
         );
@@ -1611,7 +1624,9 @@ mod tests {
         );
 
         store.apply(
-            Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::RateLimited)),
+            Outcome::from(Err::<Vec<_>, _>(claude::Unavailable::RateLimited {
+                retry_after: None,
+            })),
             Outcome::Windows(Vec::new()),
             now,
         );
