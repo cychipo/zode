@@ -6,7 +6,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::SystemServices::*,
+        System::{Ole::RevokeDragDrop, SystemServices::*},
         UI::{
             Controls::*,
             HiDpi::*,
@@ -272,6 +272,10 @@ impl WindowsWindowInner {
     }
 
     fn handle_destroy_msg(&self, handle: HWND) -> Option<isize> {
+        self.state.destroyed.set(true);
+        // The registration holds this window's state alive, and once the
+        // window is gone it can no longer be revoked.
+        unsafe { RevokeDragDrop(handle).log_err() };
         let callback = { self.state.callbacks.close.take() };
         // Re-enable parent window if this was a modal dialog
         if let Some(parent_hwnd) = self.parent_hwnd {
@@ -638,9 +642,17 @@ impl WindowsWindowInner {
                     .log_err();
             } else {
                 if let Some(ctx) = ImeContext::get(handle) {
-                    ImmNotifyIME(*ctx, NI_COMPOSITIONSTR, CPS_COMPLETE, 0)
-                        .ok()
-                        .log_err();
+                    // ImmNotifyIME leaves the last error alone on success and
+                    // on some failures, so an older one would read as its own.
+                    SetLastError(ERROR_SUCCESS);
+                    if !ImmNotifyIME(*ctx, NI_COMPOSITIONSTR, CPS_COMPLETE, 0).as_bool() {
+                        // FALSE without an error code only means there was no
+                        // composition to complete.
+                        let error = windows::core::Error::from_win32();
+                        if error.code().is_err() {
+                            log::error!("completing the IME composition failed: {error}");
+                        }
+                    }
                 }
                 ImmAssociateContextEx(handle, HIMC::default(), 0)
                     .ok()
@@ -747,6 +759,11 @@ impl WindowsWindowInner {
 
         self.executor
             .spawn(async move {
+                // Closing an active window deactivates it first; by now GPUI
+                // has already let the window go.
+                if this.state.destroyed.get() {
+                    return;
+                }
                 if let Some(mut func) = this.state.callbacks.active_status_change.take() {
                     func(activated);
                     this.state.callbacks.active_status_change.set(Some(func));
