@@ -3623,22 +3623,32 @@ async fn read_single_commit_response<R: smol::io::AsyncBufRead + Unpin>(
     let header_line = String::from_utf8_lossy(&header_bytes);
 
     let parts: Vec<&str> = header_line.trim().split(' ').collect();
+    // `<sha> missing` is two words with no body after it, so it has to be
+    // recognized before the length check that a full header must pass.
+    if parts.get(1) == Some(&"missing") {
+        return Err(MissingObject { sha: *sha }.into());
+    }
     if parts.len() < 3 {
         bail!("invalid cat-file header: {header_line}");
     }
 
     let object_type = parts[1];
-    if object_type == "missing" {
-        bail!("object not found: {}", sha);
-    }
-
-    if object_type != "commit" {
-        bail!("expected commit object, got {object_type}");
-    }
-
     let size: usize = parts[2]
         .parse()
         .with_context(|| format!("invalid object size: {}", parts[2]))?;
+
+    // The body still has to be consumed: bailing before it leaves it in the
+    // pipe and every later reply in the batch is misread. A blob can be large,
+    // so it is drained rather than buffered.
+    if object_type != "commit" {
+        let body_and_newline = size as u64 + 1;
+        let drained =
+            smol::io::copy((&mut *stdout).take(body_and_newline), smol::io::sink()).await?;
+        if drained != body_and_newline {
+            bail!("cat-file reply for {sha} ended inside its {object_type} body");
+        }
+        bail!("expected commit object, got {object_type}");
+    }
 
     let mut content = vec![0u8; size];
     stdout.read_exact(&mut content).await?;
@@ -3897,6 +3907,15 @@ impl GitBinary {
         command.envs(&self.envs);
         command
     }
+}
+
+/// `git cat-file --batch` has no object by this name: a shallow or partial
+/// clone, or a commit that was garbage-collected. Expected, not a failure of
+/// the reader.
+#[derive(Error, Debug, Clone, Copy, PartialEq, Eq)]
+#[error("object {sha} is missing from the repository")]
+pub struct MissingObject {
+    pub sha: Oid,
 }
 
 #[derive(Error, Debug)]
@@ -4229,6 +4248,132 @@ mod tests {
 
     use super::*;
     use gpui::TestAppContext;
+
+    /// `git cat-file --batch` answers an absent object with the two-word line
+    /// `<sha> missing` and nothing after it, so the reader has to report that
+    /// object as missing and go straight on to the next header.
+    #[test]
+    fn a_missing_object_is_reported_as_missing_and_the_stream_stays_aligned() {
+        let missing = Oid::from_bytes(&[1; 20]).expect("20 bytes");
+        let present = Oid::from_bytes(&[2; 20]).expect("20 bytes");
+        let content = "tree 0000000000000000000000000000000000000000\n\
+                       author Dev <dev@example.com> 1700000000 +0000\n\
+                       \n\
+                       The subject\n";
+        let stream = format!(
+            "{missing} missing\n{present} commit {}\n{content}\n",
+            content.len()
+        );
+        let mut stdout = smol::io::BufReader::new(stream.as_bytes());
+
+        smol::block_on(async {
+            let error = read_single_commit_response(&mut stdout, &missing)
+                .await
+                .expect_err("a missing object has no commit data");
+            assert_eq!(
+                error.downcast_ref::<MissingObject>(),
+                Some(&MissingObject { sha: missing }),
+                "got {error:?}"
+            );
+
+            let commit = read_single_commit_response(&mut stdout, &present)
+                .await
+                .expect("the next response is still read from its own header");
+            assert_eq!(commit.sha, present);
+            assert_eq!(commit.subject.as_ref(), "The subject");
+            assert_eq!(commit.author_email.as_ref(), "dev@example.com");
+        });
+    }
+
+    /// A sha that names a tree or blob still gets its full body back from
+    /// `git cat-file --batch`; the reader must consume it before failing, or the
+    /// next reply in the batch is parsed from the middle of that body.
+    #[test]
+    fn a_non_commit_object_is_rejected_and_the_stream_stays_aligned() {
+        let tree = Oid::from_bytes(&[3; 20]).expect("20 bytes");
+        let blob = Oid::from_bytes(&[4; 20]).expect("20 bytes");
+        let present = Oid::from_bytes(&[5; 20]).expect("20 bytes");
+        let tree_body = "100644 a.txt\0aaaaaaaaaaaaaaaaaaaa";
+        let blob_body = "line one\nline two\n";
+        let content = "tree 0000000000000000000000000000000000000000\n\
+                       author Dev <dev@example.com> 1700000000 +0000\n\
+                       \n\
+                       The subject\n";
+        let stream = format!(
+            "{tree} tree {}\n{tree_body}\n{blob} blob {}\n{blob_body}\n{present} commit {}\n{content}\n",
+            tree_body.len(),
+            blob_body.len(),
+            content.len()
+        );
+        let mut stdout = smol::io::BufReader::new(stream.as_bytes());
+
+        smol::block_on(async {
+            let error = read_single_commit_response(&mut stdout, &tree)
+                .await
+                .expect_err("a tree has no commit data");
+            assert!(
+                error
+                    .to_string()
+                    .contains("expected commit object, got tree"),
+                "got {error:?}"
+            );
+
+            let error = read_single_commit_response(&mut stdout, &blob)
+                .await
+                .expect_err("a blob has no commit data");
+            assert!(
+                error
+                    .to_string()
+                    .contains("expected commit object, got blob"),
+                "got {error:?}"
+            );
+
+            let commit = read_single_commit_response(&mut stdout, &present)
+                .await
+                .expect("the commit after them is still read from its own header");
+            assert_eq!(commit.sha, present);
+            assert_eq!(commit.subject.as_ref(), "The subject");
+        });
+    }
+
+    #[test]
+    fn a_command_run_survives_the_trip_through_the_protocol_fields() {
+        let output = RemoteCommandOutput {
+            stdout: "out".into(),
+            stderr: "err".into(),
+            exit_status: Some(0),
+            duration: Some(Duration::from_millis(1_800)),
+        };
+
+        let (exit_status, duration_ms) = output.run_to_proto();
+        let rebuilt = RemoteCommandOutput::from_proto(
+            output.stdout.clone(),
+            output.stderr.clone(),
+            exit_status,
+            duration_ms,
+        );
+
+        assert_eq!(rebuilt, output);
+    }
+
+    #[test]
+    fn a_response_from_an_older_peer_carries_no_run_details() {
+        let output = RemoteCommandOutput::from_proto("out".into(), "err".into(), None, None);
+
+        assert_eq!(output.exit_status, None);
+        assert_eq!(output.duration, None);
+        assert_eq!(output.run_to_proto(), (None, None));
+    }
+
+    #[test]
+    fn an_endless_duration_saturates_instead_of_wrapping() {
+        let output = RemoteCommandOutput {
+            duration: Some(Duration::MAX),
+            ..Default::default()
+        };
+
+        assert_eq!(output.run_to_proto().1, Some(u64::MAX));
+    }
 
     /// A tag list is read newest-first, like a release page. Sorting by name
     /// would put v10 before v9 and bury the latest release in the middle.

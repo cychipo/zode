@@ -355,7 +355,11 @@ impl CommitDataSource {
                 let mut results = Vec::with_capacity(shas.len());
                 for sha in shas {
                     let result = reader.read(sha).await.map_err(|error| {
-                        log::error!("failed to read commit data for {sha}: {error:?}");
+                        if error.is::<git::repository::MissingObject>() {
+                            log::debug!("no commit data for {sha}: {error}");
+                        } else {
+                            log::error!("failed to read commit data for {sha}: {error:?}");
+                        }
                         CommitDataError::Unreadable(error.to_string().into())
                     });
                     results.push((sha, result));
