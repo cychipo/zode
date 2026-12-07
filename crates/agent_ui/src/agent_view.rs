@@ -2,7 +2,7 @@ use crate::agent_attention::AgentAttention;
 use crate::agent_tabs;
 use crate::{RenameAgent, RestartAgentWithoutPrompts};
 use crate::{agent_icon, agent_working_color};
-use agent_sessions::{AgentCommand, AgentKind, Fork};
+use agent_sessions::{AgentCommand, AgentKind, Fork, PermissionModeScan};
 use editor::Editor;
 use gpui::{
     AnyElement, App, AsyncWindowContext, Entity, EventEmitter, FocusHandle, Focusable,
@@ -142,6 +142,25 @@ pub struct AgentView {
     /// A request, where `bypassed` is an outcome: this says what was wanted,
     /// that says what the argv actually carried.
     requested_prompts: PermissionPrompts,
+    /// The permission mode this launch is known to run in, written down or not
+    /// yet: what the session the CLI moves on to is in. See
+    /// [`Self::record_permission_mode`].
+    launch_mode: Option<String>,
+    /// The session and mode this tab last wrote down, once the write landed,
+    /// so the same mode is not written twice and a failed write is retried.
+    recorded_mode: Option<(String, persistence::StoredMode)>,
+    /// Bumped with every launch, so a mode read for one launch is not written
+    /// down for the next.
+    launch_generation: u64,
+    /// Set while this launch runs in a mode other than the one its session was
+    /// left in -- a bypass that could not be restored -- to the transcript
+    /// offset that fallback is counted from. While it is, a `default` the CLI
+    /// reports is this editor's fallback, not the user's choice, and is not
+    /// written down over the mode they chose; another mode picked since is.
+    /// Cleared when the CLI moves to another session, which never fell back.
+    fell_back_since: Option<u64>,
+    /// The session's transcript on this machine, once known.
+    transcript: Option<std::path::PathBuf>,
     rename_editor: Option<Entity<Editor>>,
     _rename_subscription: Option<Subscription>,
     mode: AgentViewMode,
@@ -600,6 +619,11 @@ impl AgentView {
             custom_name,
             bypassed: false,
             requested_prompts: prompts,
+            launch_mode: None,
+            recorded_mode: None,
+            launch_generation: 0,
+            fell_back_since: None,
+            transcript: None,
             rename_editor: None,
             _rename_subscription: None,
             mode,
@@ -750,6 +774,11 @@ impl AgentView {
             custom_name,
             bypassed: false,
             requested_prompts: PermissionPrompts::AsConfigured,
+            launch_mode: None,
+            recorded_mode: None,
+            launch_generation: 0,
+            fell_back_since: None,
+            transcript: None,
             rename_editor: None,
             _rename_subscription: None,
             mode,
@@ -987,6 +1016,9 @@ impl AgentView {
     /// before judging it once, so an `Ended` and the `Interrupted` that
     /// follows it in the same pass never flash a badge.
     fn publish_turn_events(&mut self, events: Vec<TurnEvent>, cx: &mut Context<Self>) {
+        if events.contains(&TurnEvent::Ended) {
+            self.sync_permission_mode(cx);
+        }
         for event in events {
             if !self.cli_gone {
                 self.attention.on_turn(event, self.in_view);
@@ -1008,6 +1040,9 @@ impl AgentView {
     /// The tick found the agent's CLI no longer running.
     fn on_cli_exited(&mut self, cx: &mut Context<Self>) {
         self.cli_gone = true;
+        // A mode switched to after the last turn ended -- then `/exit` -- is
+        // in the transcript and nowhere else.
+        self.sync_permission_mode(cx);
         self.on_cli_ended(cx);
     }
 
@@ -1407,7 +1442,29 @@ impl AgentView {
             session.id
         );
         self.turn_silence = SilenceWatch::default();
+        if matches!(self.session_host, Some(AgentSessionHost::Local(_))) {
+            self.transcript = session.log_path.clone();
+        }
         self.origin.follow(session);
+        // A fallback is its launch's session's: the one moved to was not
+        // started in anything this editor fell back to.
+        self.fell_back_since = None;
+        // The CLI moved to another conversation in the same process, and so in
+        // the same mode; a new session is written down in it from the start. A
+        // session moved back to with `/resume` keeps the mode it has on record
+        // until its transcript says otherwise, which the next turn end reads:
+        // nothing here is known to be newer than that record.
+        if let Some(mode) = self.launch_mode.clone()
+            && keeps_mode_record(&self.agent, self.session_host.as_ref())
+            && let Some(id) = self.session_id().map(str::to_string)
+        {
+            let record = persistence::StoredMode {
+                mode,
+                transcript_len: 0,
+                fell_back: false,
+            };
+            self.write_permission_mode(id, record, WriteMode::IfAbsent, cx);
+        }
         // Lists that mark which sessions have a tab learn of a tab only through
         // the registry, and this tab now holds a different one.
         agent_tabs::announce_change(cx);
@@ -1527,6 +1584,158 @@ impl AgentView {
         }
         cx.notify();
         self.focus_handle.focus(window, cx);
+    }
+
+    /// Writes down `mode` as the one this tab's session was left in, so the
+    /// session comes back in it after a restart or when reopened from a list.
+    ///
+    /// Kept by session, like its name: a tab's own row goes when the tab
+    /// closes, and reopening a closed session is exactly when the mode is
+    /// wanted. Only for Claude Code, whose modes are the ones read and passed
+    /// back; for another agent there is nothing that would keep the record
+    /// true after the user changes mode. Only on this machine, too: a remote
+    /// session's transcript cannot be read here, so a change made inside its
+    /// CLI would never reach the record and a stale one would win for good.
+    fn record_permission_mode(&mut self, record: persistence::StoredMode, cx: &mut Context<Self>) {
+        if !keeps_mode_record(&self.agent, self.session_host.as_ref()) {
+            return;
+        }
+        if !record.fell_back {
+            self.launch_mode = Some(record.mode.clone());
+        }
+        let Some(id) = self.session_id().map(str::to_string) else {
+            return;
+        };
+        let already = self
+            .recorded_mode
+            .as_ref()
+            .is_some_and(|(recorded_id, recorded)| {
+                *recorded_id == id
+                    && recorded.mode == record.mode
+                    && recorded.fell_back == record.fell_back
+            });
+        if !already {
+            self.write_permission_mode(id, record, WriteMode::Replace, cx);
+        }
+    }
+
+    /// Writes `record` down for session `id`, and only once it has landed
+    /// counts it as written -- so a write that failed is tried again.
+    fn write_permission_mode(
+        &mut self,
+        id: String,
+        record: persistence::StoredMode,
+        write: WriteMode,
+        cx: &mut Context<Self>,
+    ) {
+        let generation = self.launch_generation;
+        let db = persistence::AgentViewDb::global(cx);
+        cx.spawn(async move |this, cx| {
+            let saved = match write {
+                WriteMode::Replace => db.save_session_mode(id.clone(), record.clone()).await,
+                WriteMode::IfAbsent => {
+                    db.save_session_mode_if_absent(id.clone(), record.clone())
+                        .await
+                }
+            };
+            match saved {
+                Ok(()) if write == WriteMode::Replace => {
+                    this.update(cx, |this, _| {
+                        if this.launch_generation == generation
+                            && this.session_id() == Some(id.as_str())
+                        {
+                            this.recorded_mode = Some((id, record));
+                        }
+                    })
+                    .ok();
+                }
+                Ok(()) => {}
+                Err(error) => log::error!("writing down session {id}'s permission mode: {error:#}"),
+            }
+        })
+        .detach();
+    }
+
+    /// Drops what the previous launch learned about its session's mode, which
+    /// is not the next one's: a tab sent to a new session would otherwise carry
+    /// the old session's mode across to the id the CLI writes next.
+    fn forget_launch_mode(&mut self) {
+        self.launch_mode = None;
+        self.recorded_mode = None;
+        self.launch_generation += 1;
+        self.fell_back_since = None;
+        self.transcript = None;
+    }
+
+    /// Reads the mode the transcript says the session is in now and writes it
+    /// down -- how a mode changed inside the CLI, with Shift+Tab, is learned.
+    /// Run when a turn ends and when the CLI exits, which is when the CLI has
+    /// written it.
+    ///
+    /// While this launch is a fallback, the transcript's `default` is the one
+    /// this editor had to start in, not a choice of the user's, and is skipped.
+    /// A mode the user picked since is written down, and ends the fallback.
+    fn sync_permission_mode(&mut self, cx: &mut Context<Self>) {
+        if !keeps_mode_record(&self.agent, self.session_host.as_ref()) {
+            return;
+        }
+        let generation = self.launch_generation;
+        let chosen_since = self.fell_back_since;
+        let session_id = self.session_id().map(str::to_string);
+        let transcript = self.transcript.clone();
+        let lookup = match (&transcript, &self.session_host, self.session_id()) {
+            (None, Some(host @ AgentSessionHost::Local(_)), Some(id)) => {
+                Some(host.find(AgentKind::Claude, id, cx))
+            }
+            _ => None,
+        };
+        cx.spawn(async move |this, cx| {
+            let transcript = match (transcript, lookup) {
+                (Some(transcript), _) => transcript,
+                (None, Some(lookup)) => match lookup.await.log_err().flatten() {
+                    Some(found) => match found.log_path {
+                        Some(path) => path,
+                        None => return,
+                    },
+                    None => return,
+                },
+                (None, None) => return,
+            };
+            let read = transcript.clone();
+            let Some(scan) = cx
+                .background_spawn(async move {
+                    agent_sessions::last_claude_permission_mode(&read, chosen_since)
+                })
+                .await
+                .log_err()
+            else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                // A launch that started, or a session the CLI moved to, while the
+                // read was out is not what this transcript speaks for.
+                if this.launch_generation != generation
+                    || this.session_id() != session_id.as_deref()
+                {
+                    return;
+                }
+                this.transcript.get_or_insert(transcript);
+                if chosen_since.is_some() && scan.chosen_since.is_none() {
+                    return;
+                }
+                if let Some(line) = scan.last {
+                    let record = persistence::StoredMode {
+                        mode: line.mode,
+                        transcript_len: scan.transcript_len,
+                        fell_back: false,
+                    };
+                    this.fell_back_since = None;
+                    this.record_permission_mode(record, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Writes this tab's name down against its session, which outlives the tab.
@@ -1761,6 +1970,7 @@ impl AgentView {
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_launch_mode();
         let agent = self.agent.clone();
         let intent = self.origin.intent.clone();
         let anchor = self.origin.anchor.clone();
@@ -1780,6 +1990,19 @@ impl AgentView {
         // has none, and so is never on.
         let bypass_host = BypassHost::for_project(project.read(cx), cx);
         let session_host = self.session_host.clone();
+        // Read here for the same reason as `default_cwd`. A fork starts in the
+        // mode of the session it branches off, which is the id it carries.
+        let stored_mode = match &intent {
+            SessionIntent::Tracked(id) | SessionIntent::Fork(id)
+                if keeps_mode_record(&agent, self.session_host.as_ref()) =>
+            {
+                persistence::AgentViewDb::global(cx)
+                    .session_mode(id.to_string())
+                    .log_err()
+                    .flatten()
+            }
+            _ => None,
+        };
 
         self._startup = Some(cx.spawn_in(window, async move |this, cx| {
             // `store` and `project` are strong handles owned by this task, so the
@@ -1853,16 +2076,28 @@ impl AgentView {
             // set as their default. A fork reads its source's transcript and so
             // starts in the mode its source was left in. A transcript that
             // cannot be read leaves the CLI's default, as before.
-            let previous_mode = match transcript.filter(|_| session.is_some()) {
+            //
+            // The mode this editor wrote down for the session comes first. The
+            // transcript records whatever the CLI ran in, and that includes a
+            // launch this editor could only start in the default mode -- after
+            // which the transcript would bring every later launch back in the
+            // default too.
+            let stored_mode = session.is_some().then_some(stored_mode).flatten();
+            let chosen_since = stored_mode
+                .as_ref()
+                .filter(|stored| stored.fell_back)
+                .map(|stored| stored.transcript_len);
+            let scan = match transcript.clone().filter(|_| session.is_some()) {
                 Some(transcript) => cx
                     .background_spawn(async move {
-                        agent_sessions::last_claude_permission_mode(&transcript)
+                        agent_sessions::last_claude_permission_mode(&transcript, chosen_since)
                     })
                     .await
-                    .log_err()
-                    .flatten(),
+                    .log_err(),
                 None => None,
             };
+            let transcript_len = scan.as_ref().map_or(0, |scan| scan.transcript_len);
+            let previous_mode = previous_mode(stored_mode.as_ref(), scan);
             let restored = prompts_after_previous_mode(prompts, previous_mode.as_deref());
 
             let resolved = resolve_bypass(
@@ -1871,13 +2106,14 @@ impl AgentView {
                 bypass_host.as_ref(),
                 cwd.as_deref(),
                 restored,
+                restored != prompts,
                 &store,
                 cx,
             )
             .await;
             // Nobody asked for this bypass; it was read off the transcript. If
-            // the flag cannot be confirmed, the session still opens, the way it
-            // is configured, rather than failing over a request never made.
+            // the flag is gone, the session still opens, the way it is
+            // configured, rather than failing over a request never made.
             let resolved = match resolved {
                 Err(refusal) if restored != prompts => {
                     log::warn!("not restoring a session's bypass: {refusal}");
@@ -1887,6 +2123,7 @@ impl AgentView {
                         bypass_host.as_ref(),
                         cwd.as_deref(),
                         prompts,
+                        false,
                         &store,
                         cx,
                     )
@@ -1910,6 +2147,16 @@ impl AgentView {
             let bypassed = !extra_args.is_empty();
             let mut extra_args = extra_args;
             extra_args.extend(previous_mode_args(previous_mode.as_deref(), bypassed));
+            let launch_record = launch_record(
+                previous_mode.as_deref(),
+                bypassed,
+                stored_mode.as_ref(),
+                transcript_len,
+            );
+            let fell_back_since = launch_record
+                .as_ref()
+                .filter(|record| record.fell_back)
+                .map(|record| record.transcript_len);
             let terminal = project
                 .update(cx, |project, cx| {
                     project.create_terminal_task(
@@ -1923,6 +2170,11 @@ impl AgentView {
                 // Set here, beside the terminal the args went into, so the field
                 // and the argv are decided in one place and cannot drift.
                 this.bypassed = bypassed;
+                this.fell_back_since = fell_back_since;
+                this.transcript = transcript;
+                if let Some(record) = launch_record {
+                    this.record_permission_mode(record, cx);
+                }
                 match terminal {
                     Ok(terminal) => {
                         // Taken before the handle is given away, and from the
@@ -2478,6 +2730,120 @@ fn previous_mode_args(previous_mode: Option<&str>, bypassed: bool) -> Vec<String
     }
 }
 
+fn is_claude(agent: &AgentId) -> bool {
+    AgentKind::from_builtin_agent_id(agent.as_ref()) == Some(AgentKind::Claude)
+}
+
+/// Whether this editor keeps its own record of `agent`'s session modes: Claude
+/// Code on this machine. See [`AgentView::record_permission_mode`].
+fn keeps_mode_record(agent: &AgentId, host: Option<&AgentSessionHost>) -> bool {
+    is_claude(agent) && matches!(host, Some(AgentSessionHost::Local(_)))
+}
+
+/// The mode a resumed session goes back to: whichever of the one this editor
+/// wrote down for it and the one its transcript last records is newer.
+///
+/// The record is only rewritten when a turn ends or the CLI exits, so a mode
+/// switched to after that -- before quitting mid-turn, say -- is only in the
+/// transcript, and a line that starts past where the record was written wins.
+/// A transcript shorter than that offset was rewritten, and its offset proves
+/// nothing, so its last line wins too.
+///
+/// Except after a launch that fell back: its `default` lines are the default
+/// this editor had to start in, and the bypass the user chose stays. A mode
+/// the user picked since is theirs, and from then on so is the last line,
+/// `default` included.
+fn previous_mode(
+    stored: Option<&persistence::StoredMode>,
+    scan: Option<PermissionModeScan>,
+) -> Option<String> {
+    let Some(stored) = stored else {
+        return scan.and_then(|scan| scan.last).map(|line| line.mode);
+    };
+    let Some(scan) = scan else {
+        return Some(stored.mode.clone());
+    };
+    let rewritten = scan.transcript_len < stored.transcript_len;
+    let Some(last) = scan.last else {
+        return Some(stored.mode.clone());
+    };
+    let transcript_wins = if !stored.fell_back {
+        rewritten || last.line_start >= stored.transcript_len
+    } else if rewritten {
+        last.mode != "default"
+    } else {
+        scan.chosen_since.is_some()
+    };
+    Some(if transcript_wins {
+        last.mode
+    } else {
+        stored.mode.clone()
+    })
+}
+
+/// What a launch writes down for its session, read at `transcript_len`.
+///
+/// A launch running in the mode it set out to is written down as that mode. A
+/// bypass that could not be restored is written down as the bypass, marked as
+/// fallen back: what the transcript gains from then on is the default this
+/// editor had to start in, not a choice of the user's. A launch that falls back
+/// again keeps the offset of the first, whose default lines are no more the
+/// user's than its own.
+fn launch_record(
+    previous_mode: Option<&str>,
+    bypassed: bool,
+    stored: Option<&persistence::StoredMode>,
+    transcript_len: u64,
+) -> Option<persistence::StoredMode> {
+    if fell_back(previous_mode, bypassed) {
+        let since = stored
+            .filter(|stored| stored.fell_back)
+            .map_or(transcript_len, |stored| stored.transcript_len);
+        return Some(persistence::StoredMode {
+            mode: "bypassPermissions".to_string(),
+            transcript_len: since,
+            fell_back: true,
+        });
+    }
+    launched_mode(previous_mode, bypassed).map(|mode| persistence::StoredMode {
+        mode,
+        transcript_len,
+        fell_back: false,
+    })
+}
+
+/// How [`AgentView::write_permission_mode`] treats a row already there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WriteMode {
+    Replace,
+    IfAbsent,
+}
+
+/// The mode a launch runs in, to be written down for its session.
+///
+/// Without prompts when the argv carries the bypass flag -- asked for or
+/// restored alike. Otherwise the mode the session was left in, which the argv
+/// either restores or, for `default` and any mode the CLI takes no flag for,
+/// leaves to the CLI as it was; the next turn end reads what it really is. The
+/// exception is a bypass that could not be restored: that launch runs in the
+/// default, and writing that down would lose the mode the user chose.
+fn launched_mode(previous_mode: Option<&str>, bypassed: bool) -> Option<String> {
+    if bypassed {
+        return Some("bypassPermissions".to_string());
+    }
+    previous_mode
+        .filter(|mode| *mode != "bypassPermissions")
+        .map(str::to_string)
+}
+
+/// Whether a launch is running in the default only because the bypass its
+/// session was left in could not be restored. While it is, what the CLI reports
+/// is this editor's fallback rather than the user's choice. A launch the user
+/// asked to run differently -- without prompts, say -- is not one.
+fn fell_back(previous_mode: Option<&str>, bypassed: bool) -> bool {
+    previous_mode == Some("bypassPermissions") && !bypassed
+}
+
 const RESTART_WITHOUT_PROMPTS_LABEL: &str = "Restart Without Permission Prompts";
 
 /// Whether this editor knows the flag that runs `agent` without permission
@@ -2495,12 +2861,16 @@ pub fn agent_can_skip_prompts(agent: &str) -> bool {
 /// launch: the reader turned the prompts off deliberately, and an agent that
 /// silently keeps asking is a quieter failure than a refusal but a worse one --
 /// they would discover it only by watching the agent stop and wait.
+///
+/// `restoring` is a bypass read off a session that was already running with
+/// it. See [`restored_bypass_outcome`] for the one answer that changes.
 async fn resolve_bypass(
     agent: &AgentId,
     binary: &std::path::Path,
     host: Option<&BypassHost>,
     cwd: Option<&std::path::Path>,
     prompts: PermissionPrompts,
+    restoring: bool,
     store: &Entity<AgentServerStore>,
     cx: &mut AsyncWindowContext,
 ) -> Result<Vec<String>, SharedString> {
@@ -2542,7 +2912,35 @@ async fn resolve_bypass(
         })
         .await;
 
-    bypass_outcome(name, flag, check)
+    if restoring {
+        restored_bypass_outcome(name, flag, check)
+    } else {
+        bypass_outcome(name, flag, check)
+    }
+}
+
+/// [`bypass_outcome`] for a session coming back in the mode it was left in.
+///
+/// A probe that could not answer keeps the flag here. The probe runs while the
+/// app is starting, with every restored tab and shell competing for the
+/// machine, and `--help` missing its deadline then is common. Treating that as
+/// a refusal opened the session in the CLI's default mode, which the CLI then
+/// recorded as the session's mode -- so one slow start lost the bypass for
+/// every restart after it. The session already ran with this flag; if the CLI
+/// no longer takes it, it says so on start instead of running quietly. A flag
+/// the help shows is gone is still refused.
+fn restored_bypass_outcome(
+    name: &str,
+    flag: &str,
+    check: BypassCheck,
+) -> Result<Vec<String>, SharedString> {
+    match check {
+        BypassCheck::Unprobed { reason } => {
+            log::warn!("restoring {name}'s bypass without confirming `{flag}`: {reason}");
+            Ok(vec![flag.to_string()])
+        }
+        check => bypass_outcome(name, flag, check),
+    }
 }
 
 /// An agent this editor knows no auto-approve flag for, in a checkout set to run
@@ -2741,11 +3139,7 @@ impl workspace::item::Item for AgentView {
                 // carrying information.
                 div()
                     .id("agent-ran-without-prompts")
-                    .child(
-                        Icon::new(IconName::Warning)
-                            .size(IconSize::XSmall)
-                            .color(Color::Error),
-                    )
+                    .child(ui::permission_bypass_icon())
                     .tooltip(Tooltip::text("This agent runs without permission prompts"))
             }))
             .child(
@@ -3713,6 +4107,248 @@ mod tests {
         );
     }
 
+    fn stored(mode: &str, transcript_len: u64, fell_back: bool) -> persistence::StoredMode {
+        persistence::StoredMode {
+            mode: mode.to_string(),
+            transcript_len,
+            fell_back,
+        }
+    }
+
+    fn mode_line(mode: &str, line_start: u64) -> agent_sessions::PermissionModeLine {
+        agent_sessions::PermissionModeLine {
+            mode: mode.to_string(),
+            line_start,
+        }
+    }
+
+    /// A transcript whose last mode line starts at `line_start`, with nothing
+    /// picked since a fallback, and longer than any offset on record.
+    fn line_at(mode: &str, line_start: u64) -> PermissionModeScan {
+        PermissionModeScan {
+            last: Some(mode_line(mode, line_start)),
+            chosen_since: None,
+            transcript_len: 10_000,
+        }
+    }
+
+    /// The record this editor keeps beats what the transcript held when it was
+    /// written, and a fallback launch's default after it.
+    #[test]
+    fn the_mode_written_down_comes_before_older_or_fallen_back_transcript_lines() {
+        assert_eq!(
+            previous_mode(
+                Some(&stored("bypassPermissions", 500, false)),
+                Some(line_at("auto", 100))
+            )
+            .as_deref(),
+            Some("bypassPermissions")
+        );
+        assert_eq!(
+            previous_mode(
+                Some(&stored("bypassPermissions", 500, true)),
+                Some(line_at("default", 900))
+            )
+            .as_deref(),
+            Some("bypassPermissions"),
+            "the default a fallback launch ran in is not the user's"
+        );
+        assert_eq!(
+            previous_mode(Some(&stored("plan", 500, false)), None).as_deref(),
+            Some("plan")
+        );
+        assert_eq!(
+            previous_mode(None, Some(line_at("plan", 0))).as_deref(),
+            Some("plan")
+        );
+        assert_eq!(previous_mode(None, None), None);
+    }
+
+    /// A mode the user switched to after the record was last written -- and
+    /// then quit mid-turn, or exited before it was synced -- is the newer one,
+    /// and the session must not come back in the bypass it left.
+    #[test]
+    fn a_transcript_mode_written_after_the_record_wins() {
+        for mode in ["plan", "default"] {
+            assert_eq!(
+                previous_mode(
+                    Some(&stored("bypassPermissions", 500, false)),
+                    Some(line_at(mode, 500))
+                )
+                .as_deref(),
+                Some(mode)
+            );
+        }
+    }
+
+    /// In a launch that fell back, a mode the user picked afterwards is theirs
+    /// and wins over the bypass on record -- and so does a `default` they went
+    /// back to after it. Only a `default` with no pick before it is the
+    /// fallback's own.
+    #[test]
+    fn a_mode_picked_after_a_fallback_wins_over_the_bypass() {
+        let fallen_back = stored("bypassPermissions", 500, true);
+        for mode in ["plan", "acceptEdits", "auto", "manual"] {
+            let scan = PermissionModeScan {
+                last: Some(mode_line(mode, 900)),
+                chosen_since: Some(mode_line(mode, 900)),
+                transcript_len: 1000,
+            };
+            assert_eq!(
+                previous_mode(Some(&fallen_back), Some(scan)).as_deref(),
+                Some(mode),
+                "{mode} picked during the fallback"
+            );
+        }
+        let back_to_default = PermissionModeScan {
+            last: Some(mode_line("default", 950)),
+            chosen_since: Some(mode_line("plan", 900)),
+            transcript_len: 1000,
+        };
+        assert_eq!(
+            previous_mode(Some(&fallen_back), Some(back_to_default)).as_deref(),
+            Some("default"),
+            "the default the user went back to is the last mode they chose"
+        );
+        let only_default = PermissionModeScan {
+            last: Some(mode_line("default", 900)),
+            chosen_since: None,
+            transcript_len: 1000,
+        };
+        assert_eq!(
+            previous_mode(Some(&fallen_back), Some(only_default)).as_deref(),
+            Some("bypassPermissions")
+        );
+    }
+
+    /// A transcript shorter than the offset on record was rewritten, so the
+    /// offset says nothing about which is newer and the transcript wins -- but
+    /// a `default` after a fallback still does not.
+    #[test]
+    fn a_shrunken_transcript_outranks_the_offset_on_record() {
+        let shrunk = |mode: &str| PermissionModeScan {
+            last: Some(mode_line(mode, 100)),
+            chosen_since: None,
+            transcript_len: 300,
+        };
+        assert_eq!(
+            previous_mode(
+                Some(&stored("bypassPermissions", 500, false)),
+                Some(shrunk("plan"))
+            )
+            .as_deref(),
+            Some("plan")
+        );
+        assert_eq!(
+            previous_mode(
+                Some(&stored("bypassPermissions", 500, true)),
+                Some(shrunk("plan"))
+            )
+            .as_deref(),
+            Some("plan")
+        );
+        assert_eq!(
+            previous_mode(
+                Some(&stored("bypassPermissions", 500, true)),
+                Some(shrunk("default"))
+            )
+            .as_deref(),
+            Some("bypassPermissions")
+        );
+        let no_mode = PermissionModeScan {
+            last: None,
+            chosen_since: None,
+            transcript_len: 300,
+        };
+        assert_eq!(
+            previous_mode(Some(&stored("plan", 500, false)), Some(no_mode)).as_deref(),
+            Some("plan")
+        );
+    }
+
+    /// A launch that falls back writes the bypass down as fallen back, from the
+    /// first fallback's offset; one that runs as it set out clears the mark.
+    #[test]
+    fn a_fallen_back_launch_keeps_the_bypass_on_record() {
+        assert_eq!(
+            launch_record(Some("bypassPermissions"), false, None, 300),
+            Some(stored("bypassPermissions", 300, true))
+        );
+        assert_eq!(
+            launch_record(
+                Some("bypassPermissions"),
+                false,
+                Some(&stored("bypassPermissions", 120, true)),
+                300
+            ),
+            Some(stored("bypassPermissions", 120, true)),
+            "the first fallback's default lines are no more the user's"
+        );
+        assert_eq!(
+            launch_record(
+                Some("bypassPermissions"),
+                false,
+                Some(&stored("bypassPermissions", 120, false)),
+                300
+            ),
+            Some(stored("bypassPermissions", 300, true))
+        );
+        assert_eq!(
+            launch_record(
+                Some("bypassPermissions"),
+                true,
+                Some(&stored("bypassPermissions", 120, true)),
+                300
+            ),
+            Some(stored("bypassPermissions", 300, false))
+        );
+        assert_eq!(
+            launch_record(Some("plan"), false, None, 300),
+            Some(stored("plan", 300, false))
+        );
+        assert_eq!(launch_record(None, false, None, 0), None);
+    }
+
+    /// Only what the argv carries is written down: a bypass that could not be
+    /// restored ran in the default, which is not the mode the session was in.
+    #[test]
+    fn a_launch_is_written_down_in_the_mode_its_argv_carries() {
+        assert_eq!(
+            launched_mode(Some("auto"), true).as_deref(),
+            Some("bypassPermissions")
+        );
+        assert_eq!(
+            launched_mode(None, true).as_deref(),
+            Some("bypassPermissions")
+        );
+        assert_eq!(launched_mode(Some("plan"), false).as_deref(), Some("plan"));
+        assert_eq!(launched_mode(Some("bypassPermissions"), false), None);
+        // Modes with no flag to restore them run as they were left.
+        assert_eq!(
+            launched_mode(Some("default"), false).as_deref(),
+            Some("default")
+        );
+        assert_eq!(
+            launched_mode(Some("someFutureMode"), false).as_deref(),
+            Some("someFutureMode")
+        );
+        assert_eq!(launched_mode(None, false), None);
+    }
+
+    /// Only a bypass that could not be restored is a fallback. A session left in
+    /// `default` that comes back in it is not, nor is one the user asked to run
+    /// without prompts -- in both, a later change inside the CLI must still be
+    /// learned.
+    #[test]
+    fn only_a_lost_bypass_is_a_fallback() {
+        assert!(fell_back(Some("bypassPermissions"), false));
+        assert!(!fell_back(Some("bypassPermissions"), true));
+        assert!(!fell_back(Some("default"), false));
+        assert!(!fell_back(Some("plan"), true), "asked to skip prompts");
+        assert!(!fell_back(Some("someFutureMode"), false));
+        assert!(!fell_back(None, false));
+    }
+
     #[test]
     fn a_resumed_session_is_started_back_in_its_previous_mode() {
         assert_eq!(
@@ -3875,6 +4511,35 @@ mod tests {
             !once.contains("Turn that off") && once.contains("Start it normally"),
             "a one-off refusal must not point at the checkout setting; got {once}"
         );
+    }
+
+    /// A restart must not lose a session's bypass to a probe that only ran
+    /// late; a flag the help shows is gone still stops it.
+    #[test]
+    fn a_restored_bypass_survives_an_unanswered_probe_but_not_a_removed_flag() {
+        assert_eq!(
+            restored_bypass_outcome(
+                "Claude Code",
+                "--dangerously-skip-permissions",
+                BypassCheck::Unprobed {
+                    reason: "did not answer within 5s".into(),
+                },
+            ),
+            Ok(vec!["--dangerously-skip-permissions".to_string()])
+        );
+        assert_eq!(
+            restored_bypass_outcome("Claude Code", "--x", BypassCheck::Present),
+            Ok(vec!["--x".to_string()])
+        );
+        restored_bypass_outcome(
+            "Claude Code",
+            "--dangerously-skip-permissions",
+            BypassCheck::Absent {
+                flag: "--dangerously-skip-permissions",
+                binary: PathBuf::from("/usr/local/bin/claude"),
+            },
+        )
+        .expect_err("a removed flag must not be passed");
     }
 
     #[test]
@@ -4167,6 +4832,11 @@ mod tests {
             custom_name: None,
             bypassed: false,
             requested_prompts: PermissionPrompts::AsConfigured,
+            launch_mode: None,
+            recorded_mode: None,
+            launch_generation: 0,
+            fell_back_since: None,
+            transcript: None,
             rename_editor: None,
             _rename_subscription: None,
             mode: AgentViewMode::Terminal,
@@ -4764,6 +5434,11 @@ mod tests {
             custom_name: None,
             bypassed: false,
             requested_prompts: PermissionPrompts::AsConfigured,
+            launch_mode: None,
+            recorded_mode: None,
+            launch_generation: 0,
+            fell_back_since: None,
+            transcript: None,
             rename_editor: None,
             _rename_subscription: None,
             mode: AgentViewMode::Terminal,
@@ -5313,6 +5988,272 @@ mod tests {
                 assert_eq!(view.tab_label(), "Claude Code");
             });
         }
+    }
+
+    /// A session's mode as the next launch would read it, once every write
+    /// queued before this has landed. See [`names_on_disk`] for why a sentinel.
+    async fn mode_on_disk(id: &str, cx: &mut gpui::VisualTestContext) -> Option<String> {
+        let db = cx.update(|_, cx| persistence::AgentViewDb::global(cx));
+        db.save_session_mode("mode-sentinel".to_string(), stored("default", 0, false))
+            .await
+            .expect("the sentinel write lands");
+        db.session_mode(id.to_string())
+            .expect("the modes table reads")
+            .map(|record| record.mode)
+    }
+
+    fn tracked(id: &str) -> SessionOrigin {
+        SessionOrigin::new(
+            SessionIntent::Tracked(SharedString::from(id.to_string())),
+            None,
+        )
+    }
+
+    /// Kept by session, so it outlives the tab, and carried to the session the
+    /// CLI moves on to, which runs in the same process and so the same mode.
+    #[gpui::test]
+    async fn a_sessions_mode_is_kept_by_session_and_follows_the_cli(cx: &mut TestAppContext) {
+        let (workspace, project, cx) = workspace_with_agents(cx).await;
+        let view = resumed_tab(&workspace, &project, tracked("mode-first"), cx);
+
+        view.update(cx, |view, cx| {
+            view.record_permission_mode(stored("bypassPermissions", 0, false), cx);
+            view.follow_session(summary(AgentKind::Claude, "mode-second"), cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            mode_on_disk("mode-first", cx).await.as_deref(),
+            Some("bypassPermissions")
+        );
+        assert_eq!(
+            mode_on_disk("mode-second", cx).await.as_deref(),
+            Some("bypassPermissions"),
+            "the session the CLI moved to runs in the same mode"
+        );
+    }
+
+    /// A new launch starts with nothing to carry: a tab sent from a bypass
+    /// session to a fresh one must not write bypass under the fresh one's id.
+    #[gpui::test]
+    async fn a_new_launch_carries_no_mode_to_the_next_session(cx: &mut TestAppContext) {
+        let (workspace, project, cx) = workspace_with_agents(cx).await;
+        let view = resumed_tab(&workspace, &project, tracked("mode-before"), cx);
+
+        view.update(cx, |view, cx| {
+            view.record_permission_mode(stored("bypassPermissions", 0, false), cx);
+            view.forget_launch_mode();
+            view.follow_session(summary(AgentKind::Claude, "mode-after"), cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(mode_on_disk("mode-after", cx).await, None);
+        assert_eq!(
+            mode_on_disk("mode-before", cx).await.as_deref(),
+            Some("bypassPermissions"),
+            "the session it left keeps its own"
+        );
+    }
+
+    /// A mode changed inside the CLI reaches the record when a turn ends. In a
+    /// launch that fell back, the `default` it had to start in does not -- but a
+    /// mode the user picks there does, and ends the fallback.
+    #[gpui::test]
+    async fn the_transcripts_mode_is_written_down_unless_it_is_the_fallbacks_default(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, project, cx) = workspace_with_agents(cx).await;
+        let view = resumed_tab(&workspace, &project, tracked("mode-synced"), cx);
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let transcript = directory.path().join("session.jsonl");
+
+        write_transcript(&transcript, &["plan"]);
+        view.update(cx, |view, cx| {
+            view.transcript = Some(transcript.clone());
+            view.sync_permission_mode(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            mode_on_disk("mode-synced", cx).await.as_deref(),
+            Some("plan")
+        );
+
+        let since = std::fs::metadata(&transcript)
+            .expect("the transcript is there")
+            .len();
+        view.update(cx, |view, cx| {
+            view.record_permission_mode(stored("bypassPermissions", since, true), cx);
+            view.fell_back_since = Some(since);
+        });
+        cx.run_until_parked();
+        write_transcript(&transcript, &["plan", "default"]);
+        view.update(cx, |view, cx| view.sync_permission_mode(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            mode_on_disk("mode-synced", cx).await.as_deref(),
+            Some("bypassPermissions"),
+            "a fallback launch must not write its default over the chosen mode"
+        );
+
+        write_transcript(&transcript, &["plan", "default", "acceptEdits"]);
+        view.update(cx, |view, cx| view.sync_permission_mode(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            mode_on_disk("mode-synced", cx).await.as_deref(),
+            Some("acceptEdits"),
+            "a mode picked in a fallback launch is the user's"
+        );
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.fell_back_since, None, "the pick ends the fallback");
+        });
+
+        write_transcript(&transcript, &["plan", "default", "acceptEdits", "default"]);
+        view.update(cx, |view, cx| view.sync_permission_mode(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            mode_on_disk("mode-synced", cx).await.as_deref(),
+            Some("default"),
+            "after the pick, a default is the user's too"
+        );
+    }
+
+    /// The fallback belongs to the session it launched; the one the CLI moves on
+    /// to started in nothing this editor chose for it.
+    #[gpui::test]
+    async fn a_fallback_ends_when_the_cli_moves_to_another_session(cx: &mut TestAppContext) {
+        let (workspace, project, cx) = workspace_with_agents(cx).await;
+        let view = resumed_tab(&workspace, &project, tracked("mode-fell-back"), cx);
+
+        view.update(cx, |view, cx| {
+            view.fell_back_since = Some(40);
+            view.follow_session(summary(AgentKind::Claude, "mode-moved-to"), cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert_eq!(view.fell_back_since, None));
+    }
+
+    fn write_transcript(path: &std::path::Path, modes: &[&str]) {
+        let lines: Vec<String> = modes
+            .iter()
+            .map(|mode| format!(r#"{{"type":"permission-mode","permissionMode":"{mode}"}}"#))
+            .collect();
+        std::fs::write(path, lines.join("\n") + "\n").expect("the transcript writes");
+    }
+
+    /// The user switched out of bypass and then ended the CLI with `/exit`
+    /// before a turn ended: the exit is when the switch is written down.
+    #[gpui::test]
+    async fn a_mode_changed_before_the_cli_exits_is_written_down(cx: &mut TestAppContext) {
+        let (workspace, project, cx) = workspace_with_agents(cx).await;
+        let view = resumed_tab(&workspace, &project, tracked("mode-exited"), cx);
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let transcript = directory.path().join("session.jsonl");
+        write_transcript(&transcript, &["bypassPermissions", "plan"]);
+
+        view.update(cx, |view, cx| {
+            view.transcript = Some(transcript.clone());
+            view.record_permission_mode(stored("bypassPermissions", 0, false), cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| view.simulate_cli_ended(cx));
+        cx.run_until_parked();
+
+        assert_eq!(
+            mode_on_disk("mode-exited", cx).await.as_deref(),
+            Some("plan")
+        );
+    }
+
+    /// A read that was out when a new launch started, or when the CLI moved to
+    /// another session, speaks for neither and is dropped.
+    #[gpui::test]
+    async fn a_mode_read_for_an_earlier_launch_or_session_is_dropped(cx: &mut TestAppContext) {
+        let (workspace, project, cx) = workspace_with_agents(cx).await;
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let transcript = directory.path().join("session.jsonl");
+        write_transcript(&transcript, &["bypassPermissions"]);
+
+        let relaunched = resumed_tab(&workspace, &project, tracked("mode-relaunched"), cx);
+        relaunched.update(cx, |view, cx| {
+            view.transcript = Some(transcript.clone());
+            view.sync_permission_mode(cx);
+            view.forget_launch_mode();
+        });
+        cx.run_until_parked();
+        assert_eq!(mode_on_disk("mode-relaunched", cx).await, None);
+
+        let moved = resumed_tab(&workspace, &project, tracked("mode-left"), cx);
+        moved.update(cx, |view, cx| {
+            view.transcript = Some(transcript.clone());
+            view.sync_permission_mode(cx);
+            view.follow_session(summary(AgentKind::Claude, "mode-moved-to"), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            mode_on_disk("mode-moved-to", cx).await,
+            None,
+            "the old session's mode must not land on the new one"
+        );
+    }
+
+    /// A write that did not land is not counted as written, so the same mode
+    /// is written again the next time it is learned.
+    #[gpui::test]
+    async fn a_mode_whose_write_failed_is_written_again(cx: &mut TestAppContext) {
+        let (workspace, project, cx) = workspace_with_agents(cx).await;
+        let view = resumed_tab(&workspace, &project, tracked("mode-retried"), cx);
+        let db = cx.update(|_, cx| persistence::AgentViewDb::global(cx));
+        let rename = |from: &'static str, to: &'static str| {
+            let db = db.clone();
+            async move {
+                db.write(move |connection| {
+                    connection.exec(&format!("ALTER TABLE {from} RENAME TO {to}"))?()
+                })
+                .await
+                .expect("the table renames");
+            }
+        };
+
+        rename("agent_session_modes", "agent_session_modes_away").await;
+        view.update(cx, |view, cx| {
+            view.record_permission_mode(stored("plan", 0, false), cx);
+        });
+        cx.run_until_parked();
+        rename("agent_session_modes_away", "agent_session_modes").await;
+        assert_eq!(mode_on_disk("mode-retried", cx).await, None);
+
+        view.update(cx, |view, cx| {
+            view.record_permission_mode(stored("plan", 0, false), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            mode_on_disk("mode-retried", cx).await.as_deref(),
+            Some("plan")
+        );
+    }
+
+    /// `/resume` into a session that has its own mode on record does not
+    /// overwrite it with the mode of the session the tab left; that session's
+    /// transcript says what it runs in from its next turn on.
+    #[gpui::test]
+    async fn a_session_resumed_into_keeps_its_own_mode(cx: &mut TestAppContext) {
+        let (workspace, project, cx) = workspace_with_agents(cx).await;
+        let db = cx.update(|_, cx| persistence::AgentViewDb::global(cx));
+        db.save_session_mode("mode-resumed-into".to_string(), stored("plan", 40, false))
+            .await
+            .expect("the mode saves");
+        let view = resumed_tab(&workspace, &project, tracked("mode-resumed-from"), cx);
+
+        view.update(cx, |view, cx| {
+            view.record_permission_mode(stored("bypassPermissions", 0, false), cx);
+            view.follow_session(summary(AgentKind::Claude, "mode-resumed-into"), cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            mode_on_disk("mode-resumed-into", cx).await.as_deref(),
+            Some("plan")
+        );
     }
 
     /// Puts a tab carrying `origin` into the workspace and hands it back.
@@ -7699,10 +8640,47 @@ pub(crate) mod persistence {
                     name TEXT NOT NULL
                 ) STRICT;
             ),
+            // The permission mode a session was last running in, keyed by the
+            // session for the reason the names above are.
+            //
+            // The transcript records a mode too, but it records whatever the CLI
+            // was started in, including a default this editor fell back to when
+            // a bypass could not be restored -- after which every launch read
+            // the default back. This holds what the user chose.
+            sql!(
+                CREATE TABLE agent_session_modes(
+                    session_id TEXT PRIMARY KEY,
+                    mode TEXT NOT NULL
+                ) STRICT;
+            ),
+            // When a mode was written down, so the newer of it and the
+            // transcript wins: the record is kept on turn ends and exits, and a
+            // mode changed after the last of those is only in the transcript.
+            // `fell_back` marks a bypass whose launch ran in the default
+            // instead, whose transcript lines past `transcript_len` are that
+            // default and not the user's.
+            sql!(
+                ALTER TABLE agent_session_modes ADD COLUMN transcript_len INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE agent_session_modes ADD COLUMN fell_back INTEGER NOT NULL DEFAULT 0;
+            ),
         ];
     }
 
     db::static_connection!(AgentViewDb, [WorkspaceDb]);
+
+    /// A session's permission mode as this editor wrote it down.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct StoredMode {
+        pub mode: String,
+        /// The transcript's length when this was written. A mode line the
+        /// transcript gains after it is newer, and wins.
+        pub transcript_len: u64,
+        /// Written by a launch that could not restore this mode -- a bypass --
+        /// and ran in the default instead. Whatever the transcript gains after
+        /// `transcript_len` is that fallback, not the user's choice, and does
+        /// not win.
+        pub fell_back: bool,
+    }
 
     impl AgentViewDb {
         /// The mode this agent was last left in, if it ever has been.
@@ -7837,6 +8815,90 @@ pub(crate) mod persistence {
                         sql_stmt
                     ))
                 }
+            })
+            .await
+        }
+
+        /// The permission mode `session_id` was last running in, if one was
+        /// written down.
+        pub fn session_mode(&self, session_id: String) -> anyhow::Result<Option<StoredMode>> {
+            let row = self.select_row_bound::<String, (String, u64, bool)>(sql!(
+                SELECT mode, transcript_len, fell_back FROM agent_session_modes WHERE session_id = ?
+            ))?(session_id)?;
+            Ok(row.map(|(mode, transcript_len, fell_back)| StoredMode {
+                mode,
+                transcript_len,
+                fell_back,
+            }))
+        }
+
+        pub async fn save_session_mode(
+            &self,
+            session_id: String,
+            record: StoredMode,
+        ) -> anyhow::Result<()> {
+            self.write(move |connection| {
+                let sql_stmt = sql!(
+                    INSERT OR REPLACE INTO agent_session_modes(session_id, mode, transcript_len, fell_back)
+                    VALUES (?, ?, ?, ?)
+                );
+                connection.exec_bound::<(String, String, u64, bool)>(sql_stmt)?((
+                    session_id,
+                    record.mode,
+                    record.transcript_len,
+                    record.fell_back,
+                ))
+                .context(format!(
+                    "exec_bound failed to execute or parse for: {}",
+                    sql_stmt
+                ))
+            })
+            .await
+        }
+
+        /// [`Self::save_session_mode`], leaving a mode already written down
+        /// for `session_id` as it is.
+        pub async fn save_session_mode_if_absent(
+            &self,
+            session_id: String,
+            record: StoredMode,
+        ) -> anyhow::Result<()> {
+            self.write(move |connection| {
+                let sql_stmt = sql!(
+                    INSERT OR IGNORE INTO agent_session_modes(session_id, mode, transcript_len, fell_back)
+                    VALUES (?, ?, ?, ?)
+                );
+                connection.exec_bound::<(String, String, u64, bool)>(sql_stmt)?((
+                    session_id,
+                    record.mode,
+                    record.transcript_len,
+                    record.fell_back,
+                ))
+                .context(format!(
+                    "exec_bound failed to execute or parse for: {}",
+                    sql_stmt
+                ))
+            })
+            .await
+        }
+
+        /// Forgets the modes of sessions that were deleted, in one write.
+        pub async fn forget_session_modes(&self, session_ids: Vec<String>) -> anyhow::Result<()> {
+            if session_ids.is_empty() {
+                return Ok(());
+            }
+            self.write(move |connection| {
+                let sql_stmt = sql!(
+                    DELETE FROM agent_session_modes WHERE session_id = ?
+                );
+                let mut delete = connection.exec_bound::<String>(sql_stmt)?;
+                for session_id in session_ids {
+                    delete(session_id).context(format!(
+                        "exec_bound failed to execute or parse for: {}",
+                        sql_stmt
+                    ))?;
+                }
+                Ok(())
             })
             .await
         }

@@ -1,7 +1,8 @@
 use gpui::{
-    AnyView, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable as _, ManagedView,
-    MouseButton, Subscription,
+    AnyView, DismissEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable as _,
+    ManagedView, Subscription, WeakEntity,
 };
+pub use ui::MODAL_CLOSE_BUTTON_GUTTER;
 use ui::prelude::*;
 
 #[derive(Debug)]
@@ -27,6 +28,13 @@ pub trait ModalView: ManagedView {
         false
     }
 
+    /// Whether the layer leaves its close button out: the modal draws one
+    /// itself, or has no query row or header for it to float over without
+    /// covering content.
+    fn has_own_close_button(&self) -> bool {
+        false
+    }
+
     /// Returns whether this [`ModalView`] is the command palette.
     ///
     /// This breaks the encapsulation of the [`ModalView`] trait a little bit, but there doesn't seem to be an
@@ -40,8 +48,10 @@ pub trait ModalView: ManagedView {
 trait ModalViewHandle {
     fn on_before_dismiss(&mut self, window: &mut Window, cx: &mut App) -> DismissDecision;
     fn view(&self) -> AnyView;
+    fn modal_focus_handle(&self, cx: &App) -> FocusHandle;
     fn fade_out_background(&self, cx: &mut App) -> bool;
     fn render_bare(&self, cx: &mut App) -> bool;
+    fn has_own_close_button(&self, cx: &App) -> bool;
     fn is_command_palette(&self, cx: &App) -> bool;
 }
 
@@ -54,12 +64,20 @@ impl<V: ModalView> ModalViewHandle for Entity<V> {
         self.clone().into()
     }
 
+    fn modal_focus_handle(&self, cx: &App) -> FocusHandle {
+        self.read(cx).focus_handle(cx)
+    }
+
     fn fade_out_background(&self, cx: &mut App) -> bool {
         self.read(cx).fade_out_background()
     }
 
     fn render_bare(&self, cx: &mut App) -> bool {
         self.read(cx).render_bare()
+    }
+
+    fn has_own_close_button(&self, cx: &App) -> bool {
+        self.read(cx).has_own_close_button()
     }
 
     fn is_command_palette(&self, cx: &App) -> bool {
@@ -77,6 +95,9 @@ pub struct ActiveModal {
 pub struct ModalLayer {
     active_modal: Option<ActiveModal>,
     dismiss_on_focus_lost: bool,
+    /// Set while the close button's `menu::Cancel` travels up from the modal, so
+    /// the layer closes the modal only when nothing inside it took the action.
+    close_button_cancel: Option<EntityId>,
 }
 
 pub(crate) struct ModalOpenedEvent;
@@ -94,6 +115,7 @@ impl ModalLayer {
         Self {
             active_modal: None,
             dismiss_on_focus_lost: false,
+            close_button_cancel: None,
         }
     }
 
@@ -204,6 +226,46 @@ impl ModalLayer {
         self.active_modal.is_some()
     }
 
+    /// Where the close button of the modal with `modal_id` sends `menu::Cancel`:
+    /// whatever inside the modal holds focus, as Escape would, so an inner
+    /// handler (an in-progress rename) gets the first say. `None` when that
+    /// modal is no longer the active one.
+    pub fn close_button_cancel_target(
+        &self,
+        modal_id: EntityId,
+        window: &Window,
+        cx: &App,
+    ) -> Option<FocusHandle> {
+        let active_modal = self.active_modal.as_ref()?;
+        if active_modal.modal.view().entity_id() != modal_id {
+            return None;
+        }
+        Some(
+            window
+                .focused(cx)
+                .filter(|focused| active_modal.focus_handle.contains(focused, window))
+                .unwrap_or_else(|| active_modal.modal.modal_focus_handle(cx)),
+        )
+    }
+
+    fn cancel_unhandled_by_modal(
+        &mut self,
+        _: &menu::Cancel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let active_modal_id = self
+            .active_modal
+            .as_ref()
+            .map(|active_modal| active_modal.modal.view().entity_id());
+        if self.close_button_cancel.is_some() && self.close_button_cancel == active_modal_id {
+            self.close_button_cancel = None;
+            self.hide_modal(window, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
     /// Returns whether the active modal is the command palette.
     pub fn is_active_modal_command_palette(&self, cx: &App) -> bool {
         self.active_modal
@@ -232,27 +294,85 @@ impl Render for ModalLayer {
                 background.fade_out(0.2);
                 this.bg(background)
             })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.hide_modal(window, cx);
-                }),
-            )
+            // A click on the empty area around the modal is swallowed by `occlude`
+            // and deliberately does not dismiss it: modals close via Escape, their
+            // own actions, or by finishing.
             .child(
                 v_flex()
                     .h(px(0.0))
                     .top_20()
                     .items_center()
                     .track_focus(&active_modal.focus_handle)
+                    .on_action(cx.listener(Self::cancel_unhandled_by_modal))
                     .child(
                         h_flex()
+                            .relative()
                             .occlude()
                             .child(active_modal.modal.view())
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
+                            .when(!active_modal.modal.has_own_close_button(cx), |this| {
+                                this.child(render_close_button(
+                                    active_modal.modal.view().entity_id(),
+                                    cx.weak_entity(),
+                                ))
                             }),
                     ),
             )
             .into_any_element()
     }
+}
+
+/// The close button of a modal that has none of its own, floating in the
+/// modal's top right corner. It cancels the modal the way Escape does, so a
+/// modal that steps back a screen or confirms first behaves the same either way.
+fn render_close_button(
+    modal_id: EntityId,
+    modal_layer: WeakEntity<ModalLayer>,
+) -> impl IntoElement {
+    div()
+        .debug_selector(|| "modal-close-button".into())
+        .absolute()
+        .top_1p5()
+        .right_1p5()
+        .child(
+            IconButton::new("modal-close", IconName::Close)
+                .icon_size(IconSize::Small)
+                .icon_color(Color::Muted)
+                .tooltip(|_window, cx| ui::Tooltip::for_action("Close", &menu::Cancel, cx))
+                // Not a `cx.listener`: the modal's Cancel handler may reach back into
+                // the layer (dismissing through the workspace), which must not be
+                // leased while the action runs.
+                .on_click(move |_, window, cx| {
+                    cancel_modal_from_close_button(modal_id, &modal_layer, window, cx);
+                }),
+        )
+}
+
+fn cancel_modal_from_close_button(
+    modal_id: EntityId,
+    modal_layer: &WeakEntity<ModalLayer>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(modal_layer) = modal_layer.upgrade() else {
+        return;
+    };
+    let Some(target) = modal_layer
+        .read(cx)
+        .close_button_cancel_target(modal_id, window, cx)
+    else {
+        return;
+    };
+    if !target.contains_focused(window, cx) {
+        window.focus(&target, cx);
+    }
+    // A target missing from the last frame has nowhere to send the action from.
+    if !window.is_action_available_in(&menu::Cancel, &target) {
+        modal_layer.update(cx, |modal_layer, cx| modal_layer.hide_modal(window, cx));
+        return;
+    }
+    modal_layer.update(cx, |modal_layer, _| {
+        modal_layer.close_button_cancel = Some(modal_id);
+    });
+    target.dispatch_action(&menu::Cancel, window, cx);
+    modal_layer.update(cx, |modal_layer, _| modal_layer.close_button_cancel = None);
 }

@@ -3105,11 +3105,6 @@ impl Render for RemoteServerProjects {
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.focus_handle(cx).focus(window, cx);
             }))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                if matches!(this.mode, Mode::Default(_)) {
-                    cx.emit(DismissEvent)
-                }
-            }))
             .child(match &self.mode {
                 Mode::Default(state) => self
                     .render_default(state.clone(), window, cx)

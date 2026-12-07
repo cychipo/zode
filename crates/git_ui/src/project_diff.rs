@@ -36,7 +36,7 @@ use std::any::{Any, TypeId};
 use std::sync::Arc;
 use theme::ActiveTheme;
 use ui::{DiffStat, KeyBinding, Tooltip, prelude::*, vertical_divider};
-use util::{ResultExt as _, rel_path::RelPath};
+use util::rel_path::RelPath;
 use workspace::{
     CloseActiveItem, ItemNavHistory, SerializableItem, ToolbarItemEvent, ToolbarItemLocation,
     ToolbarItemView, Workspace,
@@ -799,7 +799,20 @@ impl ProjectDiff {
         let mut buffers_to_fold = Vec::new();
 
         for (entry, path_key) in buffers_to_load.into_iter().zip(path_keys.into_iter()) {
-            if let Some((buffer, diff)) = entry.load.await.log_err() {
+            let loaded = match entry.load.await {
+                Ok(loaded) => Some(loaded),
+                // A changed image or archive has no text to diff, and is listed
+                // again on every refresh.
+                Err(error) if error.downcast_ref::<project::BinaryFileError>().is_some() => {
+                    log::debug!("not diffing binary file {:?}", entry.repo_path);
+                    None
+                }
+                Err(error) => {
+                    log::error!("{error:#}");
+                    None
+                }
+            };
+            if let Some((buffer, diff)) = loaded {
                 // We might be lagging behind enough that all future entry.load futures are no longer pending.
                 // If that is the case, this task will never yield, starving the foreground thread of execution time.
                 yield_now().await;

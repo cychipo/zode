@@ -16,6 +16,7 @@ path = "src/terminal_view.rs"
 doctest = false
 
 [dependencies]
+agent_sessions.workspace = true
 anyhow.workspace = true
 async-recursion.workspace = true
 breadcrumbs.workspace = true
@@ -54,9 +55,11 @@ gpui = { workspace = true, features = ["test-support"] }
 remote_connection = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 remote = { workspace = true, features = ["test-support"] }
+remote_relay_client.workspace = true
 release_channel.workspace = true
 rpc = { workspace = true, features = ["test-support"] }
 semver.workspace = true
+tempfile.workspace = true
 terminal = { workspace = true, features = ["test-support"] }
 ui = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }

@@ -64,14 +64,18 @@ pub fn open(
     let repository = workspace.project().read(cx).active_repository(cx);
 
     workspace.toggle_modal(window, cx, |window, cx| {
-        BranchList::new(
+        let list = BranchList::new(
             workspace_handle,
             repository,
             BranchListStyle::Modal,
             rems(34.),
             window,
             cx,
-        )
+        );
+        list.picker.update(cx, |picker, _| {
+            picker.delegate.hosted_as_modal = true;
+        });
+        list
     })
 }
 
@@ -120,7 +124,6 @@ pub struct BranchList {
     pub picker: Entity<Picker<BranchListDelegate>>,
     picker_focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
-    embedded: bool,
 }
 
 impl BranchList {
@@ -222,7 +225,6 @@ impl BranchList {
             picker_focus_handle,
             width,
             _subscriptions: subscriptions,
-            embedded,
         }
     }
 
@@ -319,15 +321,6 @@ impl Render for BranchList {
             .on_action(cx.listener(Self::handle_filter))
             .on_action(cx.listener(Self::handle_reload))
             .child(self.picker.clone())
-            .when(!self.embedded, |this| {
-                this.on_mouse_down_out({
-                    cx.listener(move |this, _, window, cx| {
-                        this.picker.update(cx, |this, cx| {
-                            this.cancel(&Default::default(), window, cx);
-                        })
-                    })
-                })
-            })
     }
 }
 
@@ -409,6 +402,9 @@ pub struct BranchListDelegate {
     focus_handle: FocusHandle,
     restore_selected_branch: Option<SharedString>,
     show_footer: bool,
+    /// Shown on its own in the workspace's modal layer, which floats a close
+    /// button over the query row, rather than in a popover or below a tab bar.
+    hosted_as_modal: bool,
     /// Whether a reload someone asked for is still running, which is what turns
     /// the reload icon into a spinner.
     reloading: bool,
@@ -450,6 +446,7 @@ impl BranchListDelegate {
             focus_handle: cx.focus_handle(),
             restore_selected_branch: None,
             show_footer: false,
+            hosted_as_modal: false,
             reloading: false,
             _reload_task: None,
         }
@@ -664,6 +661,9 @@ impl PickerDelegate for BranchListDelegate {
                     .flex_none()
                     .h_9()
                     .px_2p5()
+                    .when(self.reserves_modal_close_button_gutter(), |this| {
+                        this.pr(rems_from_px(workspace::MODAL_CLOSE_BUTTON_GUTTER.as_f32()))
+                    })
                     .gap_1()
                     .justify_between()
                     .child(editor.clone())
@@ -733,6 +733,10 @@ impl PickerDelegate for BranchListDelegate {
                 self.editor_position() == PickerEditorPosition::Start,
                 |this| this.child(Divider::horizontal()),
             )
+    }
+
+    fn reserves_modal_close_button_gutter(&self) -> bool {
+        self.hosted_as_modal
     }
 
     fn editor_position(&self) -> PickerEditorPosition {
@@ -1530,7 +1534,6 @@ mod tests {
                         picker_focus_handle,
                         width: rems(34.),
                         _subscriptions: vec![_subscription],
-                        embedded: false,
                     }
                 })
             })

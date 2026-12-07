@@ -630,6 +630,8 @@ fn main() {
         // and a zero version would make every release look newer than what is installed.
         auto_update::init(cx.http_client(), cx);
         auto_update_ui::init(cx);
+        // After the UI is listening, so a release found at launch reaches it as an offer.
+        auto_update::check_on_launch(cx);
         workspace::init(app_state.clone(), cx);
         // Used to be reached via `collab_ui::init`; that crate is gone, so the
         // title bar has to be initialized directly or no workspace ever gets

@@ -52,8 +52,11 @@ thực hiện các request ra ngoài có chủ đích, và cần nói chính xá
 - **Tải driver cơ sở dữ liệu**, lần đầu bạn kết nối tới một engine cơ sở dữ liệu.
   Request mang tên và phiên bản driver — không mang chuỗi kết nối,
   thông tin xác thực hay câu truy vấn của bạn.
-- **Kiểm tra bản cập nhật**, khi bạn chạy _Check for Updates_. Nó đọc các bản phát hành
-  đã công bố của repository này và không gửi định danh nào.
+- **Kiểm tra bản cập nhật**, một lần mỗi khi Zode khởi động và mỗi khi bạn chạy
+  _Check for Updates_. Nó đọc các bản phát hành đã công bố của repository này và
+  không gửi định danh nào. Lần kiểm tra lúc khởi động là request duy nhất trong danh
+  sách này không do bạn bắt đầu; nó không tải gì cho tới khi bạn chọn _Update_, và
+  bản cài qua trình quản lý gói thì bỏ qua nó.
 - **Đồng bộ cài đặt**, nếu bạn đã đăng nhập và bật nó. Nó tải lên
   `settings.json` và `keymap.json` của bạn dưới dạng bản mã mà máy chủ không đọc được.
 - **Phát triển từ xa**, khi bạn kết nối tới một host do chính bạn chọn.

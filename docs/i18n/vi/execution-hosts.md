@@ -42,7 +42,14 @@ terminal trên B, nên chạy thứ gì đó ở đó không cần thêm quyền
 
 ## Chạy task trên B
 
-Thêm `executor` cho task: tên của B trong tài khoản của bạn.
+Cách nhanh nhất không cần sửa setting: mở danh sách task (**Spawn Task**, hoặc
+`task: spawn` trong command palette), chọn B ở menu **Run on** dưới cùng, rồi
+chọn task. Menu liệt kê các Zode bạn đã ghép đôi, cùng **This Machine** và
+**As Set in the Task** (mặc định). Zode giữ lựa chọn này cho các task chạy sau
+cho tới khi bạn thoát, và hiện nó trên menu.
+
+Muốn một task luôn chạy trên B thì thêm `executor` cho task: tên của B trong
+tài khoản của bạn.
 
 ```json [tasks]
 [
@@ -68,9 +75,10 @@ Cmd-click (Ctrl-click trên Linux và Windows).
 
 ## Mở terminal trên B
 
-Trong terminal panel, bấm **+** và chọn **New Terminal on _tên_**. Terminal mở
-trong bản sao của project trên B. Danh sách là các Zode bạn đã ghép đôi; nó
-được đọc lại mỗi lần mở menu.
+Trong terminal panel, bấm **+** và chọn **New Terminal on _tên_**, hoặc bấm
+chuột phải trong terminal rồi chọn ở đó. Terminal mở trong bản sao của project
+trên B. Danh sách là các Zode bạn đã ghép đôi; nó được đọc lại mỗi lần mở menu
+và hiện ra ngay khi có kết quả.
 
 ## Chạy language server trên B
 

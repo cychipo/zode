@@ -6515,6 +6515,19 @@ impl fs::Watcher for NullWatcher {
 
 const FILE_ANALYSIS_BYTES: usize = 1024;
 
+/// Opening a file that holds binary data, which a buffer cannot show. A type of
+/// its own so callers that list many files can pass over such a file quietly.
+#[derive(Debug)]
+pub struct BinaryFileError;
+
+impl std::fmt::Display for BinaryFileError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Binary files are not supported")
+    }
+}
+
+impl std::error::Error for BinaryFileError {}
+
 async fn decode_file_text(
     fs: &dyn Fs,
     abs_path: &Path,
@@ -6543,10 +6556,9 @@ async fn decode_file_text(
         file_first_bytes.extend_from_slice(&buf[..n]);
     }
     let (bom_encoding, byte_content) = decode_byte_header(&file_first_bytes);
-    anyhow::ensure!(
-        byte_content != ByteContent::Binary,
-        "Binary files are not supported"
-    );
+    if byte_content == ByteContent::Binary {
+        return Err(BinaryFileError.into());
+    }
 
     // If the file is eligible for opening, read the rest of the file.
     let mut content = file_first_bytes;
@@ -6594,7 +6606,7 @@ fn decode_byte_full(
             return Ok((cow.into_owned(), encoding, false));
         }
         ByteContent::Binary => {
-            anyhow::bail!("Binary files are not supported");
+            return Err(BinaryFileError.into());
         }
         ByteContent::Unknown => {}
     }

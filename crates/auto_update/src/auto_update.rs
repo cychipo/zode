@@ -1,8 +1,8 @@
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use db::kvp::KeyValueStore;
 use gpui::{
-    App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, Global, Task, Window,
-    actions,
+    App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, FutureExt as _, Global,
+    Task, Window, actions,
 };
 use http_client::github::ensure_release_host_is_trusted;
 use http_client::{HttpClient, HttpRequestExt as _, RedirectPolicy, Request};
@@ -171,6 +171,9 @@ pub struct AutoUpdater {
     /// The asset [`AutoUpdateStatus::UpdateAvailable`] is offering, held between the check
     /// that found it and the confirmation that installs it.
     pending_release: Option<ReleaseAsset>,
+    /// Whether the running step is a check nobody asked for, whose failure is only logged.
+    /// A check requested while it runs clears this, so the failure reaches that person.
+    running_quietly: bool,
 }
 
 /// Which half of the update the spawned task runs: finding a release, or fetching and
@@ -178,7 +181,10 @@ pub struct AutoUpdater {
 /// before the person has said yes.
 #[derive(Clone, Copy)]
 enum UpdateStep {
-    Check,
+    /// `quiet` for a check nobody asked for: its failure is logged, not shown.
+    Check {
+        quiet: bool,
+    },
     DownloadAndInstall,
 }
 
@@ -366,11 +372,42 @@ pub fn init(http_client: Arc<dyn HttpClient>, cx: &mut App) {
     cx.set_global(GlobalAutoUpdate(Some(auto_updater)));
 }
 
-pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
-    if let Some(message) = option_env!("ZODE_UPDATE_EXPLANATION")
+/// Set when a package manager installed Zode: it owns updates, so the app never fetches one.
+fn package_manager_explanation() -> Option<String> {
+    option_env!("ZODE_UPDATE_EXPLANATION")
         .map(ToOwned::to_owned)
         .or_else(|| env::var("ZODE_UPDATE_EXPLANATION").ok())
-    {
+}
+
+/// Whether a build looks for a newer release by itself when it starts: only the builds the
+/// menu's own check would act for.
+fn checks_on_launch(channel: ReleaseChannel, installed_by_package_manager: bool) -> bool {
+    // The release feed only knows stable releases; offering one to Preview or Nightly at
+    // launch would move them off their own channel without anyone asking.
+    channel == ReleaseChannel::Stable && channel.poll_for_updates() && !installed_by_package_manager
+}
+
+/// How long the check at launch may take. The HTTP client only times out connecting, so a
+/// server that accepts and then stalls would otherwise hold the updater busy for the whole
+/// session and swallow the menu's check.
+const LAUNCH_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Looks for a newer release once, as the app starts. Finding one only reports it, the same
+/// as the menu's check; nothing is downloaded until someone accepts the offer.
+pub fn check_on_launch(cx: &mut App) {
+    let Some(channel) = ReleaseChannel::try_global(cx) else {
+        return;
+    };
+    if !checks_on_launch(channel, package_manager_explanation().is_some()) {
+        return;
+    }
+    if let Some(updater) = AutoUpdater::get(cx) {
+        updater.update(cx, |updater, cx| updater.poll_quietly(cx));
+    }
+}
+
+pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
+    if let Some(message) = package_manager_explanation() {
         drop(window.prompt(
             gpui::PromptLevel::Info,
             "Zode was installed via a package manager.",
@@ -507,12 +544,19 @@ impl AutoUpdater {
             pending_poll: None,
             quit_subscription,
             pending_release: None,
+            running_quietly: false,
         }
     }
 
     /// Looks for a newer release. Finding one only reports it; see [`Self::download_update`].
     pub fn poll(&mut self, cx: &mut Context<Self>) {
-        self.spawn_step(UpdateStep::Check, cx);
+        self.spawn_step(UpdateStep::Check { quiet: false }, cx);
+    }
+
+    /// [`Self::poll`] for a check nobody asked for, such as the one at launch: a failure
+    /// is logged and the updater goes back to idle instead of showing an error.
+    pub fn poll_quietly(&mut self, cx: &mut Context<Self>) {
+        self.spawn_step(UpdateStep::Check { quiet: true }, cx);
     }
 
     /// Accepts the release [`Self::poll`] found and installs it. Does nothing unless a check
@@ -525,31 +569,57 @@ impl AutoUpdater {
     }
 
     fn spawn_step(&mut self, step: UpdateStep, cx: &mut Context<Self>) {
+        let quiet = matches!(step, UpdateStep::Check { quiet: true });
         if self.pending_poll.is_some() {
+            if !quiet {
+                self.running_quietly = false;
+            }
             return;
         }
 
         cx.notify();
 
+        self.running_quietly = quiet;
         self.pending_poll = Some(cx.spawn(async move |this, cx| {
             let result = match step {
-                UpdateStep::Check => Self::check_for_update(this.upgrade()?, cx).await,
+                UpdateStep::Check { quiet } => {
+                    let executor = cx.background_executor().clone();
+                    let check = Self::check_for_update(this.upgrade()?, cx);
+                    if quiet {
+                        check
+                            .with_timeout(LAUNCH_CHECK_TIMEOUT, &executor)
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err(anyhow!("no answer within {LAUNCH_CHECK_TIMEOUT:?}"))
+                            })
+                    } else {
+                        check.await
+                    }
+                }
                 UpdateStep::DownloadAndInstall => {
                     Self::download_and_install(this.upgrade()?, cx).await
                 }
             };
             this.update(cx, |this, cx| {
                 this.pending_poll = None;
+                let quiet = std::mem::take(&mut this.running_quietly);
                 if let Err(error) = result {
-                    // Every check here is a deliberate press of a button, so every failure
-                    // is something the person is standing there waiting to hear. Upstream
-                    // also had a quiet path, for the hourly background poll that would
-                    // otherwise shout at anyone who happened to be offline; there is no
-                    // background poll in this fork, so there is nothing to be quiet for.
-                    log::error!("update failed: error:{:?}", error);
-                    this.status = AutoUpdateStatus::Errored {
-                        error: Arc::new(error),
-                    };
+                    if quiet {
+                        // The check at launch runs on every start, often before the
+                        // network is up. Nobody pressed anything, so nobody is waiting to
+                        // hear that it failed; the menu's check is there to ask again.
+                        log::warn!("update check at launch failed: {error:#}");
+                        if matches!(this.status, AutoUpdateStatus::Checking) {
+                            this.status = AutoUpdateStatus::Idle;
+                        }
+                    } else {
+                        // A check or download someone asked for: they are waiting to
+                        // hear how it went.
+                        log::error!("update failed: error:{:?}", error);
+                        this.status = AutoUpdateStatus::Errored {
+                            error: Arc::new(error),
+                        };
+                    }
                     cx.notify();
                 }
             })
@@ -1527,7 +1597,8 @@ mod tests {
 
         cx.background_executor.run_until_parked();
 
-        // Nothing happens until it is asked to: there is no background poll in this fork.
+        // Nothing happens until it is asked to: `init` starts no check of its own. The one at
+        // launch is `check_on_launch`, which `main` calls separately.
         auto_updater.read_with(cx, |updater, _| {
             assert_eq!(updater.status(), AutoUpdateStatus::Idle);
             assert_eq!(updater.current_version(), semver::Version::new(0, 100, 0));
@@ -1616,6 +1687,146 @@ mod tests {
             *downloaded_on_main_thread.lock(),
             Some(false),
             "the release must be downloaded and hashed off the main thread"
+        );
+    }
+
+    #[test]
+    fn only_builds_the_menu_check_acts_for_check_on_launch() {
+        assert!(checks_on_launch(ReleaseChannel::Stable, false));
+        assert!(
+            !checks_on_launch(ReleaseChannel::Preview, false),
+            "the feed only holds stable releases"
+        );
+        assert!(!checks_on_launch(ReleaseChannel::Nightly, false));
+        assert!(
+            !checks_on_launch(ReleaseChannel::Dev, false),
+            "a dev build was never released and has nothing to update to"
+        );
+        assert!(
+            !checks_on_launch(ReleaseChannel::Stable, true),
+            "a package manager owns the updates of what it installed"
+        );
+    }
+
+    /// A check at launch runs on every start, often before the network is up. Its failure
+    /// is logged rather than shown: nobody pressed anything, so nobody is waiting to hear.
+    /// The menu's check keeps reporting its failures.
+    #[gpui::test]
+    async fn a_failed_check_at_launch_stays_quiet_but_a_requested_one_reports(
+        cx: &mut TestAppContext,
+    ) {
+        cx.background_executor.allow_parking();
+        zlog::init_test();
+        cx.update(|cx| {
+            settings::init(cx);
+            release_channel::init_test(semver::Version::new(0, 100, 0), ReleaseChannel::Stable, cx);
+            let unreachable = FakeHttpClient::create(|_| async {
+                Ok(Response::builder().status(503).body("".into()).unwrap())
+            });
+            crate::init(unreachable, cx);
+        });
+        let auto_updater = cx.update(|cx| AutoUpdater::get(cx).expect("auto updater should exist"));
+
+        let settle = async |cx: &mut TestAppContext| loop {
+            cx.background_executor.timer(Duration::from_millis(0)).await;
+            cx.run_until_parked();
+            if auto_updater.read_with(cx, |updater, _| updater.pending_poll.is_none()) {
+                break;
+            }
+        };
+
+        auto_updater.update(cx, |updater, cx| updater.poll_quietly(cx));
+        settle(cx).await;
+        assert_eq!(
+            auto_updater.read_with(cx, |updater, _| updater.status()),
+            AutoUpdateStatus::Idle,
+            "a check nobody asked for must not leave an error on screen"
+        );
+
+        auto_updater.update(cx, |updater, cx| updater.poll(cx));
+        settle(cx).await;
+        assert!(
+            matches!(
+                auto_updater.read_with(cx, |updater, _| updater.status()),
+                AutoUpdateStatus::Errored { .. }
+            ),
+            "a check someone asked for reports its failure"
+        );
+    }
+
+    /// A server that accepts the request and never answers must not keep the updater busy
+    /// for the whole session: the menu's check would be refused until the app restarted.
+    #[gpui::test]
+    async fn a_stalled_check_at_launch_gives_up_and_frees_the_updater(cx: &mut TestAppContext) {
+        cx.background_executor.allow_parking();
+        zlog::init_test();
+        cx.update(|cx| {
+            settings::init(cx);
+            release_channel::init_test(semver::Version::new(0, 100, 0), ReleaseChannel::Stable, cx);
+            let stalled = FakeHttpClient::create(|_| async {
+                futures::future::pending::<()>().await;
+                Ok(Response::builder().status(503).body("".into()).unwrap())
+            });
+            crate::init(stalled, cx);
+        });
+        let auto_updater = cx.update(|cx| AutoUpdater::get(cx).expect("auto updater should exist"));
+
+        auto_updater.update(cx, |updater, cx| updater.poll_quietly(cx));
+        cx.run_until_parked();
+        assert!(auto_updater.read_with(cx, |updater, _| updater.pending_poll.is_some()));
+
+        cx.background_executor
+            .advance_clock(LAUNCH_CHECK_TIMEOUT + Duration::from_secs(1));
+        cx.run_until_parked();
+
+        auto_updater.read_with(cx, |updater, _| {
+            assert!(updater.pending_poll.is_none());
+            assert_eq!(updater.status(), AutoUpdateStatus::Idle);
+        });
+    }
+
+    /// Someone who presses the menu's check while the one at launch is still running gets
+    /// no check of their own -- one runs at a time -- so the running one has to answer them.
+    #[gpui::test]
+    async fn a_requested_check_during_the_launch_check_hears_its_failure(cx: &mut TestAppContext) {
+        cx.background_executor.allow_parking();
+        zlog::init_test();
+        let (respond_tx, respond_rx) = oneshot::channel::<()>();
+        let respond_rx = Arc::new(parking_lot::Mutex::new(Some(respond_rx)));
+        cx.update(|cx| {
+            settings::init(cx);
+            release_channel::init_test(semver::Version::new(0, 100, 0), ReleaseChannel::Stable, cx);
+            let slow_and_unreachable = FakeHttpClient::create(move |_| {
+                let respond_rx = respond_rx.clone();
+                async move {
+                    let pending = respond_rx.lock().take();
+                    if let Some(respond_rx) = pending {
+                        respond_rx.await.ok();
+                    }
+                    Ok(Response::builder().status(503).body("".into()).unwrap())
+                }
+            });
+            crate::init(slow_and_unreachable, cx);
+        });
+        let auto_updater = cx.update(|cx| AutoUpdater::get(cx).expect("auto updater should exist"));
+
+        auto_updater.update(cx, |updater, cx| updater.poll_quietly(cx));
+        cx.run_until_parked();
+        auto_updater.update(cx, |updater, cx| updater.poll(cx));
+        respond_tx.send(()).unwrap();
+        loop {
+            cx.background_executor.timer(Duration::from_millis(0)).await;
+            cx.run_until_parked();
+            if auto_updater.read_with(cx, |updater, _| updater.pending_poll.is_none()) {
+                break;
+            }
+        }
+        assert!(
+            matches!(
+                auto_updater.read_with(cx, |updater, _| updater.status()),
+                AutoUpdateStatus::Errored { .. }
+            ),
+            "the person who pressed check is waiting to hear that it failed"
         );
     }
 

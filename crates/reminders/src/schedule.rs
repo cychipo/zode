@@ -1,7 +1,9 @@
 //! When each reminder and the focus timer come due, as plain values over a
 //! clock that is passed in, so every rule can be tested without a timer.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
 
 /// A periodic reminder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -24,7 +26,7 @@ impl ReminderKind {
 }
 
 /// Which part of a focus cycle is running.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FocusPhase {
     Focus,
     ShortBreak,
@@ -47,6 +49,24 @@ impl FocusLengths {
             FocusPhase::LongBreak => self.long_break,
         }
     }
+}
+
+/// What of a schedule outlives the app. Times are wall-clock milliseconds
+/// since the Unix epoch, because an `Instant` means nothing to the next process.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleSnapshot {
+    /// When each started reminder next comes due, per [`ReminderKind::ALL`].
+    #[serde(default)]
+    pub due_at_ms: [Option<u64>; 3],
+    #[serde(default)]
+    pub focus: Option<FocusSnapshot>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FocusSnapshot {
+    pub phase: FocusPhase,
+    pub rounds: u32,
+    pub remaining_ms: u64,
 }
 
 /// What a tick found.
@@ -223,6 +243,86 @@ impl Schedule {
             ends_at: now + self.lengths.of(next),
         };
         Some(next)
+    }
+
+    /// Puts the focus timer back at the start of a first focus round, keeping
+    /// it running or paused as it was.
+    pub fn reset_focus(&mut self, now: Instant) {
+        if let Some(timer) = &mut self.focus {
+            timer.phase = FocusPhase::Focus;
+            timer.rounds = 0;
+            timer.state = match timer.state {
+                FocusState::Running { .. } => FocusState::Running {
+                    ends_at: now + self.lengths.focus,
+                },
+                FocusState::Paused { .. } => FocusState::Paused {
+                    remaining: self.lengths.focus,
+                },
+            };
+        }
+    }
+
+    /// The parts of the schedule worth keeping across a restart, as of `now`,
+    /// which the wall clock reads as `wall`.
+    pub fn snapshot(&self, now: Instant, wall: SystemTime) -> ScheduleSnapshot {
+        let to_ms = |at: SystemTime| {
+            at.duration_since(UNIX_EPOCH).map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            })
+        };
+        ScheduleSnapshot {
+            due_at_ms: ReminderKind::ALL.map(|kind| {
+                self.next_due(kind)
+                    .map(|due| to_ms(wall + due.saturating_duration_since(now)))
+            }),
+            focus: self.focus.map(|timer| FocusSnapshot {
+                phase: timer.phase,
+                rounds: timer.rounds,
+                remaining_ms: u64::try_from(timer.remaining(now).as_millis()).unwrap_or(u64::MAX),
+            }),
+        }
+    }
+
+    /// Takes back what a previous run kept, as of `now`, which the wall clock
+    /// reads as `wall`.
+    ///
+    /// A reminder keeps counting through the time the app was closed: it comes
+    /// due when it would have. One that came due while the app was closed starts
+    /// a fresh interval instead of firing the moment the app opens, as after a
+    /// sleep. Only a reminder that is still on and not started since is touched,
+    /// and none waits longer than its interval, which may have been shortened.
+    ///
+    /// The focus timer comes back paused with the time it had left: nobody was
+    /// there to focus while the app was closed.
+    pub fn restore(&mut self, snapshot: &ScheduleSnapshot, now: Instant, wall: SystemTime) {
+        for (slot, due_at_ms) in self.periodic.iter_mut().zip(snapshot.due_at_ms) {
+            let (Some((interval, due @ None)), Some(due_at_ms)) = (slot.as_mut(), due_at_ms) else {
+                continue;
+            };
+            // A stored value past what the clock can hold is corrupt; the
+            // reminder stays unstarted rather than panicking on the sum.
+            let Some(due_at) = UNIX_EPOCH.checked_add(Duration::from_millis(due_at_ms)) else {
+                continue;
+            };
+            let left = due_at
+                .duration_since(wall)
+                .ok()
+                .filter(|left| !left.is_zero())
+                .map_or(*interval, |left| left.min(*interval));
+            *due = Some(now + left);
+        }
+        if self.focus.is_none()
+            && let Some(focus) = snapshot.focus
+        {
+            self.focus = Some(FocusTimer {
+                phase: focus.phase,
+                rounds: focus.rounds,
+                state: FocusState::Paused {
+                    remaining: Duration::from_millis(focus.remaining_ms)
+                        .min(self.lengths.of(focus.phase)),
+                },
+            });
+        }
     }
 
     /// How long until the schedule next needs [`Self::tick`], or `None` when

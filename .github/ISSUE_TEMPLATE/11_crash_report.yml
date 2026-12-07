@@ -1,25 +1,25 @@
 name: Report a crash
-description: Zed is crashing or freezing or hanging.
+description: Zode is crashing or freezing or hanging.
 type: Crash
 labels: "state:needs triage"
 body:
   - type: textarea
     attributes:
       label: Reproduction steps
-      description: A step-by-step description of how to reproduce the crash from a **clean Zed install**. The more context you provide, the easier it is to find and fix the problem fast.
+      description: A step-by-step description of how to reproduce the crash from a **clean Zode install**. The more context you provide, the easier it is to find and fix the problem fast.
       placeholder: |
-        1. Start Zed
+        1. Start Zode
         2. Perform an action
-        3. Zed crashes
+        3. Zode crashes
     validations:
       required: true
   - type: textarea
     attributes:
-      label: Zed version and system specs
+      label: Zode version and system specs
       description: |
-        Open the command palette in Zed, then type “zed: copy system specs into clipboard”.
+        Open the command palette in Zode, then type “zode: copy system specs into clipboard”.
       placeholder: |
-        Zed: v0.215.0 (Zed Nightly bfe141ea79aa4984028934067ba75c48d99136ae)
+        Zode: v0.1.11 (Zode d2abefca06c7aa6a75079c14a2d0560106fc0a9d)
         OS: macOS 15.1
         Memory: 36 GiB
         Architecture: aarch64
@@ -27,13 +27,13 @@ body:
       required: true
   - type: textarea
     attributes:
-      label: Attach Zed log file
+      label: Attach Zode log file
       description: |
-        Open the command palette in Zed, then type `zed: open log` to see the last 1000 lines. Or type `zed: reveal log in file manager` in the command palette to reveal the log file itself.
+        Open the command palette in Zode, then type `zode: open log` to see the last 1000 lines. Or type `zode: reveal log in file manager` in the command palette to reveal the log file itself.
 
         ⚠️ **Please review your log file for secrets (API keys, tokens, etc.) and partially or fully redact them before posting.**
       value: |
-        <details><summary>Zed.log</summary>
+        <details><summary>Zode.log</summary>
 
         <!-- Paste your log inside the code block. -->
         ```log

@@ -2186,6 +2186,13 @@ impl Dock {
         let position = self.position;
         let column = self.column;
         let resize_dragging = self.resize_drag.is_active();
+        // Bar only: the left dock's strip lies wholly inside the dock, over the
+        // card's right border and corners, which a painted strip would hide.
+        let grip = |axis| {
+            SplitGrip::new(axis)
+                .highlighted(resize_dragging)
+                .without_strip()
+        };
         let weak_dock = cx.weak_entity();
         let handle = div()
             .id("resize-handle")
@@ -2227,21 +2234,21 @@ impl Dock {
                 .h_full()
                 .w(RESIZE_HANDLE_SIZE)
                 .cursor_col_resize()
-                .child(SplitGrip::new(Axis::Horizontal).highlighted(resize_dragging)),
+                .child(grip(Axis::Horizontal)),
             DockPosition::Bottom => handle
                 .top(-RESIZE_HANDLE_SIZE / 2.)
                 .left(px(0.))
                 .w_full()
                 .h(RESIZE_HANDLE_SIZE)
                 .cursor_row_resize()
-                .child(SplitGrip::new(Axis::Vertical).highlighted(resize_dragging)),
+                .child(grip(Axis::Vertical)),
             DockPosition::Right => handle
                 .top(px(0.))
                 .left(-RESIZE_HANDLE_SIZE / 2.)
                 .h_full()
                 .w(RESIZE_HANDLE_SIZE)
                 .cursor_col_resize()
-                .child(SplitGrip::new(Axis::Horizontal).highlighted(resize_dragging)),
+                .child(grip(Axis::Horizontal)),
         };
         Some(handle.into_any_element())
     }

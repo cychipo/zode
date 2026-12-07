@@ -88,6 +88,26 @@ impl ClaudeProvider {
         )
     }
 
+    /// The session a running Claude Code process is in, by its pid.
+    ///
+    /// Claude Code keeps a file per live process, `sessions/<pid>.json` beside
+    /// `projects`, naming the session that process runs. That is the only tie
+    /// from a process to its session that is not a guess: the newest transcript
+    /// in the process's folder is whichever session wrote last, and another
+    /// `claude` in the same folder writes there too.
+    ///
+    /// `None` when there is no such file, which is also the case for a process
+    /// that is not Claude Code at all.
+    pub fn session_of_process(&self, pid: u32) -> Option<String> {
+        let path = self
+            .projects_dir
+            .parent()?
+            .join("sessions")
+            .join(format!("{pid}.json"));
+        let contents = std::fs::read_to_string(path).ok()?;
+        session_in_process_file(&contents, pid)
+    }
+
     fn summary_for(&self, log_path: &Path, untitled: Untitled) -> Result<Option<SessionSummary>> {
         let id = log_path
             .file_stem()
@@ -381,6 +401,21 @@ impl SessionProvider for ClaudeProvider {
     }
 }
 
+/// The session id in one of Claude Code's per-process files, if the file is for
+/// `pid` and the id is a UUID, the shape Claude Code gives its sessions. The id
+/// is going to be typed into a shell and handed to the CLI, so anything else --
+/// a flag, a path, a command -- is refused.
+fn session_in_process_file(contents: &str, pid: u32) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ProcessFile {
+        pid: u32,
+        session_id: String,
+    }
+    let file: ProcessFile = serde_json::from_str(contents).ok()?;
+    (file.pid == pid && is_uuid(&file.session_id)).then_some(file.session_id)
+}
+
 /// Read growing slices of the end of the file until one contains a title, or the
 /// steps run out. Falling short is not an error — the caller falls back to the
 /// first user message.
@@ -470,44 +505,133 @@ fn count_messages(path: &PathBuf) -> Result<Option<usize>> {
 
 /// How much of a transcript is read at a time while looking back for its mode.
 const PERMISSION_MODE_CHUNK: usize = 256 * 1024;
-/// Longer than any `permission-mode` record, which is a few dozen bytes.
-const MAX_PERMISSION_MODE_RECORD: usize = 4 * 1024;
+/// The longest line carried whole across chunks while looking back for its
+/// start. A `permission-mode` record is a few dozen bytes and most prompts fit;
+/// a longer one is judged by its two ends instead.
+const MAX_PERMISSION_MODE_RECORD: usize = 64 * 1024;
+/// How much of each end of a longer line is kept: enough for the top-level
+/// keys on either side of its message, whatever the line's length, so memory
+/// stays bounded by this and the chunk.
+const OVERSIZED_LINE_END: usize = 4 * 1024;
+/// The mode a session runs in when nothing else is chosen.
+const DEFAULT_PERMISSION_MODE: &str = "default";
+
+/// What a transcript says about its session's permission mode.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PermissionModeScan {
+    /// The last mode the transcript records, if any.
+    pub last: Option<PermissionModeLine>,
+    /// The last mode other than `default` whose line starts at or past the
+    /// offset the scan was asked about, if it was asked about one. After a
+    /// launch that had to start in the default, such a line is a mode the user
+    /// picked, where a `default` one may only be that launch's own.
+    pub chosen_since: Option<PermissionModeLine>,
+    /// The transcript's length when it was read. A mode line that starts at or
+    /// past this was written after the read.
+    pub transcript_len: u64,
+}
+
+/// One mode a transcript records, and where its line starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionModeLine {
+    pub mode: String,
+    pub line_start: u64,
+}
 
 /// The permission mode the session at `log_path` was last in, as Claude
 /// recorded it: `bypassPermissions`, `auto`, `plan` and so on.
 ///
 /// Claude appends a `permission-mode` record whenever the mode is set or
-/// changed, so the last one is the mode the session ended in. Resuming with
-/// `--resume` alone does not restore it -- the CLI starts in its configured
-/// default -- so the caller has to pass it back.
+/// changed, and stamps every prompt with the mode it was sent in, so the last
+/// of either is the mode the session ended in. A subagent's prompts are not the
+/// session's, and a value Claude is not known to write reads as `default`.
+/// Resuming with `--resume` alone does not restore the mode -- the CLI starts
+/// in its configured default -- so the caller has to pass it back.
 ///
-/// Read from the end, a chunk at a time: the record is usually near the end,
-/// and a restored window asks this for every tab at once.
-pub fn last_permission_mode(log_path: &Path) -> Result<Option<String>> {
-    read_last_permission_mode(log_path, PERMISSION_MODE_CHUNK)
+/// Read from the end, a chunk at a time: the mode is usually near the end, and
+/// a restored window asks this for every tab at once.
+///
+/// With `chosen_since`, the scan also looks back as far as that offset for
+/// [`PermissionModeScan::chosen_since`].
+pub fn last_permission_mode(
+    log_path: &Path,
+    chosen_since: Option<u64>,
+) -> Result<PermissionModeScan> {
+    scan_last_permission_mode(log_path, PERMISSION_MODE_CHUNK, chosen_since)
 }
 
-fn read_last_permission_mode(log_path: &Path, chunk: usize) -> Result<Option<String>> {
+/// A line longer than [`MAX_PERMISSION_MODE_RECORD`], while looking back for
+/// where it starts.
+struct OversizedLine {
+    /// Its last bytes.
+    tail: Vec<u8>,
+    /// The first bytes of what has been read of it so far, which become its
+    /// head once its start is found.
+    after: Vec<u8>,
+}
+
+fn scan_last_permission_mode(
+    log_path: &Path,
+    chunk: usize,
+    chosen_since: Option<u64>,
+) -> Result<PermissionModeScan> {
     let mut file = File::open(log_path)?;
-    let mut end = file.metadata()?.len();
+    let transcript_len = file.metadata()?.len();
+    let mut last: Option<PermissionModeLine> = None;
+    let mut chosen: Option<PermissionModeLine> = None;
+    // Takes each mode line from the end back, and says whether the scan is
+    // done: at the last line when not asked about an offset, otherwise at the
+    // first line that is not `default` or that starts before the offset.
+    let mut found = |mode: String, line_start: u64| -> bool {
+        let line = PermissionModeLine { mode, line_start };
+        let done = match chosen_since {
+            Some(since) if line.line_start >= since => {
+                if line.mode != DEFAULT_PERMISSION_MODE {
+                    chosen = Some(line.clone());
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => true,
+        };
+        last.get_or_insert(line);
+        done
+    };
+    let mut end = transcript_len;
     // The start of a line whose beginning is in a chunk not read yet.
     let mut carry: Vec<u8> = Vec::new();
-    // Inside a line already too long to be a mode record, still looking back
-    // for where it begins. Carrying such a line would copy it again with every
-    // chunk, and one base64 image line runs to megabytes.
-    let mut skipping = false;
-    while end > 0 {
+    // Carrying a longer line whole would copy it again with every chunk, and
+    // one base64 image line runs to megabytes.
+    let mut oversized: Option<OversizedLine> = None;
+    'chunks: while end > 0 {
         let start = end.saturating_sub(chunk as u64);
         file.seek(SeekFrom::Start(start))?;
         let mut buffer = vec![0; (end - start) as usize];
         file.read_exact(&mut buffer)?;
         end = start;
-        if skipping {
-            let Some(newline) = buffer.iter().rposition(|byte| *byte == b'\n') else {
-                continue;
+        // From here `buffer` holds the file from `start` on, without a gap.
+        if let Some(line) = oversized.take() {
+            let head_from = match buffer.iter().rposition(|byte| *byte == b'\n') {
+                Some(newline) => newline + 1,
+                None if start == 0 => 0,
+                None => {
+                    oversized = Some(OversizedLine {
+                        after: ends_joined(&buffer, &line.after),
+                        tail: line.tail,
+                    });
+                    continue;
+                }
             };
-            buffer.truncate(newline + 1);
-            skipping = false;
+            let head = ends_joined(&buffer[head_from..], &line.after);
+            if let Some(mode) = claude_log::permission_mode_of_ends(
+                &String::from_utf8_lossy(&head),
+                &String::from_utf8_lossy(&line.tail),
+            ) && found(mode, start + head_from as u64)
+            {
+                break 'chunks;
+            }
+            buffer.truncate(head_from);
         } else {
             buffer.extend_from_slice(&carry);
         }
@@ -520,19 +644,50 @@ fn read_last_permission_mode(log_path: &Path, chunk: usize) -> Result<Option<Str
                 None => buffer.len(),
             }
         };
-        for line in buffer[complete_from..].split(|byte| *byte == b'\n').rev() {
-            if let Some(mode) = claude_log::permission_mode_of(&String::from_utf8_lossy(line)) {
-                return Ok(Some(mode));
+        let complete = &buffer[complete_from..];
+        let mut line_end = complete.len();
+        loop {
+            let line_start = complete[..line_end]
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+                .map_or(0, |newline| newline + 1);
+            let line = String::from_utf8_lossy(&complete[line_start..line_end]);
+            if let Some(mode) = claude_log::permission_mode_of(&line)
+                && found(mode, start + (complete_from + line_start) as u64)
+            {
+                break 'chunks;
             }
+            if line_start == 0 {
+                break;
+            }
+            line_end = line_start - 1;
         }
         buffer.truncate(complete_from);
         if buffer.len() > MAX_PERMISSION_MODE_RECORD {
+            let tail_from = buffer.len() - OVERSIZED_LINE_END;
+            oversized = Some(OversizedLine {
+                tail: buffer[tail_from..].to_vec(),
+                after: buffer[..OVERSIZED_LINE_END].to_vec(),
+            });
             buffer.clear();
-            skipping = true;
         }
         carry = buffer;
     }
-    Ok(None)
+    Ok(PermissionModeScan {
+        last,
+        chosen_since: chosen,
+        transcript_len,
+    })
+}
+
+/// The first [`OVERSIZED_LINE_END`] bytes of `before` followed by `after`.
+fn ends_joined(before: &[u8], after: &[u8]) -> Vec<u8> {
+    before
+        .iter()
+        .chain(after)
+        .take(OVERSIZED_LINE_END)
+        .copied()
+        .collect()
 }
 
 #[cfg(test)]
@@ -542,6 +697,12 @@ mod tests {
 
     mod last_permission_mode {
         use super::super::*;
+
+        fn read_last_permission_mode(path: &Path, chunk: usize) -> Result<Option<String>> {
+            Ok(scan_last_permission_mode(path, chunk, None)?
+                .last
+                .map(|line| line.mode))
+        }
 
         fn mode_line(mode: &str) -> String {
             format!(r#"{{"type":"permission-mode","permissionMode":"{mode}","sessionId":"s"}}"#)
@@ -622,6 +783,223 @@ mod tests {
                     "chunk of {chunk} bytes"
                 );
             }
+        }
+
+        fn prompt_in(mode: &str, text: &str) -> String {
+            format!(
+                r#"{{"type":"user","message":{{"role":"user","content":"{text}"}},"permissionMode":"{mode}"}}"#
+            )
+        }
+
+        /// A session started without prompts can carry its mode only on the
+        /// prompts it was sent; it must not come back in the default mode.
+        #[test]
+        fn a_mode_carried_only_by_prompts_is_found() {
+            let (_root, path) = transcript(&[
+                prompt_in("bypassPermissions", "hi"),
+                r#"{"type":"assistant","message":{"role":"assistant","content":"ok"}}"#.to_string(),
+            ]);
+            assert_eq!(
+                read_last_permission_mode(&path, 1024).unwrap().as_deref(),
+                Some("bypassPermissions")
+            );
+        }
+
+        /// Whichever of a record and a prompt came last says the mode.
+        #[test]
+        fn a_mode_change_after_the_last_prompt_wins_and_a_later_prompt_beats_it() {
+            let (_root, path) =
+                transcript(&[prompt_in("bypassPermissions", "hi"), mode_line("plan")]);
+            assert_eq!(
+                read_last_permission_mode(&path, 1024).unwrap().as_deref(),
+                Some("plan")
+            );
+
+            let (_root, path) = transcript(&[mode_line("plan"), prompt_in("acceptEdits", "go")]);
+            assert_eq!(
+                read_last_permission_mode(&path, 1024).unwrap().as_deref(),
+                Some("acceptEdits")
+            );
+        }
+
+        /// Only a prompt or a mode record speaks for the session; a mode quoted
+        /// in a message, or found on any other kind of line, does not.
+        #[test]
+        fn a_mode_on_another_kind_of_line_or_inside_content_is_not_one() {
+            let (_root, path) = transcript(&[
+                mode_line("acceptEdits"),
+                r#"{"type":"attachment","permissionMode":"bypassPermissions"}"#.to_string(),
+                message(r#"\"permissionMode\":\"bypassPermissions\""#),
+            ]);
+            assert_eq!(
+                read_last_permission_mode(&path, 1024).unwrap().as_deref(),
+                Some("acceptEdits")
+            );
+        }
+
+        /// The latest prompt says the mode however long it is; skipping a long
+        /// one would hand the answer to an older prompt in another mode.
+        #[test]
+        fn a_long_latest_prompt_still_says_the_mode() {
+            for size in [5 * 1024, MAX_PERMISSION_MODE_RECORD * 3] {
+                let long = prompt_in("default", &"x".repeat(size));
+                let (_root, path) = transcript(&[
+                    prompt_in("bypassPermissions", "hi"),
+                    long,
+                    r#"{"type":"assistant","message":{"role":"assistant","content":"ok"}}"#
+                        .to_string(),
+                ]);
+                for chunk in [100, 1024, 4096] {
+                    assert_eq!(
+                        read_last_permission_mode(&path, chunk).unwrap().as_deref(),
+                        Some("default"),
+                        "a prompt of {size} bytes read {chunk} bytes at a time"
+                    );
+                }
+            }
+        }
+
+        /// A long prompt whose mode sits ahead of its text, as the first line
+        /// of the file, is read from its head.
+        #[test]
+        fn a_long_first_prompt_is_read_from_its_head() {
+            let long = format!(
+                r#"{{"type":"user","permissionMode":"plan","message":{{"role":"user","content":"{}"}}}}"#,
+                "x".repeat(MAX_PERMISSION_MODE_RECORD * 3)
+            );
+            let (_root, path) = transcript(&[long]);
+            for chunk in [100, 1024, 4096] {
+                assert_eq!(
+                    read_last_permission_mode(&path, chunk).unwrap().as_deref(),
+                    Some("plan"),
+                    "read {chunk} bytes at a time"
+                );
+            }
+        }
+
+        /// A subagent's prompt runs in the subagent's mode, not the session's.
+        #[test]
+        fn a_sidechain_prompt_does_not_say_the_mode() {
+            let sidechain = r#"{"type":"user","isSidechain":true,"message":{"role":"user","content":"go"},"permissionMode":"bypassPermissions"}"#;
+            let long_sidechain = format!(
+                r#"{{"type":"user","isSidechain":true,"message":{{"role":"user","content":"{}"}},"permissionMode":"bypassPermissions"}}"#,
+                "x".repeat(MAX_PERMISSION_MODE_RECORD * 3)
+            );
+            let (_root, path) =
+                transcript(&[mode_line("plan"), sidechain.to_string(), long_sidechain]);
+            for chunk in [100, 1024, 4096] {
+                assert_eq!(
+                    read_last_permission_mode(&path, chunk).unwrap().as_deref(),
+                    Some("plan"),
+                    "read {chunk} bytes at a time"
+                );
+            }
+        }
+
+        /// A value that is no mode the CLI has is not passed back as one, nor
+        /// passed over for an older -- possibly bypassing -- mode: the session
+        /// comes back in the default.
+        #[test]
+        fn an_unknown_mode_reads_as_the_default() {
+            let (_root, path) = transcript(&[
+                mode_line("bypassPermissions"),
+                mode_line("--dangerously-skip-permissions"),
+            ]);
+            assert_eq!(
+                read_last_permission_mode(&path, 1024).unwrap().as_deref(),
+                Some("default")
+            );
+            for known in [
+                "default",
+                "acceptEdits",
+                "plan",
+                "bypassPermissions",
+                "auto",
+                "dontAsk",
+                "manual",
+            ] {
+                let (_root, path) = transcript(&[mode_line(known)]);
+                assert_eq!(
+                    read_last_permission_mode(&path, 1024).unwrap().as_deref(),
+                    Some(known)
+                );
+            }
+        }
+
+        /// Where the last mode line starts and how long the transcript was, so
+        /// a caller can tell which of the transcript and its own record is newer.
+        #[test]
+        fn the_last_mode_comes_with_its_offset_and_the_length_read() {
+            let first = prompt_in("bypassPermissions", "hi");
+            let last = mode_line("plan");
+            let tail = message("after");
+            let (_root, path) = transcript(&[first.clone(), last, tail]);
+            let length = std::fs::metadata(&path).unwrap().len();
+            for chunk in [7, 64, 4096] {
+                let scan = scan_last_permission_mode(&path, chunk, None).unwrap();
+                assert_eq!(scan.transcript_len, length);
+                assert_eq!(
+                    scan.last,
+                    Some(PermissionModeLine {
+                        mode: "plan".to_string(),
+                        line_start: first.len() as u64 + 1,
+                    }),
+                    "read {chunk} bytes at a time"
+                );
+            }
+
+            let (_root, path) = transcript(&[message("hi")]);
+            let scan = scan_last_permission_mode(&path, 1024, None).unwrap();
+            assert_eq!(scan.last, None);
+            assert_eq!(scan.transcript_len, std::fs::metadata(&path).unwrap().len());
+        }
+
+        /// After a fallback launch, the last mode other than `default` from its
+        /// offset on is what the user picked; a `default` line alone is not a
+        /// pick, and nothing before the offset counts.
+        #[test]
+        fn a_mode_picked_since_an_offset_is_found_past_later_defaults() {
+            let before = mode_line("plan");
+            let (_root, path) = transcript(&[
+                before.clone(),
+                mode_line("default"),
+                mode_line("acceptEdits"),
+                prompt_in("acceptEdits", "hi"),
+                mode_line("default"),
+                message("after"),
+            ]);
+            let since = before.len() as u64 + 1;
+            let accept_edits_at = since + mode_line("default").len() as u64 + 1;
+            for chunk in [7, 64, 4096] {
+                let scan = scan_last_permission_mode(&path, chunk, Some(since)).unwrap();
+                assert_eq!(
+                    scan.last.as_ref().map(|line| line.mode.as_str()),
+                    Some("default"),
+                    "read {chunk} bytes at a time"
+                );
+                assert_eq!(
+                    scan.chosen_since.as_ref().map(|line| line.mode.as_str()),
+                    Some("acceptEdits"),
+                    "read {chunk} bytes at a time"
+                );
+                assert!(
+                    scan.chosen_since
+                        .as_ref()
+                        .is_some_and(|line| line.line_start >= accept_edits_at),
+                    "read {chunk} bytes at a time"
+                );
+            }
+
+            let (_root, path) =
+                transcript(&[before, mode_line("default"), prompt_in("default", "hi")]);
+            for chunk in [7, 4096] {
+                let scan = scan_last_permission_mode(&path, chunk, Some(since)).unwrap();
+                assert_eq!(scan.chosen_since, None, "only defaults since the offset");
+                assert_eq!(scan.last.map(|line| line.mode), Some("default".to_string()));
+            }
+
+            let scan = scan_last_permission_mode(&path, 1024, None).unwrap();
+            assert_eq!(scan.chosen_since, None, "not asked about an offset");
         }
 
         /// A user message that merely quotes the record is not the record.
@@ -2336,5 +2714,84 @@ mod quiet_tests {
             quiet_for(root.path(), SystemTime::UNIX_EPOCH),
             Some(Duration::ZERO)
         );
+    }
+}
+
+#[cfg(test)]
+mod session_of_process {
+    use super::*;
+
+    const SESSION: &str = "aa99bd3a-2410-463e-8057-cdbbd415cf34";
+
+    /// A config dir holding `projects` and one per-process file.
+    fn config_with(pid: u32, contents: &str) -> (tempfile::TempDir, ClaudeProvider) {
+        let config = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(config.path().join("projects")).unwrap();
+        std::fs::create_dir_all(config.path().join("sessions")).unwrap();
+        std::fs::write(
+            config.path().join("sessions").join(format!("{pid}.json")),
+            contents,
+        )
+        .unwrap();
+        let provider = ClaudeProvider::new(config.path().join("projects"));
+        (config, provider)
+    }
+
+    #[test]
+    fn a_running_process_names_its_session() {
+        let (_config, provider) = config_with(
+            4242,
+            &format!(r#"{{"pid":4242,"sessionId":"{SESSION}","cwd":"/elsewhere","kind":"cli"}}"#),
+        );
+        assert_eq!(provider.session_of_process(4242).as_deref(), Some(SESSION));
+    }
+
+    #[test]
+    fn a_process_with_no_file_has_no_session() {
+        let (_config, provider) =
+            config_with(4242, &format!(r#"{{"pid":4242,"sessionId":"{SESSION}"}}"#));
+        assert_eq!(provider.session_of_process(4243), None);
+    }
+
+    /// A file left by a process whose pid has since been handed to another
+    /// one would otherwise bind that process to a stranger's session.
+    #[test]
+    fn a_file_that_names_another_pid_is_not_believed() {
+        let (_config, provider) =
+            config_with(4242, &format!(r#"{{"pid":9999,"sessionId":"{SESSION}"}}"#));
+        assert_eq!(provider.session_of_process(4242), None);
+    }
+
+    /// The id ends up typed into a shell, so one that could carry anything
+    /// else is refused.
+    #[test]
+    fn an_id_that_is_not_a_plain_name_is_refused() {
+        let (_config, provider) = config_with(4242, r#"{"pid":4242,"sessionId":"x; rm -rf ~"}"#);
+        assert_eq!(provider.session_of_process(4242), None);
+        let (_config, provider) = config_with(4242, r#"{"pid":4242,"sessionId":"../up"}"#);
+        assert_eq!(provider.session_of_process(4242), None);
+    }
+
+    /// An id shaped like a flag would be read by the CLI as one; only a UUID,
+    /// the shape Claude Code gives its sessions, is taken.
+    #[test]
+    fn an_id_that_is_not_a_uuid_is_refused() {
+        for id in [
+            "-aa99bd3a-2410-463e-8057-cdbbd415cf3",
+            "--dangerously-skip-permissions",
+            "plain_name",
+        ] {
+            let (_config, provider) =
+                config_with(4242, &format!(r#"{{"pid":4242,"sessionId":"{id}"}}"#));
+            assert_eq!(provider.session_of_process(4242), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_file_in_another_shape_is_ignored() {
+        let (_config, provider) = config_with(4242, r#"{"pid":"4242"}"#);
+        assert_eq!(provider.session_of_process(4242), None);
+        let (_config, provider) = config_with(4242, "not json");
+        assert_eq!(provider.session_of_process(4242), None);
     }
 }

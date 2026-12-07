@@ -1207,6 +1207,10 @@ impl DebugDelegate {
 impl PickerDelegate for DebugDelegate {
     type ListItem = ui::ListItem;
 
+    fn reserves_modal_close_button_gutter(&self) -> bool {
+        false
+    }
+
     fn match_count(&self) -> usize {
         self.matches.len()
     }

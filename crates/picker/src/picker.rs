@@ -210,6 +210,13 @@ pub trait PickerDelegate: Sized + 'static {
         px(4.)
     }
 
+    /// Whether the query row leaves room on its right for the close button the
+    /// workspace floats over modals. A picker in a popover, or below other
+    /// content in its host, has no button there to make room for.
+    fn reserves_modal_close_button_gutter(&self) -> bool {
+        true
+    }
+
     /// The corner radius of the modal the picker is drawn in.
     fn modal_corner_radius(&self) -> Pixels {
         ElevationIndex::ModalSurface.corner_radius()
@@ -233,6 +240,9 @@ pub trait PickerDelegate: Sized + 'static {
                     .debug_selector(|| "picker-editor-row".into())
                     .h(rems_from_px(self.editor_row_height().as_f32()))
                     .px_2p5()
+                    .when(self.reserves_modal_close_button_gutter(), |this| {
+                        this.pr(rems_from_px(workspace::MODAL_CLOSE_BUTTON_GUTTER.as_f32()))
+                    })
                     .child(editor.render(window, cx)),
             )
             .when(
@@ -384,6 +394,11 @@ impl<D: PickerDelegate> Picker<D> {
                 ElementContainer::List(ListState::new(0, gpui::ListAlignment::Top, px(1000.)))
             }
         }
+    }
+
+    /// Whether the picker has a query row, rather than only its list.
+    pub fn is_searchable(&self) -> bool {
+        matches!(self.head, Head::Editor(_))
     }
 
     pub fn width(mut self, width: impl Into<gpui::Length>) -> Self {
@@ -1061,6 +1076,21 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    async fn only_a_picker_with_a_query_row_takes_the_modal_close_button(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (searchable, cx) = cx.add_window_view(|window, cx| {
+            Picker::uniform_list(TestDelegate::new(vec![true]), window, cx)
+        });
+        assert!(!searchable.read_with(cx, |picker, _| picker.has_own_close_button()));
+        let list_only = cx.update(|window, cx| {
+            cx.new(|cx| {
+                Picker::nonsearchable_uniform_list(TestDelegate::new(vec![true]), window, cx)
+            })
+        });
+        assert!(list_only.read_with(cx, |picker, _| picker.has_own_close_button()));
+    }
+
     fn editor_row_height_at(
         delegate: TestDelegate,
         rem_size: Pixels,
@@ -1141,7 +1171,12 @@ mod tests {
 }
 
 impl<D: PickerDelegate> EventEmitter<DismissEvent> for Picker<D> {}
-impl<D: PickerDelegate> ModalView for Picker<D> {}
+impl<D: PickerDelegate> ModalView for Picker<D> {
+    /// Without a query row the modal close button would sit on the first item.
+    fn has_own_close_button(&self) -> bool {
+        !self.is_searchable()
+    }
+}
 
 impl<D: PickerDelegate> Render for Picker<D> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

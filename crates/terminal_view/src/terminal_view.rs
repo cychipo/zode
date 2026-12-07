@@ -1,9 +1,11 @@
+mod agent_resume;
 mod persistence;
 pub mod terminal_element;
 pub mod terminal_panel;
 mod terminal_path_like_target;
 pub mod terminal_scrollbar;
 
+use agent_sessions::ClaudeProvider;
 use editor::{
     Editor, EditorSettings, actions::SelectAll, blink_manager::BlinkManager,
     ui_scrollbar_settings_from_raw,
@@ -193,6 +195,7 @@ pub struct TerminalView {
     blinking_terminal_enabled: bool,
     needs_serialize: bool,
     custom_title: Option<String>,
+    agent_session: agent_resume::AgentSessionWatch,
     hover: Option<HoverTarget>,
     hover_tooltip_update: Task<()>,
     workspace_id: Option<WorkspaceId>,
@@ -353,6 +356,7 @@ impl TerminalView {
             scroll_handle,
             needs_serialize: false,
             custom_title: None,
+            agent_session: Default::default(),
             ime_state: None,
             self_handle: cx.entity().downgrade(),
             rename_editor: None,
@@ -573,32 +577,36 @@ impl TerminalView {
             .upgrade()
             .and_then(|workspace| workspace.read(cx).panel::<TerminalPanel>(cx))
             .is_some_and(|terminal_panel| terminal_panel.read(cx).assistant_enabled());
-        let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
-            menu.context(self.focus_handle.clone())
-                .when_some(link, |menu, link| workspace::link_menu_entries(menu, &link))
-                .action("New Terminal", Box::new(NewTerminal::default()))
-                .action(
-                    "New Center Terminal",
-                    Box::new(NewCenterTerminal::default()),
-                )
-                .separator()
-                .action("Copy", Box::new(Copy))
-                .action("Paste", Box::new(Paste))
-                .action("Select All", Box::new(SelectAll))
-                .action("Clear", Box::new(Clear))
-                .when(assistant_enabled, |menu| {
-                    menu.separator()
-                        .action("Inline Assist", Box::new(InlineAssist::default()))
-                })
-                .separator()
-                .action(
-                    "Close Terminal Tab",
-                    Box::new(CloseActiveItem {
-                        save_intent: None,
-                        close_pinned: true,
-                    }),
-                )
-        });
+        let focus_handle = self.focus_handle.clone();
+        let context_menu =
+            terminal_panel::menu_with_paired_hosts(window, cx, move |menu, hosts| {
+                let menu = menu
+                    .context(focus_handle.clone())
+                    .when_some(link.as_deref(), workspace::link_menu_entries)
+                    .action("New Terminal", Box::new(NewTerminal::default()))
+                    .action(
+                        "New Center Terminal",
+                        Box::new(NewCenterTerminal::default()),
+                    );
+                terminal_panel::host_terminal_entries(menu, hosts)
+                    .separator()
+                    .action("Copy", Box::new(Copy))
+                    .action("Paste", Box::new(Paste))
+                    .action("Select All", Box::new(SelectAll))
+                    .action("Clear", Box::new(Clear))
+                    .when(assistant_enabled, |menu| {
+                        menu.separator()
+                            .action("Inline Assist", Box::new(InlineAssist::default()))
+                    })
+                    .separator()
+                    .action(
+                        "Close Terminal Tab",
+                        Box::new(CloseActiveItem {
+                            save_intent: None,
+                            close_pinned: true,
+                        }),
+                    )
+            });
 
         window.focus(&context_menu.focus_handle(cx), cx);
         let subscription = cx.subscribe_in(
@@ -1134,6 +1142,14 @@ fn subscribe_for_terminal_events(
             if current_cwd != previous_cwd {
                 previous_cwd = current_cwd;
                 terminal_view.needs_serialize = true;
+            }
+            // Output is what an agent starting, moving to another conversation
+            // or exiting makes, and the look behind this is rate-limited.
+            if matches!(
+                event,
+                Event::Wakeup | Event::TitleChanged | Event::BreadcrumbsChanged
+            ) {
+                terminal_view.watch_agent_session(cx);
             }
 
             match event {
@@ -1924,6 +1940,7 @@ impl SerializableItem for TerminalView {
         let workspace_id = self.workspace_id?;
         let cwd = terminal.working_directory();
         let custom_title = self.custom_title.clone();
+        let agent_session = self.agent_session.current.clone();
         self.needs_serialize = false;
 
         let db = TerminalDb::global(cx);
@@ -1933,6 +1950,8 @@ impl SerializableItem for TerminalView {
                     .await?;
             }
             db.save_custom_title(item_id, workspace_id, custom_title)
+                .await?;
+            db.save_agent_session(item_id, workspace_id, agent_session)
                 .await?;
             Ok(())
         }))
@@ -1951,7 +1970,7 @@ impl SerializableItem for TerminalView {
         cx: &mut App,
     ) -> Task<anyhow::Result<Entity<Self>>> {
         window.spawn(cx, async move |cx| {
-            let (cwd, custom_title) = cx
+            let (cwd, custom_title, agent_session) = cx
                 .update(|_window, cx| {
                     let db = TerminalDb::global(cx);
                     let from_db = db
@@ -1973,14 +1992,47 @@ impl SerializableItem for TerminalView {
                         .log_err()
                         .flatten()
                         .filter(|title| !title.trim().is_empty());
-                    (cwd, custom_title)
+                    // An agent's session lives on this machine, and so does
+                    // the CLI that would resume it.
+                    let agent_session = project
+                        .read(cx)
+                        .is_local()
+                        .then(|| db.get_agent_session(item_id, workspace_id).log_err())
+                        .flatten()
+                        .flatten();
+                    (cwd, custom_title, agent_session)
                 })
                 .ok()
-                .unwrap_or((None, None));
+                .unwrap_or((None, None, None));
+
+            let had_session = agent_session.is_some();
+            let resume = match agent_session {
+                Some(session) => {
+                    cx.background_spawn(async move {
+                        let provider = ClaudeProvider::new(ClaudeProvider::default_root());
+                        agent_resume::resume_command(&session, &provider)
+                    })
+                    .await
+                }
+                None => None,
+            };
+            // The agent goes back to the folder its session started in, which
+            // is where its CLI looks for it; a tab not resuming one keeps the
+            // folder its shell was in.
+            let cwd = resume
+                .as_ref()
+                .map(|resume| resume.command.cwd.clone())
+                .or(cwd);
 
             let terminal = project
                 .update(cx, |project, cx| project.create_terminal_shell(cwd, cx))
                 .await?;
+            if let Some(resume) = &resume {
+                // Typed into the shell rather than run in its place, so leaving
+                // the agent leaves the shell, as it did before the restart.
+                let line = format!("{}\r", resume.command.to_shell_string());
+                terminal.update(cx, |terminal, _| terminal.input(line.into_bytes()));
+            }
             cx.update(|window, cx| {
                 cx.new(|cx| {
                     let mut view = TerminalView::new(
@@ -1994,6 +2046,12 @@ impl SerializableItem for TerminalView {
                     if custom_title.is_some() {
                         view.custom_title = custom_title;
                     }
+                    // Held only when a resume was typed: until the agent is
+                    // seen running and then leaving, a restart before it has
+                    // started must not forget it. A session that could not be
+                    // resumed is dropped, or every restart would try it again.
+                    view.needs_serialize |= had_session && resume.is_none();
+                    view.agent_session.current = resume.map(|resume| resume.session);
                     view
                 })
             })
@@ -2422,6 +2480,59 @@ mod tests {
     }
 
     /// Creates a worktree with 1 file: /root.txt
+    #[gpui::test]
+    async fn the_right_click_menu_offers_a_terminal_on_each_paired_zode(cx: &mut TestAppContext) {
+        let (project, workspace, window_handle) = init_test_with_window(cx).await;
+        cx.update(|cx| {
+            crate::terminal_panel::tests::set_relay_hosts(
+                vec![crate::terminal_panel::tests::relay_host("studio", true)],
+                cx,
+            )
+        });
+        let terminal_view = window_handle
+            .update(cx, |_, window, cx| {
+                let terminal = cx.new(|cx| {
+                    terminal::TerminalBuilder::new_display_only(
+                        CursorShape::default(),
+                        terminal::terminal_settings::AlternateScroll::On,
+                        None,
+                        0,
+                        cx.background_executor(),
+                        PathStyle::local(),
+                    )
+                    .unwrap()
+                    .subscribe(cx)
+                });
+                let terminal_view = cx.new(|cx| {
+                    TerminalView::new(
+                        terminal,
+                        workspace.downgrade(),
+                        None,
+                        project.downgrade(),
+                        window,
+                        cx,
+                    )
+                });
+                terminal_view.update(cx, |view, cx| {
+                    view.deploy_context_menu(point(px(0.), px(0.)), None, window, cx)
+                });
+                terminal_view
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        let labels = terminal_view.read_with(cx, |view, cx| {
+            view.context_menu
+                .as_ref()
+                .map(|(menu, _, _)| menu.read(cx).entry_labels())
+                .unwrap_or_default()
+        });
+        assert!(
+            labels.iter().any(|label| label == "New Terminal on studio"),
+            "the paired Zode is offered in {labels:?}"
+        );
+    }
+
     pub async fn init_test(cx: &mut TestAppContext) -> (Entity<Project>, Entity<Workspace>) {
         let (project, workspace, _) = init_test_with_window(cx).await;
         (project, workspace)
@@ -3262,10 +3373,11 @@ mod tests {
         );
     }
 
-    /// A terminal pane keeps its cells 24 in from the sides and 16 in from the
-    /// top and bottom, as the design draws it.
+    /// A terminal pane keeps its cells 8 in from the sides and 6 in from the
+    /// top and bottom: enough to keep text off the pane's edge, little enough
+    /// that a terminal in a narrow pane keeps its columns.
     #[gpui::test]
-    async fn a_standalone_terminal_is_inset_24_across_and_16_down(cx: &mut TestAppContext) {
+    async fn a_standalone_terminal_is_inset_8_across_and_6_down(cx: &mut TestAppContext) {
         let (project, workspace) = init_test(cx).await;
         let (_terminal_view, cx) = cx.add_window_view(|window, cx| {
             let terminal = cx.new(|cx| {
@@ -3297,10 +3409,10 @@ mod tests {
         let cells = cx
             .debug_bounds("terminal-view-content")
             .expect("its cells are drawn");
-        assert_eq!(cells.left() - pane.left(), px(24.));
-        assert_eq!(pane.right() - cells.right(), px(24.));
-        assert_eq!(cells.top() - pane.top(), px(16.));
-        assert_eq!(pane.bottom() - cells.bottom(), px(16.));
+        assert_eq!(cells.left() - pane.left(), px(8.));
+        assert_eq!(pane.right() - cells.right(), px(8.));
+        assert_eq!(cells.top() - pane.top(), px(6.));
+        assert_eq!(pane.bottom() - cells.bottom(), px(6.));
     }
 
     /// The space the terminal leaves for its rows, the rows' geometry, and the

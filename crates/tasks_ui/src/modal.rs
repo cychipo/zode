@@ -5,17 +5,17 @@ use editor::Editor;
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{
     Action, AnyElement, App, AppContext as _, Context, DismissEvent, Entity, EventEmitter,
-    Focusable, InteractiveElement, ParentElement, Render, Styled, Subscription, Task, WeakEntity,
-    Window, rems,
+    Focusable, Global, InteractiveElement, ParentElement, Render, SharedString, Styled,
+    Subscription, Task, WeakEntity, Window, rems,
 };
 use itertools::Itertools;
 use picker::{Picker, PickerDelegate, highlighted_match_with_paths::HighlightedMatch};
 use project::{TaskSourceKind, task_store::TaskStore};
 use task::{DebugScenario, ResolvedTask, RevealTarget, TaskContext, TaskTemplate};
 use ui::{
-    ActiveTheme, Clickable, FluentBuilder as _, IconButtonShape, IconWithIndicator, Indicator,
-    IntoElement, KeyBinding, ListItem, ListItemSpacing, RenderOnce, Toggleable, Tooltip, div,
-    prelude::*,
+    ActiveTheme, Clickable, ContextMenu, FluentBuilder as _, IconButtonShape, IconWithIndicator,
+    Indicator, IntoElement, KeyBinding, ListItem, ListItemSpacing, PopoverMenu, PopoverMenuHandle,
+    RenderOnce, Toggleable, Tooltip, div, prelude::*,
 };
 
 use util::{ResultExt, truncate_and_trailoff};
@@ -35,7 +35,71 @@ pub struct TasksModalDelegate {
     prompt: String,
     task_contexts: Arc<TaskContexts>,
     placeholder_text: Arc<str>,
+    /// What the modal shows and runs on.
+    run_on: RunOn,
+    /// What the user last chose, before any fallback.
+    chosen_run_on: RunOn,
+    run_on_menu_handle: PopoverMenuHandle<ContextMenu>,
+    is_modal: bool,
 }
+
+/// The machine the tasks picked in the modal run on, chosen in its footer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RunOn {
+    /// Where the task's `executor` says: this machine unless it names another.
+    #[default]
+    AsSetInTask,
+    ThisMachine,
+    /// A Zode of the account this one is paired with, by name.
+    Host(String),
+}
+
+impl RunOn {
+    /// A task picked from the recently used ones carries the machine of its
+    /// last run, so the task's own choice is read from its template.
+    fn apply(&self, task: &mut ResolvedTask) {
+        task.resolved.executor = match self {
+            RunOn::AsSetInTask => task.original_task().executor_host(),
+            RunOn::ThisMachine => None,
+            RunOn::Host(host) => Some(host.clone()),
+        };
+    }
+
+    fn label(&self) -> SharedString {
+        match self {
+            RunOn::AsSetInTask => "As Set in the Task".into(),
+            RunOn::ThisMachine => "This Machine".into(),
+            RunOn::Host(host) => host.clone().into(),
+        }
+    }
+}
+
+/// The paired machines worth offering: a name `executor_host` reads as this machine
+/// would otherwise show up as a second, differently behaving "this machine".
+fn offerable_hosts(paired: &[String]) -> Vec<String> {
+    paired
+        .iter()
+        .filter(|name| !name.is_empty() && name.as_str() != "local")
+        .cloned()
+        .collect()
+}
+
+/// `run_on` kept as chosen, unless it names a machine that is no longer paired: tasks
+/// would go on running there with no sign in the footer that it is gone. An empty list
+/// only counts as an answer once `loaded`, since before the first refresh it means
+/// nothing is known yet.
+fn settle_run_on(run_on: RunOn, hosts: &[String], loaded: bool) -> RunOn {
+    match &run_on {
+        RunOn::Host(name) if loaded && !hosts.contains(name) => RunOn::AsSetInTask,
+        _ => run_on,
+    }
+}
+
+/// The last choice, which the next modal opens with. Kept for the session
+/// only: a machine left chosen across restarts would be easy to forget.
+struct LastRunOn(RunOn);
+
+impl Global for LastRunOn {}
 
 /// Task template amendments to do before resolving the context.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -50,6 +114,9 @@ impl TasksModalDelegate {
         task_contexts: Arc<TaskContexts>,
         task_overrides: Option<TaskOverrides>,
         workspace: WeakEntity<Workspace>,
+        chosen_run_on: RunOn,
+        run_on: RunOn,
+        is_modal: bool,
     ) -> Self {
         let placeholder_text = if let Some(TaskOverrides {
             reveal_target: Some(RevealTarget::Center),
@@ -71,7 +138,84 @@ impl TasksModalDelegate {
             task_contexts,
             task_overrides,
             placeholder_text,
+            chosen_run_on,
+            run_on,
+            run_on_menu_handle: PopoverMenuHandle::default(),
+            is_modal,
         }
+    }
+
+    pub fn choose_run_on(&mut self, run_on: RunOn, cx: &mut Context<Picker<Self>>) {
+        cx.set_global(LastRunOn(run_on.clone()));
+        self.chosen_run_on = run_on.clone();
+        self.run_on = run_on;
+        cx.notify();
+    }
+
+    /// Only what this modal shows and runs on falls back. The choice itself stays
+    /// remembered, so a machine missing from one partial answer is back when it
+    /// is listed again.
+    fn settle_run_on(&mut self, paired: &[String], loaded: bool, cx: &mut Context<Picker<Self>>) {
+        let settled = settle_run_on(self.chosen_run_on.clone(), &offerable_hosts(paired), loaded);
+        if settled != self.run_on {
+            self.run_on = settled;
+            cx.notify();
+        }
+    }
+
+    /// The footer's machine choice, shown once there is another machine to
+    /// choose or a choice to undo.
+    fn render_run_on(&self, cx: &mut Context<Picker<Self>>) -> Option<AnyElement> {
+        let hosts = execution_host::ExecutionHosts::try_global(cx)
+            .map(|hosts| offerable_hosts(hosts.read(cx).paired_host_names()))
+            .unwrap_or_default();
+        if hosts.is_empty() && self.run_on == RunOn::AsSetInTask {
+            return None;
+        }
+        let picker = cx.entity().downgrade();
+        let current = self.run_on.clone();
+        Some(
+            PopoverMenu::new("tasks-run-on")
+                .with_handle(self.run_on_menu_handle.clone())
+                .anchor(gpui::Anchor::BottomLeft)
+                .trigger_with_tooltip(
+                    Button::new(
+                        "tasks-run-on-trigger",
+                        format!("Run on: {}", self.run_on.label()),
+                    )
+                    .label_size(LabelSize::Small)
+                    .end_icon(Icon::new(IconName::ChevronUpDown).size(IconSize::XSmall)),
+                    Tooltip::text("Choose the machine the task runs on"),
+                )
+                .menu(move |window, cx| {
+                    let picker = picker.clone();
+                    let hosts = hosts.clone();
+                    let current = current.clone();
+                    Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                        [RunOn::AsSetInTask, RunOn::ThisMachine]
+                            .into_iter()
+                            .chain(hosts.into_iter().map(RunOn::Host))
+                            .fold(menu, |menu, choice| {
+                                let picker = picker.clone();
+                                menu.toggleable_entry(
+                                    choice.label(),
+                                    choice == current,
+                                    IconPosition::Start,
+                                    None,
+                                    move |_, cx| {
+                                        let choice = choice.clone();
+                                        picker
+                                            .update(cx, |picker, cx| {
+                                                picker.delegate.choose_run_on(choice, cx)
+                                            })
+                                            .ok();
+                                    },
+                                )
+                            })
+                    }))
+                })
+                .into_any_element(),
+        )
     }
 
     fn spawn_oneshot(&mut self) -> Option<(TaskSourceKind, ResolvedTask)> {
@@ -124,7 +268,7 @@ impl TasksModalDelegate {
 
 pub struct TasksModal {
     pub picker: Entity<Picker<TasksModalDelegate>>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: Vec<Subscription>,
 }
 
 impl TasksModal {
@@ -137,6 +281,15 @@ impl TasksModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let chosen_run_on = cx
+            .try_global::<LastRunOn>()
+            .map(|last| last.0.clone())
+            .unwrap_or_default();
+        let mut run_on = chosen_run_on.clone();
+        if let Some(hosts) = execution_host::ExecutionHosts::try_global(cx) {
+            let paired = offerable_hosts(hosts.read(cx).paired_host_names());
+            run_on = settle_run_on(run_on, &paired, !paired.is_empty());
+        }
         let picker = cx.new(|cx| {
             Picker::uniform_list(
                 TasksModalDelegate::new(
@@ -144,13 +297,16 @@ impl TasksModal {
                     task_contexts,
                     task_overrides,
                     workspace.clone(),
+                    chosen_run_on,
+                    run_on,
+                    is_modal,
                 ),
                 window,
                 cx,
             )
             .modal(is_modal)
         });
-        let mut _subscriptions = [
+        let mut _subscriptions = vec![
             cx.subscribe(&picker, |_, _, _: &DismissEvent, cx| {
                 cx.emit(DismissEvent);
             }),
@@ -160,6 +316,19 @@ impl TasksModal {
                 });
             }),
         ];
+        // The paired machines are asked for as the modal opens and drawn in its
+        // footer when they arrive.
+        if let Some(hosts) = execution_host::ExecutionHosts::try_global(cx) {
+            _subscriptions.push(cx.observe(&hosts, |this, hosts, cx| {
+                let paired = hosts.read(cx).paired_host_names().to_vec();
+                this.picker.update(cx, |picker, cx| {
+                    // A refresh only notifies once the relay has answered.
+                    picker.delegate.settle_run_on(&paired, true, cx);
+                    cx.notify();
+                });
+            }));
+            hosts.update(cx, |hosts, cx| hosts.refresh_paired_hosts(cx));
+        }
 
         Self {
             picker,
@@ -230,12 +399,27 @@ impl Focusable for TasksModal {
     }
 }
 
-impl ModalView for TasksModal {}
+impl ModalView for TasksModal {
+    fn on_before_dismiss(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> workspace::DismissDecision {
+        let menu_focused = self.picker.update(cx, |picker, cx| {
+            picker.delegate.run_on_menu_handle.is_focused(window, cx)
+        });
+        workspace::DismissDecision::Dismiss(!menu_focused)
+    }
+}
 
 const MAX_TAGS_LINE_LEN: usize = 30;
 
 impl PickerDelegate for TasksModalDelegate {
     type ListItem = ListItem;
+
+    fn reserves_modal_close_button_gutter(&self) -> bool {
+        self.is_modal
+    }
 
     fn match_count(&self) -> usize {
         self.matches.len()
@@ -409,6 +593,7 @@ impl PickerDelegate for TasksModalDelegate {
         {
             task.resolved.reveal_target = *reveal_target;
         }
+        self.run_on.apply(&mut task);
 
         self.workspace
             .update(cx, |workspace, cx| {
@@ -606,6 +791,7 @@ impl PickerDelegate for TasksModalDelegate {
         {
             task.resolved.reveal_target = reveal_target;
         }
+        self.run_on.apply(&mut task);
         self.workspace
             .update(cx, |workspace, cx| {
                 workspace.schedule_resolved_task(
@@ -655,8 +841,9 @@ impl PickerDelegate for TasksModalDelegate {
                 .border_t_1()
                 .border_color(cx.theme().colors().border_variant)
                 .child(
-                    left_button
-                        .map(|(label, action)| {
+                    h_flex()
+                        .gap_1()
+                        .children(left_button.map(|(label, action)| {
                             let keybind = KeyBinding::for_action(&*action, cx);
 
                             Button::new("edit-current-task", label)
@@ -664,9 +851,8 @@ impl PickerDelegate for TasksModalDelegate {
                                 .on_click(move |_, window, cx| {
                                     window.dispatch_action(action.boxed_clone(), cx);
                                 })
-                                .into_any_element()
-                        })
-                        .unwrap_or_else(|| h_flex().into_any_element()),
+                        }))
+                        .children(self.render_run_on(cx)),
                 )
                 .map(|this| {
                     if (current_modifiers.alt || self.matches.is_empty()) && !self.prompt.is_empty()
@@ -916,6 +1102,124 @@ mod tests {
         assert_eq!(
             task_names(&tasks_picker, cx),
             vec!["echo 4", "another one", "example task"],
+        );
+    }
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn a_remembered_host_that_is_no_longer_paired_falls_back_to_the_task() {
+        let gone = RunOn::Host("studio".into());
+        assert_eq!(
+            settle_run_on(gone.clone(), &names(&["win"]), true),
+            RunOn::AsSetInTask
+        );
+        assert_eq!(
+            settle_run_on(gone.clone(), &[], true),
+            RunOn::AsSetInTask,
+            "a loaded, empty list means every machine was unpaired"
+        );
+        assert_eq!(
+            settle_run_on(gone.clone(), &[], false),
+            gone,
+            "an empty list that has not loaded says nothing yet"
+        );
+        assert_eq!(settle_run_on(gone.clone(), &names(&["studio"]), true), gone);
+        assert_eq!(
+            settle_run_on(RunOn::ThisMachine, &[], true),
+            RunOn::ThisMachine
+        );
+    }
+
+    #[test]
+    fn hosts_that_read_as_this_machine_are_not_offered() {
+        assert_eq!(
+            offerable_hosts(&names(&["", "local", "win", "localhost"])),
+            names(&["win", "localhost"])
+        );
+    }
+
+    /// The bug: a blip in the paired list reset the choice for good, because the
+    /// fallback was written over what the next modal opens with.
+    #[gpui::test]
+    async fn a_fallback_never_overwrites_the_remembered_machine(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/dir"), json!({})).await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let studio = RunOn::Host("studio".into());
+
+        let picker = open_spawn_tasks(&workspace, cx);
+        picker.update(cx, |picker, cx| {
+            picker.delegate.choose_run_on(studio.clone(), cx);
+            picker.delegate.settle_run_on(&[], true, cx);
+            assert_eq!(picker.delegate.run_on, RunOn::AsSetInTask);
+            assert_eq!(cx.global::<LastRunOn>().0, studio);
+            picker.delegate.settle_run_on(&names(&["studio"]), true, cx);
+            assert_eq!(picker.delegate.run_on, studio);
+        });
+    }
+
+    #[gpui::test]
+    async fn a_task_runs_on_the_machine_chosen_in_the_footer(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/dir"),
+            json!({
+                ".zode": {
+                    "tasks.json": r#"[
+                        { "label": "build here", "command": "cargo build" },
+                        { "label": "build on win", "command": "cargo build", "executor": "win" }
+                    ]"#,
+                },
+            }),
+        )
+        .await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+
+        let run = |task: &str, run_on: Option<RunOn>, cx: &mut VisualTestContext| {
+            let picker = open_spawn_tasks(&workspace, cx);
+            if let Some(run_on) = run_on {
+                picker.update(cx, |picker, cx| picker.delegate.choose_run_on(run_on, cx));
+            }
+            cx.simulate_input(task);
+            cx.dispatch_action(menu::Confirm);
+            cx.run_until_parked();
+            project.read_with(cx, |project, cx| {
+                let inventory = project.task_store().read(cx).task_inventory().unwrap();
+                let (_, task) = inventory.read(cx).last_scheduled_task(None).unwrap();
+                task.resolved.executor
+            })
+        };
+
+        assert_eq!(
+            run("build here", Some(RunOn::Host("studio".into())), cx),
+            Some("studio".into()),
+            "a task that names no machine runs on the one chosen"
+        );
+        assert_eq!(
+            run("build here", None, cx),
+            Some("studio".into()),
+            "the next modal opens with the machine chosen last"
+        );
+        assert_eq!(
+            run("build on win", Some(RunOn::ThisMachine), cx),
+            None,
+            "this machine is chosen over the one the task names"
+        );
+        assert_eq!(
+            run("build on win", Some(RunOn::AsSetInTask), cx),
+            Some("win".into()),
+            "left to the task, it runs where the task says"
         );
     }
 

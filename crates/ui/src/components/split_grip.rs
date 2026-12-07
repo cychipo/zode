@@ -35,6 +35,16 @@ pub fn split_grip_color(highlighted: bool, cx: &App) -> Hsla {
     }
 }
 
+/// What the strip behind the grip is painted with, if anything.
+///
+/// Most seams are a gap between two surfaces, and the strip in the window
+/// background is what fills that gap. A dock's handle instead lies over the
+/// dock's own card, and a painted strip there covers the card's border and its
+/// rounded corners.
+pub fn split_grip_strip_background(paints_strip: bool, cx: &App) -> Option<Hsla> {
+    paints_strip.then(|| cx.theme().colors().background)
+}
+
 /// The mark on a resizable split: a 6px strip in the window background with a
 /// small rounded bar centred on it, so the seam reads as something to grab.
 ///
@@ -46,6 +56,7 @@ pub fn split_grip_color(highlighted: bool, cx: &App) -> Hsla {
 pub struct SplitGrip {
     axis: Axis,
     highlighted: bool,
+    paints_strip: bool,
 }
 
 impl SplitGrip {
@@ -54,7 +65,15 @@ impl SplitGrip {
         Self {
             axis,
             highlighted: false,
+            paints_strip: true,
         }
+    }
+
+    /// Draws only the bar, leaving whatever is under the strip visible. For a
+    /// handle that lies over a surface rather than in a gap between two.
+    pub fn without_strip(mut self) -> Self {
+        self.paints_strip = false;
+        self
     }
 
     pub fn highlighted(mut self, highlighted: bool) -> Self {
@@ -79,7 +98,10 @@ impl RenderOnce for SplitGrip {
             .flex_none()
             .items_center()
             .justify_center()
-            .bg(colors.background)
+            .when_some(
+                split_grip_strip_background(self.paints_strip, cx),
+                |strip, background| strip.bg(background),
+            )
             .map(|strip| match self.axis {
                 Axis::Vertical => strip.w_full().h(px(metrics::SIZE)),
                 Axis::Horizontal => strip.h_full().w(px(metrics::SIZE)),
@@ -164,6 +186,24 @@ mod tests {
             assert_eq!(strip.size, strip_size, "{axis:?}");
             assert_eq!(bar.size, bar_size, "{axis:?}");
             assert_eq!(bar.center(), strip.center(), "{axis:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn only_a_grip_without_a_strip_leaves_the_strip_unpainted(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                assert_eq!(
+                    split_grip_strip_background(true, cx),
+                    Some(cx.theme().colors().background)
+                );
+                assert_eq!(
+                    split_grip_strip_background(false, cx),
+                    None,
+                    "a handle over a card must not paint over its border"
+                );
+            });
         }
     }
 

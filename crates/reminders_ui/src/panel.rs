@@ -9,7 +9,7 @@ use reminders::{FocusPhase, FocusState, ReminderEvent, ReminderKind, ReminderSty
 use settings::{RemindersContent, update_settings_file};
 use ui::{
     Button, ButtonSize, ButtonStyle, CircularProgress, Headline, HeadlineSize, Icon, IconButton,
-    IconName, IconSize, Label, LabelSize, Switch, ToggleState, prelude::*, segment_button,
+    IconName, IconSize, Label, LabelSize, Switch, ToggleState, Tooltip, prelude::*, segment_button,
     segmented_track_style,
 };
 
@@ -402,6 +402,15 @@ impl RemindersPanel {
                 let entity = entity.clone();
                 move |_, _, cx| entity.update(cx, |reminders, cx| reminders.skip_focus_phase(cx))
             });
+        let reset = IconButton::new("focus-reset", IconName::RotateCcw)
+            .size(ButtonSize::Large)
+            .icon_size(IconSize::Small)
+            .disabled(timer.is_none())
+            .tooltip(Tooltip::text("Start Over"))
+            .on_click({
+                let entity = entity.clone();
+                move |_, _, cx| entity.update(cx, |reminders, cx| reminders.reset_focus(cx))
+            });
         let stop = IconButton::new("focus-stop", IconName::Stop)
             .size(ButtonSize::Large)
             .icon_size(IconSize::Small)
@@ -423,7 +432,14 @@ impl RemindersPanel {
                         .color(Color::Muted),
                     ),
             )
-            .child(h_flex().gap_2().child(primary).child(skip).child(stop));
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(primary)
+                    .child(skip)
+                    .child(div().debug_selector(|| "focus-reset".into()).child(reset))
+                    .child(stop),
+            );
 
         let mut card = self
             .card(cx)
@@ -543,6 +559,24 @@ impl RemindersPanel {
                 }
             })
         });
+        // Shown only while it runs: starting over is what start already does
+        // for a reminder that is stopped.
+        let reset = running.then(|| {
+            let entity = reminders.clone();
+            let button = IconButton::new(
+                SharedString::from(format!("{}-reset", reminder_id(kind))),
+                IconName::RotateCcw,
+            )
+            .icon_size(IconSize::XSmall)
+            .size(ButtonSize::Compact)
+            .tooltip(Tooltip::text("Start Over"))
+            .on_click(move |_, _, cx| {
+                entity.update(cx, |reminders, cx| reminders.start_reminder(kind, cx))
+            });
+            div()
+                .debug_selector(move || format!("reminder-reset-{}", reminder_id(kind)))
+                .child(button)
+        });
         let progress = match (remaining, interval) {
             (Some(remaining), Some(interval)) => phase_progress(remaining, interval),
             _ => 0.,
@@ -589,6 +623,7 @@ impl RemindersPanel {
                             .color(Color::Muted),
                     ),
             )
+            .children(reset)
             .when(enabled, |row| row.child(start_stop))
             .when_some(interval, |row, interval| {
                 row.child(Self::stepper(

@@ -33,8 +33,8 @@ impl ModalView for ColourModal {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> workspace::DismissDecision {
-        // Dismissing by any route — Escape, a click outside, the modal layer
-        // closing — is a cancel, so the preview has to come off here rather than
+        // Dismissing by any route — Escape, another modal replacing this one, the
+        // modal layer closing — is a cancel, so the preview has to come off here rather than
         // only in the Cancel handler.
         self.clear_preview(cx);
         workspace::DismissDecision::Dismiss(true)

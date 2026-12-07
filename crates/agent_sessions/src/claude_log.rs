@@ -107,23 +107,85 @@ pub(crate) fn line_is_message(line: &str) -> bool {
     line.contains(r#""type":"user""#) || line.contains(r#""type":"assistant""#)
 }
 
-/// The mode a `permission-mode` record sets, when `line` is one.
+/// The mode `line` records: the one a `permission-mode` record sets, or the
+/// one a prompt was sent in.
+///
+/// Both count because the CLI does not always write the record: a session
+/// started with `--dangerously-skip-permissions` can run to the end with its
+/// mode only on its prompts, and reading the record alone would bring it back
+/// in the default mode. A subagent's prompt (`isSidechain`) runs in the
+/// subagent's mode and is not the session's.
 ///
 /// The substring test only skips lines that cannot be one; the parse decides,
-/// so a message that quotes the record is not taken for it.
+/// so a message that quotes a mode is not taken for it.
 pub(crate) fn permission_mode_of(line: &str) -> Option<String> {
     #[derive(Deserialize)]
     struct Record {
         #[serde(rename = "type")]
         kind: String,
         #[serde(rename = "permissionMode")]
-        permission_mode: String,
+        permission_mode: Option<String>,
+        #[serde(rename = "isSidechain", default)]
+        is_sidechain: bool,
     }
-    if !line.contains(r#""permission-mode""#) {
+    if !line.contains(r#""permissionMode""#) {
         return None;
     }
     let record: Record = parse_object(line)?;
-    (record.kind == "permission-mode").then_some(record.permission_mode)
+    if record.is_sidechain {
+        return None;
+    }
+    match record.kind.as_str() {
+        "permission-mode" | "user" => record.permission_mode.map(known_permission_mode),
+        _ => None,
+    }
+}
+
+/// [`permission_mode_of`] for a prompt too long to hold whole -- a pasted log,
+/// an image -- judged from its first and last few kilobytes, where its
+/// top-level keys sit on either side of the message.
+///
+/// Substring tests stand in for the parse, and are sound for that: inside a
+/// JSON string every quote is escaped, so `"type":"user"` with bare quotes can
+/// only be a key and its value, never text quoted in the message.
+pub(crate) fn permission_mode_of_ends(head: &str, tail: &str) -> Option<String> {
+    const KEY: &str = r#""permissionMode":""#;
+    let either = |needle: &str| head.contains(needle) || tail.contains(needle);
+    if !either(r#""type":"user""#) || either(r#""isSidechain":true"#) {
+        return None;
+    }
+    let value_after = |text: &str, key_at: usize| {
+        let value = text.get(key_at + KEY.len()..)?;
+        let end = value.find('"')?;
+        Some(value[..end].to_string())
+    };
+    let value = tail
+        .rfind(KEY)
+        .and_then(|at| value_after(tail, at))
+        .or_else(|| head.find(KEY).and_then(|at| value_after(head, at)))?;
+    Some(known_permission_mode(value))
+}
+
+/// Every mode Claude Code is known to write.
+const KNOWN_PERMISSION_MODES: &[&str] = &[
+    "default",
+    "acceptEdits",
+    "plan",
+    "bypassPermissions",
+    "auto",
+    "dontAsk",
+    "manual",
+];
+
+/// `mode` when it is one Claude Code writes, otherwise `default`. Not dropped:
+/// passing over an unknown mode would let an older line -- a bypass, say --
+/// speak for a session the user has since moved out of.
+fn known_permission_mode(mode: String) -> String {
+    if KNOWN_PERMISSION_MODES.contains(&mode.as_str()) {
+        mode
+    } else {
+        "default".to_string()
+    }
 }
 
 /// What one pass over a stretch of transcript found.

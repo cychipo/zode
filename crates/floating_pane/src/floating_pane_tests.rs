@@ -3017,3 +3017,52 @@ mod layering {
         }
     }
 }
+
+/// The launcher sits in the workspace's bottom-right corner, over whatever is
+/// there. A browser page is a native view drawn above GPUI, and anything GPUI
+/// draws over it hides the whole page -- so a zoomed browser tab, which fills
+/// that corner, went blank.
+mod over_a_browser_page {
+    use gpui::{AppContext as _, VisualContext as _};
+
+    #[gpui::test]
+    async fn a_zoomed_browser_tab_keeps_its_page_under_the_launcher(cx: &mut gpui::TestAppContext) {
+        super::init_test(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        let project = project::Project::test(fs, [], cx).await;
+        let (multi_workspace, cx) = cx
+            .add_window_view(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let ws_project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let handle = workspace.downgrade();
+        let floating = cx.new_window_entity(|window, cx| {
+            crate::host::FloatingPane::new(handle, ws_project, window, cx)
+        });
+        workspace.update(cx, |workspace, cx| {
+            workspace.register_floating_layer(floating.clone(), cx);
+        });
+
+        let page = workspace.update_in(cx, |workspace, window, cx| {
+            let page = cx.new(|cx| {
+                browser_ui::BrowserView::new("https://example.com".into(), 1.0, window, cx)
+            });
+            workspace.add_item_to_active_pane(Box::new(page.clone()), None, true, window, cx);
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.toggle_zoom(&workspace::ToggleZoom, window, cx)
+            });
+            page
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        assert!(
+            cx.debug_bounds("floating-pane-launcher").is_some(),
+            "the launcher is drawn over the zoomed tab"
+        );
+        assert!(
+            page.read_with(cx, |page, _| page.shows_page()),
+            "the launcher in the corner must not hide the page"
+        );
+    }
+}

@@ -334,8 +334,8 @@ pub mod github {
 
 /// The space around the cells of a terminal pane.
 pub mod terminal {
-    pub const CONTENT_PADDING_X: f32 = 24.;
-    pub const CONTENT_PADDING_Y: f32 = 16.;
+    pub const CONTENT_PADDING_X: f32 = 8.;
+    pub const CONTENT_PADDING_Y: f32 = 6.;
 }
 
 /// The strip between two split panes, and the grip drawn on it.

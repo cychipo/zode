@@ -1,5 +1,5 @@
 name: Report a bug
-description: Report a problem with Zed.
+description: Report a problem with Zode.
 type: Bug
 labels: "state:needs triage"
 body:
@@ -14,9 +14,9 @@ body:
   - type: textarea
     attributes:
       label: Reproduction steps
-      description: A step-by-step description of how to reproduce the bug from a **clean Zed install**. The more context you provide, the easier it is to find and fix the problem fast.
+      description: A step-by-step description of how to reproduce the bug from a **clean Zode install**. The more context you provide, the easier it is to find and fix the problem fast.
       placeholder: |
-        1. Start Zed
+        1. Start Zode
         2. Click X
     validations:
       required: true
@@ -33,11 +33,11 @@ body:
   - type: textarea
     id: environment
     attributes:
-      label: Zed version and system specs
+      label: Zode version and system specs
       description: |
-        Open the command palette in Zed, then type “zed: copy system specs into clipboard”.
+        Open the command palette in Zode, then type “zode: copy system specs into clipboard”.
       placeholder: |
-        Zed: v0.215.0 (Zed Nightly bfe141ea79aa4984028934067ba75c48d99136ae)
+        Zode: v0.1.11 (Zode d2abefca06c7aa6a75079c14a2d0560106fc0a9d)
         OS: macOS 15.1
         Memory: 36 GiB
         Architecture: aarch64
@@ -45,13 +45,13 @@ body:
       required: true
   - type: textarea
     attributes:
-      label: Attach Zed log file
+      label: Attach Zode log file
       description: |
-        Open the command palette in Zed, then type `zed: open log` to see the last 1000 lines. Or type `zed: reveal log in file manager` in the command palette to reveal the log file itself.
+        Open the command palette in Zode, then type `zode: open log` to see the last 1000 lines. Or type `zode: reveal log in file manager` in the command palette to reveal the log file itself.
 
         ⚠️ **Please review your log file for secrets (API keys, tokens, etc.) and partially or fully redact them before posting.**
       value: |
-        <details><summary>Zed.log</summary>
+        <details><summary>Zode.log</summary>
 
         <!-- Paste your log inside the code block. -->
         ```log
@@ -63,9 +63,9 @@ body:
       required: false
   - type: textarea
     attributes:
-      label: Relevant Zed settings
+      label: Relevant Zode settings
       description: |
-        Open the command palette in Zed, then type “zed: open settings file” and copy/paste any relevant (e.g., LSP-specific) settings.
+        Open the command palette in Zode, then type “zode: open settings file” and copy/paste any relevant (e.g., LSP-specific) settings.
 
         ⚠️ **Please review your settings file for secrets (API keys, tokens, etc.) and partially or fully redact them before posting.**
       value: |
@@ -83,7 +83,7 @@ body:
     attributes:
       label: Relevant Keymap
       description: |
-        Open the command palette in Zed, then type “zed: open keymap file” and copy/paste the file’s contents.
+        Open the command palette in Zode, then type “zode: open keymap file” and copy/paste the file’s contents.
       value: |
         <details><summary>keymap.json</summary>
 
@@ -97,12 +97,12 @@ body:
       required: false
   - type: textarea
     attributes:
-      label: (for AI issues) Model provider details
+      label: (for agent issues) Agent details
       placeholder: |
-        - Provider: (Anthropic via ZedPro, Anthropic via API key, Copilot Chat, Mistral, OpenAI, etc.)
-        - Model Name: (Claude Sonnet 4.5, Gemini 3.1 Pro, GPT-5)
-        - Mode: (Agent Panel, Inline Assistant, or Terminal Assistant)
-        - Other details (ACPs, MCPs, other settings, etc.):
+        - Agent: (Claude, Codex, Copilot, opencode, Antigravity)
+        - Agent CLI version: (output of `claude --version`, `codex --version`, etc.)
+        - Where it runs: (agent tab, or a plain terminal tab)
+        - Other details (permission mode, MCPs, other settings, etc.):
     validations:
       required: false
   - type: dropdown

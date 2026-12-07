@@ -12052,6 +12052,31 @@ async fn search(
 }
 
 #[gpui::test]
+async fn test_opening_a_binary_file_fails_as_one(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dir"), json!({})).await;
+    fs.insert_file(
+        path!("/dir/icon.png"),
+        vec![0x89, b'P', b'N', b'G', 0, 0, 0, 0x0D],
+    )
+    .await;
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+
+    let error = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/dir/icon.png"), cx)
+        })
+        .await
+        .expect_err("a binary file does not open as a buffer");
+    assert!(
+        error.downcast_ref::<project::BinaryFileError>().is_some(),
+        "callers must be able to tell a binary file from a failure, got {error:#}"
+    );
+}
+
+#[gpui::test]
 async fn test_undo_encoding_change(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 

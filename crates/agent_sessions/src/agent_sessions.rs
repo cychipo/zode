@@ -38,7 +38,10 @@ mod summary;
 pub mod wire;
 
 pub use antigravity::AntigravityProvider;
-pub use claude::{ClaudeProvider, last_permission_mode as last_claude_permission_mode};
+pub use claude::{
+    ClaudeProvider, PermissionModeLine, PermissionModeScan,
+    last_permission_mode as last_claude_permission_mode,
+};
 pub use codex::CodexProvider;
 pub use copilot::CopilotProvider;
 pub use opencode::OpenCodeProvider;

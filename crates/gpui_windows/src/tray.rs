@@ -14,8 +14,11 @@ use std::{cell::RefCell, rc::Rc};
 use gpui::{DisplayId, TrayEdge, TrayIcon, TrayIconAnchor, point, px, size};
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-        Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromRect},
+        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Graphics::Gdi::{
+            GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+            MonitorFromRect,
+        },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Shell::{
@@ -93,6 +96,73 @@ fn intersects(a: &RECT, b: &RECT) -> bool {
     a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 }
 
+/// The screen point a version 4 icon message carries in its `wparam`: signed
+/// 16-bit x in the low word, y in the high word, in physical pixels.
+fn click_point(wparam: usize) -> POINT {
+    POINT {
+        x: (wparam & 0xFFFF) as u16 as i16 as i32,
+        y: ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32,
+    }
+}
+
+/// The edge a monitor's taskbar is on: the side its work area gives up the
+/// most to. `None` when the work area is the whole monitor (a hidden taskbar).
+fn edge_of_work_area(monitor: &RECT, work: &RECT) -> Option<TrayEdge> {
+    [
+        (TrayEdge::Bottom, monitor.bottom - work.bottom),
+        (TrayEdge::Top, work.top - monitor.top),
+        (TrayEdge::Left, work.left - monitor.left),
+        (TrayEdge::Right, monitor.right - work.right),
+    ]
+    .into_iter()
+    .filter(|(_, inset)| *inset > 0)
+    .max_by_key(|(_, inset)| *inset)
+    .map(|(edge, _)| edge)
+}
+
+/// Where to anchor a click at `point` on a taskbar along `edge`: a sliver at
+/// the point spanning the taskbar, the band between the work area and the
+/// monitor's edge.
+fn taskbar_sliver(point: POINT, edge: TrayEdge, monitor: &RECT, work: &RECT) -> RECT {
+    match edge {
+        TrayEdge::Bottom => RECT {
+            left: point.x,
+            right: point.x + 1,
+            top: work.bottom,
+            bottom: monitor.bottom,
+        },
+        TrayEdge::Top => RECT {
+            left: point.x,
+            right: point.x + 1,
+            top: monitor.top,
+            bottom: work.top,
+        },
+        TrayEdge::Left => RECT {
+            left: monitor.left,
+            right: work.left,
+            top: point.y,
+            bottom: point.y + 1,
+        },
+        TrayEdge::Right => RECT {
+            left: work.right,
+            right: monitor.right,
+            top: point.y,
+            bottom: point.y + 1,
+        },
+    }
+}
+
+/// A monitor's whole rectangle and its work area.
+fn monitor_rects(monitor: HMONITOR) -> Option<(RECT, RECT)> {
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetMonitorInfoW(monitor, &mut info) }
+        .as_bool()
+        .then_some((info.rcMonitor, info.rcWork))
+}
+
 impl Shared {
     fn data(&self, hwnd: HWND) -> NOTIFYICONDATAW {
         let mut data = NOTIFYICONDATAW {
@@ -133,11 +203,28 @@ impl Shared {
         unsafe { Shell_NotifyIconGetRect(&identifier) }.ok()
     }
 
-    fn anchor(&self, hwnd: HWND) -> Option<TrayIconAnchor> {
-        let rect = self.icon_rect(hwnd)?;
-        let monitor = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) };
+    /// Where the icon is, on the monitor `clicked_at` lies on when given. The
+    /// shell reports the icon and the taskbar of the primary monitor only, so a
+    /// click on another monitor's taskbar is anchored at the click itself.
+    fn anchor(&self, hwnd: HWND, clicked_at: Option<POINT>) -> Option<TrayIconAnchor> {
+        let icon = self.icon_rect(hwnd);
+        let monitor = match (clicked_at, icon) {
+            (Some(point), _) => unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) },
+            (None, Some(icon)) => unsafe { MonitorFromRect(&icon, MONITOR_DEFAULTTONEAREST) },
+            (None, None) => return None,
+        };
         let (display_id, scale) = (self.display_for)(monitor)?;
-        let edge = taskbar().map_or(TrayEdge::Bottom, |(edge, _)| edge);
+        let rects = monitor_rects(monitor);
+        let edge = rects
+            .and_then(|(whole, work)| edge_of_work_area(&whole, &work))
+            .or_else(|| taskbar().map(|(edge, _)| edge))
+            .unwrap_or(TrayEdge::Bottom);
+        let rect = match (icon, clicked_at, rects) {
+            (Some(icon), _, Some((whole, _))) if intersects(&icon, &whole) => icon,
+            (_, Some(point), Some((whole, work))) => taskbar_sliver(point, edge, &whole, &work),
+            (Some(icon), _, _) => icon,
+            (None, _, _) => return None,
+        };
         // Window bounds on Windows are global, in logical pixels.
         Some(TrayIconAnchor {
             bounds: gpui::Bounds::new(
@@ -152,8 +239,8 @@ impl Shared {
         })
     }
 
-    fn clicked(&self, hwnd: HWND) {
-        let anchor = self.anchor(hwnd);
+    fn clicked(&self, hwnd: HWND, clicked_at: POINT) {
+        let anchor = self.anchor(hwnd, Some(clicked_at));
         let callback = self.click.borrow_mut().take();
         if let Some(mut callback) = callback {
             callback(anchor);
@@ -175,7 +262,7 @@ unsafe extern "system" fn window_procedure(
             // Version 4: the event is in the low word of `lparam`.
             let event = (lparam.0 as u32) & 0xFFFF;
             if event == NIN_SELECT || event == NIN_KEYSELECT || event == WM_CONTEXTMENU {
-                shared.clicked(hwnd);
+                shared.clicked(hwnd, click_point(wparam.0));
             }
             return LRESULT(0);
         }
@@ -249,7 +336,7 @@ impl WindowsTray {
     }
 
     pub(crate) fn anchor(&self) -> Option<TrayIconAnchor> {
-        self.shared.anchor(self.hwnd)
+        self.shared.anchor(self.hwnd, None)
     }
 
     /// Whether the icon sits on the taskbar itself rather than in its overflow.
@@ -313,5 +400,53 @@ mod tests {
         };
         assert!(!intersects(&a, &b));
         assert!(intersects(&a, &c));
+    }
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn a_click_point_keeps_its_sign_for_monitors_left_of_and_above_the_primary() {
+        let point = click_point(0x0438_0780);
+        assert_eq!((point.x, point.y), (1920, 1080));
+        let point = click_point(0xFFF6_F880);
+        assert_eq!((point.x, point.y), (-1920, -10));
+    }
+
+    #[test]
+    fn the_taskbar_edge_is_the_side_the_work_area_gives_up() {
+        let monitor = rect(1920, 0, 3840, 1080);
+        let cases = [
+            (rect(1920, 0, 3840, 1032), Some(TrayEdge::Bottom)),
+            (rect(1920, 48, 3840, 1080), Some(TrayEdge::Top)),
+            (rect(1968, 0, 3840, 1080), Some(TrayEdge::Left)),
+            (rect(1920, 0, 3792, 1080), Some(TrayEdge::Right)),
+            (monitor, None),
+        ];
+        for (work, edge) in cases {
+            assert_eq!(
+                edge_of_work_area(&monitor, &work),
+                edge,
+                "work area {work:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_click_is_anchored_across_its_taskbar_on_its_own_monitor() {
+        let monitor = rect(-1920, 0, 0, 1080);
+        let point = POINT { x: -100, y: 1060 };
+        let bottom = taskbar_sliver(point, TrayEdge::Bottom, &monitor, &rect(-1920, 0, 0, 1032));
+        assert_eq!(bottom, rect(-100, 1032, -99, 1080));
+
+        let point = POINT { x: -5, y: 300 };
+        let right = taskbar_sliver(point, TrayEdge::Right, &monitor, &rect(-1920, 0, -48, 1080));
+        assert_eq!(right, rect(-48, 300, 0, 301));
     }
 }

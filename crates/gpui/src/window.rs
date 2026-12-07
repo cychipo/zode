@@ -636,9 +636,9 @@ pub struct Hitbox {
     pub content_mask: ContentMask<Pixels>,
     /// Flags that specify hitbox behavior.
     pub behavior: HitboxBehavior,
-    /// False when an element that is not drawn (styled invisible, or inside one)
-    /// inserted the hitbox. Such hitboxes still take mouse events but draw
-    /// nothing over a native view, so they do not hide it.
+    /// False when the hitbox must not hide a native view under it: an element
+    /// that is not drawn (styled invisible, or inside one) inserted it, or one
+    /// that yields to native views. Such hitboxes still take mouse events.
     pub visible: bool,
 }
 
@@ -973,6 +973,7 @@ pub struct Window {
     pub(crate) next_frame: Frame,
     next_hitbox_id: HitboxId,
     hidden_content_depth: usize,
+    native_view_yield_depth: usize,
     pub(crate) next_tooltip_id: TooltipId,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
     native_view_host: NativeViewHost,
@@ -1602,6 +1603,7 @@ impl Window {
             next_frame_callbacks,
             next_hitbox_id: HitboxId(0),
             hidden_content_depth: 0,
+            native_view_yield_depth: 0,
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
             native_view_host: NativeViewHost::default(),
@@ -4061,7 +4063,7 @@ impl Window {
             bounds,
             content_mask,
             behavior,
-            visible: self.hidden_content_depth == 0,
+            visible: self.hidden_content_depth == 0 && self.native_view_yield_depth == 0,
         };
         self.next_frame.hitboxes.push(hitbox.clone());
         hitbox
@@ -4082,6 +4084,25 @@ impl Window {
         self.hidden_content_depth += 1;
         let result = f(self);
         self.hidden_content_depth -= 1;
+        result
+    }
+
+    /// Runs `f` with hitboxes it inserts marked as not hiding native views when
+    /// `yields` is true. Unlike [`Self::with_hidden_content`], the content is
+    /// drawn and native views inside it are still registered.
+    ///
+    /// This method should only be called as part of the prepaint phase of element drawing.
+    pub(crate) fn with_native_view_yield<R>(
+        &mut self,
+        yields: bool,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if !yields {
+            return f(self);
+        }
+        self.native_view_yield_depth += 1;
+        let result = f(self);
+        self.native_view_yield_depth -= 1;
         result
     }
 

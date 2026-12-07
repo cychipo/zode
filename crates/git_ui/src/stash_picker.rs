@@ -135,6 +135,7 @@ impl StashList {
         picker.update(cx, |picker, _| {
             picker.delegate.focus_handle = picker_focus_handle.clone();
             picker.delegate.show_footer = !embedded;
+            picker.delegate.embedded = embedded;
         });
 
         Self {
@@ -243,6 +244,9 @@ pub struct StashListDelegate {
     focus_handle: FocusHandle,
     timezone: UtcOffset,
     show_footer: bool,
+    /// Drawn below the git picker's tab bar, where no modal close button floats
+    /// over the query row.
+    embedded: bool,
 }
 
 impl StashListDelegate {
@@ -265,6 +269,7 @@ impl StashListDelegate {
             focus_handle: cx.focus_handle(),
             timezone,
             show_footer: false,
+            embedded: false,
         }
     }
 
@@ -371,6 +376,10 @@ impl PickerDelegate for StashListDelegate {
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
         "Select a stash…".into()
+    }
+
+    fn reserves_modal_close_button_gutter(&self) -> bool {
+        !self.embedded
     }
 
     fn match_count(&self) -> usize {
