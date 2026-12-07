@@ -303,6 +303,10 @@ impl HistoryDelegate {
 impl PickerDelegate for HistoryDelegate {
     type ListItem = ListItem;
 
+    fn reserves_modal_close_button_gutter(&self) -> bool {
+        false
+    }
+
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
         "Search what was run…".into()
     }

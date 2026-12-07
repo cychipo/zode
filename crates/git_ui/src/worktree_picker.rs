@@ -65,7 +65,7 @@ impl WorktreePicker {
         project: Entity<Project>,
         workspace: WeakEntity<Workspace>,
         focused_dock: Option<DockPosition>,
-        show_footer: bool,
+        hosted_as_modal: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -103,7 +103,8 @@ impl WorktreePicker {
             default_branch_name: None,
             has_multiple_repositories,
             focus_handle: cx.focus_handle(),
-            show_footer,
+            show_footer: hosted_as_modal,
+            hosted_as_modal,
             reload_task: None,
             reloading: false,
         };
@@ -171,6 +172,16 @@ impl WorktreePicker {
             cx.emit(DismissEvent);
         }));
 
+        // A popover closes once focus moves elsewhere, though a click on empty
+        // space that leaves focus where it was keeps it open.
+        if !hosted_as_modal {
+            subscriptions.push(
+                cx.on_focus_out(&picker.focus_handle(cx), window, |_, _, _, cx| {
+                    cx.emit(DismissEvent)
+                }),
+            );
+        }
+
         Self {
             focus_handle: picker.focus_handle(cx),
             picker,
@@ -195,9 +206,6 @@ impl Render for WorktreePicker {
             .w(rems(34.))
             .elevation_3(cx)
             .child(self.picker.clone())
-            .on_mouse_down_out(cx.listener(|_, _, _, cx| {
-                cx.emit(DismissEvent);
-            }))
             .on_action(cx.listener(|this, _: &DeleteWorktree, window, cx| {
                 this.picker.update(cx, |picker, cx| {
                     let ix = picker.delegate.selected_index;
@@ -238,6 +246,9 @@ struct WorktreePickerDelegate {
     has_multiple_repositories: bool,
     focus_handle: FocusHandle,
     show_footer: bool,
+    /// Shown in the workspace's modal layer, which floats a close button over the
+    /// query row, rather than in a popover.
+    hosted_as_modal: bool,
     reload_task: Option<Task<()>>,
     /// A `git worktree list` is out, which the reload button shows as a spinner.
     reloading: bool,
@@ -564,6 +575,10 @@ impl PickerDelegate for WorktreePickerDelegate {
 
     fn editor_position(&self) -> PickerEditorPosition {
         PickerEditorPosition::Start
+    }
+
+    fn reserves_modal_close_button_gutter(&self) -> bool {
+        self.hosted_as_modal
     }
 
     fn match_count(&self) -> usize {
@@ -1098,6 +1113,9 @@ impl PickerDelegate for WorktreePickerDelegate {
                     .h_9()
                     .pl_2p5()
                     .pr_1()
+                    .when(self.reserves_modal_close_button_gutter(), |this| {
+                        this.pr(rems_from_px(workspace::MODAL_CLOSE_BUTTON_GUTTER.as_f32()))
+                    })
                     .gap_1()
                     .child(
                         div()
@@ -1359,8 +1377,10 @@ pub async fn open_remote_worktree(
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::Cell, rc::Rc};
+
     use super::*;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{AnyView, TestAppContext, VisualTestContext};
     use project::FakeFs;
     use serde_json::json;
     use settings::SettingsStore;
@@ -1374,6 +1394,150 @@ mod tests {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
         });
+    }
+
+    /// A window holding a popover next to somewhere else focus can go.
+    struct PopoverHost {
+        popover: AnyView,
+        elsewhere: FocusHandle,
+    }
+
+    impl Render for PopoverHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .size_full()
+                .child(self.popover.clone())
+                .child(div().debug_selector(|| "empty-space".into()).size_20())
+                .child(div().track_focus(&self.elsewhere).size_20())
+        }
+    }
+
+    /// Opens the popover `build` makes, clicks empty space, then moves focus
+    /// away, and reports whether it dismissed after each.
+    async fn popover_dismissals<V: EventEmitter<DismissEvent> + Focusable + Render>(
+        cx: &mut TestAppContext,
+        build: impl FnOnce(Entity<Project>, &mut Window, &mut App) -> Entity<V>,
+        between: impl FnOnce(&Entity<V>, &mut VisualTestContext),
+    ) -> (bool, bool) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/dir"), json!({ ".git": {}, "file.txt": "" }))
+            .await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let (host, cx) = cx.add_window_view(|window, cx| PopoverHost {
+            popover: build(project, window, cx).into(),
+            elsewhere: cx.focus_handle(),
+        });
+        let popover = host.read_with(cx, |host, _| host.popover.clone().downcast::<V>().ok());
+        let popover = popover.expect("the host holds the popover");
+        let dismissed = Rc::new(Cell::new(false));
+        let _subscription = cx.update(|window, cx| {
+            // The way the popover menu opens it, in a window in front.
+            window.activate_window();
+            popover.focus_handle(cx).focus(window, cx);
+            let dismissed = dismissed.clone();
+            cx.subscribe(&popover, move |_, _: &DismissEvent, _| dismissed.set(true))
+        });
+        cx.run_until_parked();
+        assert!(
+            popover.update_in(cx, |popover, window, cx| popover
+                .focus_handle(cx)
+                .contains_focused(window, cx)),
+            "the popover opens focused"
+        );
+
+        let empty_space = cx
+            .debug_bounds("empty-space")
+            .expect("empty space is drawn");
+        cx.simulate_click(empty_space.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        between(&popover, cx);
+        cx.run_until_parked();
+        let after_click = dismissed.get();
+
+        host.update_in(cx, |host, window, cx| window.focus(&host.elsewhere, cx));
+        cx.run_until_parked();
+        (after_click, dismissed.get())
+    }
+
+    #[gpui::test]
+    async fn the_worktree_popover_closes_only_when_focus_leaves(cx: &mut TestAppContext) {
+        let (after_click, after_focus_left) = popover_dismissals(
+            cx,
+            |project, window, cx| {
+                cx.new(|cx| WorktreePicker::new(project, WeakEntity::new_invalid(), window, cx))
+            },
+            |popover, cx| {
+                popover.read_with(cx, |popover, cx| {
+                    assert!(
+                        !popover
+                            .picker
+                            .read(cx)
+                            .delegate
+                            .reserves_modal_close_button_gutter(),
+                        "no modal close button floats over a popover's query row"
+                    );
+                });
+            },
+        )
+        .await;
+        assert!(!after_click, "a click on empty space keeps it open");
+        assert!(after_focus_left, "moving focus elsewhere closes it");
+    }
+
+    #[gpui::test]
+    async fn the_git_popover_closes_only_when_focus_leaves_it_not_its_tabs(
+        cx: &mut TestAppContext,
+    ) {
+        let (after_click_and_tab_switch, after_focus_left) = popover_dismissals(
+            cx,
+            |_, window, cx| {
+                crate::git_picker::popover(
+                    WeakEntity::new_invalid(),
+                    None,
+                    crate::git_picker::GitPickerTab::Branches,
+                    rems(34.),
+                    window,
+                    cx,
+                )
+            },
+            |popover, cx| {
+                popover.update_in(cx, |_, window, cx| {
+                    window.dispatch_action(crate::git_picker::ActivateStashTab.boxed_clone(), cx)
+                });
+            },
+        )
+        .await;
+        assert!(
+            !after_click_and_tab_switch,
+            "a click on empty space or a switch of tabs keeps it open"
+        );
+        assert!(after_focus_left, "moving focus elsewhere closes it");
+    }
+
+    #[gpui::test]
+    async fn the_branch_popover_closes_only_when_focus_leaves(cx: &mut TestAppContext) {
+        let (after_click, after_focus_left) = popover_dismissals(
+            cx,
+            |_, window, cx| {
+                crate::branch_picker::popover(WeakEntity::new_invalid(), false, None, window, cx)
+            },
+            |popover, cx| {
+                popover.read_with(cx, |popover, cx| {
+                    assert!(
+                        !popover
+                            .picker
+                            .read(cx)
+                            .delegate
+                            .reserves_modal_close_button_gutter(),
+                        "no modal close button floats over a popover's query row"
+                    );
+                });
+            },
+        )
+        .await;
+        assert!(!after_click, "a click on empty space keeps it open");
+        assert!(after_focus_left, "moving focus elsewhere closes it");
     }
 
     /// A `FakeFs`-backed repo with one main worktree, plus an open modal worktree picker.

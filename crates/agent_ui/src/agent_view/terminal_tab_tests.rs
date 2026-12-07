@@ -208,13 +208,14 @@ async fn the_agent_terminal_sits_its_last_row_on_the_bottom_inset(cx: &mut TestA
         "a plain terminal starts at the top"
     );
     assert!(
-        plain_pane.bottom() - plain_last_row_bottom > px(16.),
+        plain_pane.bottom() - plain_last_row_bottom
+            > px(ui::design_metrics::terminal::CONTENT_PADDING_Y),
         "a plain terminal leaves the part row under its last one"
     );
 
     let gap_below = agent_pane.bottom() - agent_last_row_bottom;
     assert!(
-        (gap_below - px(16.)).abs() < px(0.01),
+        (gap_below - px(ui::design_metrics::terminal::CONTENT_PADDING_Y)).abs() < px(0.01),
         "below the agent's last row is the inset and nothing else, got {gap_below:?}"
     );
     assert!(
@@ -254,7 +255,7 @@ async fn the_shell_left_behind_keeps_its_last_row_on_the_bottom_inset(cx: &mut T
 
     let gap_below = pane.bottom() - last_row_bottom;
     assert!(
-        (gap_below - px(16.)).abs() < px(0.01),
+        (gap_below - px(ui::design_metrics::terminal::CONTENT_PADDING_Y)).abs() < px(0.01),
         "below the shell's last row is the inset and nothing else, got {gap_below:?}"
     );
     assert!(top > cells.top(), "the part row goes above the first row");

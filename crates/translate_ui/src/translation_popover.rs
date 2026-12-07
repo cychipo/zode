@@ -646,7 +646,6 @@ impl Render for TranslationPopover {
             .gap_1p5()
             .min_w(rems(14.))
             .max_w(rems(28.))
-            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             .child(self.render_header(cx))
             .child(self.render_body(cx))
             .children(self.render_actions(cx));

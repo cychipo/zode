@@ -198,6 +198,7 @@ mod tests {
         log: Rc<RefCell<Vec<NativeViewState>>>,
         show_view: bool,
         overlay: Option<Bounds<Pixels>>,
+        yielding_overlay: bool,
         hidden_overlay: bool,
         passthrough_layer: bool,
         clip_away: bool,
@@ -244,7 +245,8 @@ mod tests {
                             .top(overlay.origin.y)
                             .size(overlay.size.width)
                             .h(overlay.size.height)
-                            .occlude(),
+                            .occlude()
+                            .when(self.yielding_overlay, |this| this.yield_to_native_views()),
                     )
                 })
                 .when(self.passthrough_layer, |this| {
@@ -275,6 +277,7 @@ mod tests {
             log: Rc::default(),
             show_view: true,
             overlay: None,
+            yielding_overlay: false,
             hidden_overlay: false,
             passthrough_layer: false,
             clip_away: false,
@@ -324,6 +327,21 @@ mod tests {
         let state = last_state(&host, cx);
         assert!(state.visible);
         assert!(state.occluded);
+    }
+
+    #[crate::test]
+    fn an_element_that_yields_to_native_views_does_not_occlude_them(cx: &mut TestAppContext) {
+        let (host, cx) = new_host(cx);
+        host.update(cx, |host, cx| {
+            host.overlay = Some(Bounds::new(point(px(50.), px(50.)), size(px(20.), px(20.))));
+            host.yielding_overlay = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            last_state(&host, cx).shows_native_view(),
+            "a control that yields must not hide the view it overlaps"
+        );
     }
 
     #[crate::test]
@@ -453,6 +471,7 @@ mod tests {
                 log: Rc::default(),
                 show_view: true,
                 overlay: None,
+                yielding_overlay: false,
                 hidden_overlay: false,
                 passthrough_layer: false,
                 clip_away: false,
@@ -530,6 +549,7 @@ mod tests {
                 log: Rc::default(),
                 show_view: true,
                 overlay: None,
+                yielding_overlay: false,
                 hidden_overlay: false,
                 passthrough_layer: false,
                 clip_away: false,

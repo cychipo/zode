@@ -48,6 +48,7 @@ use mappings::mouse::{
 
 use collections::{HashMap, VecDeque};
 use futures::StreamExt;
+pub use pty_info::ProcessInfo;
 use pty_info::{ProcessIdGetter, PtyProcessInfo};
 use serde::{Deserialize, Serialize};
 use settings::Settings;
@@ -2775,6 +2776,15 @@ impl Terminal {
     pub fn pid(&self) -> Option<sysinfo::Pid> {
         match &self.terminal_type {
             TerminalType::Pty { info, .. } => info.pid(),
+            TerminalType::DisplayOnly | TerminalType::RemoteBacked { .. } => None,
+        }
+    }
+
+    /// The program in the foreground of this terminal, as last read. `None` for
+    /// a terminal with no process on this machine.
+    pub fn foreground_process(&self) -> Option<ProcessInfo> {
+        match &self.terminal_type {
+            TerminalType::Pty { info, .. } => info.current.read().clone(),
             TerminalType::DisplayOnly | TerminalType::RemoteBacked { .. } => None,
         }
     }

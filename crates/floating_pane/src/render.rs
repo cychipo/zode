@@ -711,9 +711,13 @@ impl FloatingPane {
         let colors = cx.theme().colors();
         div()
             .absolute()
+            .debug_selector(|| "floating-pane-launcher".into())
             .right(px(16.))
             .bottom(px(16.))
             .occlude()
+            // The corner is often a browser page's: anything drawn over a page
+            // hides the whole page, so the button goes under it instead.
+            .yield_to_native_views()
             .rounded_full()
             .bg(colors.elevated_surface_background)
             .border_1()

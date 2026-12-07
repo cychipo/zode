@@ -191,6 +191,31 @@ async fn test_open_with_single_item(cx: &mut gpui::TestAppContext) {
     });
 }
 
+/// The switcher's rows carry their own close buttons, and with no query row
+/// the modal's would sit on the first of them.
+#[gpui::test]
+async fn test_switcher_draws_no_modal_close_button(cx: &mut gpui::TestAppContext) {
+    let app_state = init_test(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/root"), json!({"1.txt": "", "2.txt": ""}))
+        .await;
+
+    let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+    open_buffer("1.txt", &workspace, cx).await;
+    open_buffer("2.txt", &workspace, cx).await;
+
+    open_tab_switcher(false, &workspace, cx);
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("modal-close-button").is_none());
+}
+
 #[gpui::test]
 async fn test_close_selected_item(cx: &mut gpui::TestAppContext) {
     let app_state = init_test(cx);

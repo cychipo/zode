@@ -1123,6 +1123,15 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    /// Lets a native view this element overlaps stay on screen. Native views
+    /// sit above GPUI and are hidden whole when anything is drawn over them, so
+    /// a small control such as a corner button would otherwise blank an entire
+    /// web page. The element then ends up under the view where they overlap.
+    fn yield_to_native_views(mut self) -> Self {
+        self.interactivity().yields_to_native_views = true;
+        self
+    }
+
     /// Set the bounds of this element as a window control area for the platform window.
     /// The fluent API equivalent to [`Interactivity::window_control_area`].
     fn window_control_area(mut self, area: WindowControlArea) -> Self {
@@ -1715,6 +1724,7 @@ pub struct Interactivity {
     pub(crate) tooltip_builder: Option<TooltipBuilder>,
     pub(crate) window_control: Option<WindowControlArea>,
     pub(crate) hitbox_behavior: HitboxBehavior,
+    pub(crate) yields_to_native_views: bool,
     pub(crate) tab_index: Option<isize>,
     pub(crate) tab_group: bool,
     pub(crate) tab_stop: bool,
@@ -1873,16 +1883,23 @@ impl Interactivity {
                         |window| {
                             let hidden = style.visibility == Visibility::Hidden;
                             window.with_hidden_content(hidden, |window| {
-                                let hitbox = if self.should_insert_hitbox(&style, window, cx) {
-                                    Some(window.insert_hitbox(bounds, self.hitbox_behavior))
-                                } else {
-                                    None
-                                };
+                                window.with_native_view_yield(
+                                    self.yields_to_native_views,
+                                    |window| {
+                                        let hitbox = if self
+                                            .should_insert_hitbox(&style, window, cx)
+                                        {
+                                            Some(window.insert_hitbox(bounds, self.hitbox_behavior))
+                                        } else {
+                                            None
+                                        };
 
-                                let scroll_offset =
-                                    self.clamp_scroll_position(bounds, &style, window, cx);
-                                let result = f(&style, scroll_offset, hitbox, window, cx);
-                                (result, element_state)
+                                        let scroll_offset =
+                                            self.clamp_scroll_position(bounds, &style, window, cx);
+                                        let result = f(&style, scroll_offset, hitbox, window, cx);
+                                        (result, element_state)
+                                    },
+                                )
                             })
                         },
                     )

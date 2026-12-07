@@ -1076,7 +1076,20 @@ mod tests {
         let hint = cx
             .debug_bounds("picker-escape-hint")
             .expect("and ends with an Esc hint");
-        assert_eq!(input.right() - hint.right(), px(16.));
+        assert_eq!(
+            input.right() - hint.right(),
+            workspace::MODAL_CLOSE_BUTTON_GUTTER,
+            "the row leaves the gutter free for the modal's close button"
+        );
+        let close = cx
+            .debug_bounds("modal-close-button")
+            .expect("the palette's modal has a close button");
+        assert!(
+            hint.right() < close.left(),
+            "the Esc hint ends at {:?}, under the close button starting at {:?}",
+            hint.right(),
+            close.left()
+        );
 
         let first = cx.debug_bounds("command-palette-row-0").expect("first row");
         let second = cx

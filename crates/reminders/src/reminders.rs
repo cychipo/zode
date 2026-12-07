@@ -5,15 +5,23 @@
 
 mod schedule;
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
+use anyhow::Context as _;
+use db::kvp::KeyValueStore;
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription, Task};
 use settings::{RegisterSetting, Settings, SettingsContent, SettingsStore};
+use util::ResultExt as _;
 
 pub use schedule::{
-    CLOCK_JUMP, FocusLengths, FocusPhase, FocusState, FocusTimer, HELD_POLL, MAX_WAIT,
-    ReminderKind, Schedule, ScheduleEvent, TICK,
+    CLOCK_JUMP, FocusLengths, FocusPhase, FocusSnapshot, FocusState, FocusTimer, HELD_POLL,
+    MAX_WAIT, ReminderKind, Schedule, ScheduleEvent, ScheduleSnapshot, TICK,
 };
+
+/// Where the schedule is kept between runs.
+const SNAPSHOT_KEY: &str = "reminders_schedule";
+/// Where a row that would not parse is kept, so the next write does not lose it.
+const UNREADABLE_KEY: &str = "reminders_schedule.unreadable";
 pub use settings::ReminderStyle;
 
 const MIN_MINUTES: u32 = 1;
@@ -99,6 +107,14 @@ pub struct Reminders {
     settings: Option<RemindersSettings>,
     /// The pending tick, and when it fires.
     ticking: Option<(Instant, Task<()>)>,
+    /// Whether what the last run kept has been read. Nothing is written
+    /// before then: an empty schedule written over it would lose it.
+    loaded: bool,
+    /// The read finished but the stored schedule was left untouched because
+    /// reminders were off; writing opens up once they are turned on.
+    /// Holds what was read, which may be nothing.
+    held_back: Option<Option<ScheduleSnapshot>>,
+    write: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -122,12 +138,112 @@ impl Reminders {
             schedule: Schedule::new(settings.focus, now),
             settings: None,
             ticking: None,
+            loaded: false,
+            held_back: None,
+            write: None,
             _subscriptions: vec![
                 cx.observe_global::<SettingsStore>(|this, cx| this.apply_settings(cx)),
+                // A running focus round is kept with the time it had left when
+                // the app closed, which only a write at quit knows.
+                cx.on_app_quit(|this, cx| {
+                    this.save(cx);
+                    this.write.take().unwrap_or_else(|| Task::ready(()))
+                }),
             ],
         };
         this.apply_settings(cx);
+        this.load(cx);
         this
+    }
+
+    /// Reads what the last run kept and picks the schedule up from there.
+    fn load(&mut self, cx: &mut Context<Self>) {
+        let kvp = KeyValueStore::global(cx);
+        cx.spawn(async move |this, cx| {
+            let stored = {
+                let kvp = kvp.clone();
+                cx.background_spawn(async move { kvp.read_kvp(SNAPSHOT_KEY) })
+                    .await
+            };
+            let raw = match stored.context("reading the reminders schedule") {
+                Ok(raw) => raw,
+                Err(error) => {
+                    // Nothing is known about the row, so any write could replace
+                    // a schedule that is still there.
+                    log::warn!("not saving reminders this session: {error:#}");
+                    return;
+                }
+            };
+            let snapshot =
+                match raw.map(|raw| (serde_json::from_str::<ScheduleSnapshot>(&raw), raw)) {
+                    Some((Ok(snapshot), _)) => Some(snapshot),
+                    Some((Err(error), raw)) => {
+                        log::warn!("moving the unreadable reminders schedule aside: {error:#}");
+                        let backed_up = kvp
+                            .write_kvp(UNREADABLE_KEY.to_string(), raw)
+                            .await
+                            .context("backing up the unreadable reminders schedule")
+                            .log_err()
+                            .is_some();
+                        if !backed_up {
+                            return;
+                        }
+                        None
+                    }
+                    None => None,
+                };
+            this.update(cx, |this, cx| {
+                if !this
+                    .settings
+                    .as_ref()
+                    .is_some_and(|settings| settings.enabled)
+                {
+                    this.held_back = Some(snapshot);
+                    return;
+                }
+                this.loaded = true;
+                if let Some(snapshot) = snapshot {
+                    this.restore(&snapshot, cx);
+                }
+                this.save(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn restore(&mut self, snapshot: &ScheduleSnapshot, cx: &mut Context<Self>) {
+        self.schedule
+            .restore(snapshot, Self::now(cx), SystemTime::now());
+        self.reschedule(cx);
+        cx.notify();
+    }
+
+    /// Writes the schedule as it is now. A write still waiting is replaced, so
+    /// the newest state is the one that lands.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if !self.loaded {
+            return;
+        }
+        let snapshot = self.schedule.snapshot(Self::now(cx), SystemTime::now());
+        let Some(value) = serde_json::to_string(&snapshot).log_err() else {
+            return;
+        };
+        let kvp = KeyValueStore::global(cx);
+        self.write = Some(cx.background_spawn(async move {
+            kvp.write_kvp(SNAPSHOT_KEY.to_string(), value)
+                .await
+                .context("writing the reminders schedule")
+                .log_err();
+        }));
+    }
+
+    /// After a change the user made: the schedule runs on from it and the next
+    /// run starts from it.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.reschedule(cx);
+        self.save(cx);
+        cx.notify();
     }
 
     pub fn settings(&self) -> Option<&RemindersSettings> {
@@ -152,9 +268,15 @@ impl Reminders {
             self.schedule.pause_reminders(None);
         }
         self.schedule.set_focus_lengths(settings.focus);
+        let enabled = settings.enabled;
         self.settings = Some(settings);
-        self.reschedule(cx);
-        cx.notify();
+        if enabled && let Some(snapshot) = self.held_back.take() {
+            self.loaded = true;
+            if let Some(snapshot) = snapshot {
+                self.restore(&snapshot, cx);
+            }
+        }
+        self.changed(cx);
     }
 
     /// Sleeps until the schedule next needs the clock, or stops when nothing
@@ -202,7 +324,11 @@ impl Reminders {
         let idle_pause = settings.idle_pause;
         let now = cx.background_executor().now();
         let idle_for = self.idle_for(cx);
-        for event in self.schedule.tick(now, idle_for, idle_pause) {
+        let events = self.schedule.tick(now, idle_for, idle_pause);
+        if !events.is_empty() {
+            self.save(cx);
+        }
+        for event in events {
             cx.emit(match event {
                 ScheduleEvent::Due(kind) => ReminderEvent::Due(kind),
                 ScheduleEvent::FocusPhaseChanged(phase) => ReminderEvent::FocusPhaseChanged(phase),
@@ -218,48 +344,49 @@ impl Reminders {
     /// Starts a focus round. Not announced: the user who started it knows.
     pub fn start_focus(&mut self, cx: &mut Context<Self>) {
         self.schedule.start_focus(Self::now(cx));
-        self.reschedule(cx);
-        cx.notify();
+        self.changed(cx);
     }
 
     pub fn pause_focus(&mut self, cx: &mut Context<Self>) {
         self.schedule.pause_focus(Self::now(cx));
-        self.reschedule(cx);
-        cx.notify();
+        self.changed(cx);
     }
 
     pub fn resume_focus(&mut self, cx: &mut Context<Self>) {
         self.schedule.resume_focus(Self::now(cx));
-        self.reschedule(cx);
-        cx.notify();
+        self.changed(cx);
     }
 
     /// Ends the current phase now. Not announced, like `start_focus`; only a
     /// phase that runs out on its own is.
     pub fn skip_focus_phase(&mut self, cx: &mut Context<Self>) {
         self.schedule.skip_focus_phase(Self::now(cx));
-        self.reschedule(cx);
-        cx.notify();
+        self.changed(cx);
+    }
+
+    /// Starts the focus timer over from a first focus round, running or
+    /// paused as it was.
+    pub fn reset_focus(&mut self, cx: &mut Context<Self>) {
+        self.schedule.reset_focus(Self::now(cx));
+        self.changed(cx);
     }
 
     pub fn stop_focus(&mut self, cx: &mut Context<Self>) {
         self.schedule.stop_focus();
-        self.reschedule(cx);
-        cx.notify();
+        self.changed(cx);
     }
 
-    /// Starts a reminder that is on; it first comes due one interval from now.
+    /// Starts a reminder that is on, or starts it over: it next comes due one
+    /// interval from now.
     pub fn start_reminder(&mut self, kind: ReminderKind, cx: &mut Context<Self>) {
         self.schedule.start_reminder(kind, Self::now(cx));
-        self.reschedule(cx);
-        cx.notify();
+        self.changed(cx);
     }
 
     /// Stops a reminder until it is started again.
     pub fn stop_reminder(&mut self, kind: ReminderKind, cx: &mut Context<Self>) {
         self.schedule.stop_reminder(kind);
-        self.reschedule(cx);
-        cx.notify();
+        self.changed(cx);
     }
 
     pub fn snooze(&mut self, kind: ReminderKind, cx: &mut Context<Self>) {
@@ -267,16 +394,14 @@ impl Reminders {
             return;
         };
         self.schedule.snooze(kind, snooze, Self::now(cx));
-        self.reschedule(cx);
-        cx.notify();
+        self.changed(cx);
     }
 
     /// Holds every periodic reminder for `duration`, or lifts the hold.
     pub fn pause_reminders(&mut self, duration: Option<Duration>, cx: &mut Context<Self>) {
         let until = duration.map(|duration| Self::now(cx) + duration);
         self.schedule.pause_reminders(until);
-        self.reschedule(cx);
-        cx.notify();
+        self.changed(cx);
     }
 }
 

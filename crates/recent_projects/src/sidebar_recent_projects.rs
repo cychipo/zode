@@ -154,6 +154,11 @@ impl PickerDelegate for SidebarRecentProjectsDelegate {
         "Search recent projects…".into()
     }
 
+    /// Always a popover, so no modal close button floats over the query row.
+    fn reserves_modal_close_button_gutter(&self) -> bool {
+        false
+    }
+
     fn render_editor(
         &self,
         editor: &Arc<dyn ErasedEditor>,

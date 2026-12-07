@@ -173,7 +173,11 @@ pub(crate) struct CreateWorktreeModal {
 }
 
 impl EventEmitter<DismissEvent> for CreateWorktreeModal {}
-impl ModalView for CreateWorktreeModal {}
+impl ModalView for CreateWorktreeModal {
+    fn has_own_close_button(&self) -> bool {
+        true
+    }
+}
 
 /// The name field, so that the form opens ready to be typed into: it is the
 /// one thing in it that takes text.

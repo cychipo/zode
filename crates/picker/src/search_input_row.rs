@@ -27,7 +27,8 @@ impl SearchInputRow {
             .gap(rems_from_px(10.))
             .debug_selector(|| "picker-editor-row".into())
             .h(rems_from_px(self.height.as_f32()))
-            .px(rems_from_px(self.side_padding.as_f32()))
+            .pl(rems_from_px(self.side_padding.as_f32()))
+            .pr(rems_from_px(workspace::MODAL_CLOSE_BUTTON_GUTTER.as_f32()))
             .child(
                 div().debug_selector(|| "picker-search-icon".into()).child(
                     Icon::new(IconName::MagnifyingGlass)

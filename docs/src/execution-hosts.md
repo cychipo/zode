@@ -44,7 +44,14 @@ no further permission.
 
 ## Run a task on B
 
-Give the task an `executor`: the name B has on your account.
+The quickest way needs no settings: open the task picker (**Spawn Task**, or
+`task: spawn` in the command palette), choose B in the **Run on** menu at its
+bottom, then pick the task. The menu lists the Zodes you are paired with, and
+offers **This Machine** and **As Set in the Task**, the default. Zode keeps the
+choice for the next tasks you run until you quit, and shows it in the menu.
+
+To have a task always run on B, give it an `executor`: the name B has on your
+account.
 
 ```json [tasks]
 [
@@ -70,9 +77,10 @@ Paths B prints, such as compiler errors, open the file here when you Cmd-click
 
 ## Open a terminal on B
 
-In the terminal panel, click **+** and choose **New Terminal on _name_**. The
-terminal opens in B's copy of the project. The list shows the Zodes you are
-paired with; it is read again each time the menu opens.
+In the terminal panel, click **+** and choose **New Terminal on _name_**, or
+right-click inside a terminal and choose it there. The terminal opens in B's
+copy of the project. The list shows the Zodes you are paired with; it is read
+again each time a menu opens, and fills in as soon as the answer arrives.
 
 ## Run a language server on B
 

@@ -353,16 +353,23 @@ impl RelayDevices {
                     .spacing(ListItemSpacing::Sparse)
                     .selectable(false)
                     .child(
-                        v_flex().child(Label::new(agent.label).truncate()).child(
-                            Label::new(format!(
-                                "{} · {}",
-                                agent.name,
-                                agent_status_label(agent.status)
-                            ))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .truncate(),
-                        ),
+                        // Sized by the row, not by its labels: truncating labels
+                        // measure nothing, so a column sized by them shrinks to
+                        // an ellipsis.
+                        v_flex()
+                            .w_full()
+                            .debug_selector(|| "relay-agent-text".into())
+                            .child(Label::new(agent.label).truncate())
+                            .child(
+                                Label::new(format!(
+                                    "{} · {}",
+                                    agent.name,
+                                    agent_status_label(agent.status)
+                                ))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate(),
+                            ),
                     )
                     .end_slot(
                         Button::new(SharedString::from(format!("agent-{}", agent.id)), "Open")
@@ -914,6 +921,60 @@ mod tests {
             "forty terminals must fill the list's bound of {bound:?} and scroll past it, got a \
              list {:?} tall",
             list.size.height
+        );
+    }
+
+    #[gpui::test]
+    async fn an_agents_name_and_status_get_the_rows_width(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            workspace::AppState::test(cx);
+        });
+        let (host, _initiator) = relay_with_host(cx);
+        let (view, cx) =
+            cx.add_window_view(|_window, cx| RelayDevices::new(WeakEntity::new_invalid(), cx));
+        let _session = pair_and_connect(&view, &host, cx);
+
+        let session_id = host_session_id(&host, cx);
+        let terminals = vec![remote_relay_protocol::TerminalSummary {
+            id: "terminal-1".into(),
+            title: "Claude Code".into(),
+            columns: 80,
+            rows: 24,
+        }];
+        let agents = vec![remote_relay_protocol::AgentSummary {
+            id: "terminal-1".into(),
+            name: "Claude".into(),
+            status: AgentStatus::Working,
+            title: Some("Fix the build".into()),
+            session_id: None,
+            agent: Some("claude".into()),
+        }];
+        host.update(cx, |host, cx| {
+            host.send_control(session_id, &Control::TerminalList { terminals }, cx);
+            host.send_control(session_id, &Control::AgentList { agents }, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let text = cx
+            .debug_bounds("relay-agent-text")
+            .expect("the agent row must be drawn");
+        assert!(
+            text.size.width > gpui::px(100.),
+            "the agent's name and status were squeezed to {:?}, too narrow for anything \
+             but an ellipsis",
+            text.size.width
+        );
+        let list = cx
+            .debug_bounds("relay-session-items")
+            .expect("the agents and terminals must be drawn");
+        assert!(
+            list.right() - text.right() > gpui::px(30.),
+            "the name must leave the row room for its Open button, ending at {:?} in a list \
+             ending at {:?}",
+            text.right(),
+            list.right()
         );
     }
 

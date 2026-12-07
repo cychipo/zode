@@ -38,6 +38,10 @@ impl ModalView for DisconnectedOverlay {
     fn fade_out_background(&self) -> bool {
         true
     }
+
+    fn has_own_close_button(&self) -> bool {
+        true
+    }
 }
 
 impl DisconnectedOverlay {

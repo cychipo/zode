@@ -1300,3 +1300,34 @@ async fn a_page_is_shown_hidden_and_inspected_while_the_app_is_free(cx: &mut Tes
         "the tools were opened or closed inside an update"
     );
 }
+
+#[gpui::test]
+async fn a_page_stays_on_screen_when_its_pane_is_zoomed(cx: &mut TestAppContext) {
+    init_test(cx, false);
+    let (workspace, cx) = test_workspace(cx).await;
+    let view = add_tab(&workspace, "https://example.com", cx);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(
+        view.read_with(cx, |view, _| view.shows_page()),
+        "the page shows before the pane is zoomed"
+    );
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.active_pane().update(cx, |pane, cx| {
+            pane.toggle_zoom(&workspace::ToggleZoom, window, cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+
+    assert!(
+        workspace.read_with(cx, |workspace, _| workspace.zoomed_item().is_some()),
+        "the pane is zoomed"
+    );
+    assert!(
+        view.read_with(cx, |view, _| view.shows_page()),
+        "nothing should cover the page of a zoomed pane"
+    );
+}

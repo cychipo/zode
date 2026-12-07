@@ -216,6 +216,10 @@ impl ParentElement for ModalHeader {
     }
 }
 
+/// Space a modal leaves free at the right of its top row, where the workspace
+/// floats a close button over modals that draw none of their own.
+pub const MODAL_CLOSE_BUTTON_GUTTER: Pixels = px(40.);
+
 impl RenderOnce for ModalHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut children = self.children;
@@ -237,6 +241,11 @@ impl RenderOnce for ModalHeader {
             .justify_between()
             .w_full()
             .px(rems_from_px(overlay::MODAL_HEADER_PADDING_X))
+            // A header without its own dismiss button is a modal's top row, under
+            // the close button the workspace floats there.
+            .when(!self.show_dismiss_button, |this| {
+                this.pr(rems_from_px(MODAL_CLOSE_BUTTON_GUTTER.as_f32()))
+            })
             .pt(rems_from_px(overlay::MODAL_HEADER_PADDING_TOP))
             .pb(DynamicSpacing::Base04.rems(cx))
             .gap(DynamicSpacing::Base08.rems(cx))

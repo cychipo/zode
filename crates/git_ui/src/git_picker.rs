@@ -116,6 +116,7 @@ impl GitPicker {
             });
 
             self._subscriptions.push(subscription);
+            self.dismiss_popover_when_focus_leaves(&branch_list.focus_handle(cx), window, cx);
             self.branch_list = Some(branch_list);
         }
         self.branch_list.clone().unwrap()
@@ -146,9 +147,33 @@ impl GitPicker {
             });
 
             self._subscriptions.push(subscription);
+            self.dismiss_popover_when_focus_leaves(&stash_list.focus_handle(cx), window, cx);
             self.stash_list = Some(stash_list);
         }
         self.stash_list.clone().unwrap()
+    }
+
+    /// A popover closes once focus leaves it, though not when it only moves to
+    /// the other tab's list, nor on a click on empty space that leaves focus
+    /// where it was.
+    fn dismiss_popover_when_focus_leaves(
+        &mut self,
+        list_focus_handle: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.popover_style {
+            return;
+        }
+        self._subscriptions.push(cx.on_focus_out(
+            list_focus_handle,
+            window,
+            |this, _, window, cx| {
+                if !this.focus_handle(cx).contains_focused(window, cx) {
+                    cx.emit(DismissEvent);
+                }
+            },
+        ));
     }
 
     fn activate_next_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -363,11 +388,6 @@ impl Render for GitPicker {
             .w(self.width)
             .elevation_3(cx)
             .overflow_hidden()
-            .when(self.popover_style, |el| {
-                el.on_mouse_down_out(cx.listener(|_, _, _, cx| {
-                    cx.emit(DismissEvent);
-                }))
-            })
             .key_context({
                 let mut key_context = KeyContext::new_with_defaults();
                 key_context.add("Pane");

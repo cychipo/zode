@@ -83,7 +83,13 @@ impl Focusable for LineEndingSelector {
 }
 
 impl EventEmitter<DismissEvent> for LineEndingSelector {}
-impl ModalView for LineEndingSelector {}
+impl ModalView for LineEndingSelector {
+    /// Its picker has no query row, so the modal close button would sit on the
+    /// first line ending.
+    fn has_own_close_button(&self) -> bool {
+        true
+    }
+}
 
 struct LineEndingSelectorDelegate {
     line_ending_selector: WeakEntity<LineEndingSelector>,
