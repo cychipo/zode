@@ -13,11 +13,12 @@
 //! drags, and the Split menu, which has no other natural home.
 
 use gpui::{
-    Anchor, Bounds, ClickEvent, DragMoveEvent, MouseButton, MouseDownEvent, Pixels, Point, Size,
-    WeakEntity, px,
+    Anchor, Bounds, ClickEvent, DragMoveEvent, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
+    Size, WeakEntity, px,
 };
+use ui::design_metrics::{floating_window as metrics, overlay};
 use ui::prelude::*;
-use ui::{ContextMenu, ContextMenuEntry, ListItem, ListItemSpacing, PopoverMenu, Tab, Tooltip};
+use ui::{ContextMenu, ContextMenuEntry, OverlayShadow, PopoverMenu, Tooltip};
 use workspace::{
     ActivatePaneDown, ActivatePaneLeft, ActivatePaneRight, ActivatePaneUp, ActivePaneDecorator,
     MovePaneDown, MovePaneLeft, MovePaneRight, MovePaneUp, SplitDirection, SwapPaneDown,
@@ -94,6 +95,60 @@ pub(crate) fn tab_bar_split_button(this: WeakEntity<FloatingPane>) -> AnyElement
 /// Wide enough to hit without aiming, narrow enough that the tab bar and the
 /// terminal underneath keep their own clicks.
 const GRIP: Pixels = px(6.);
+
+/// How thick the four edge strips are, corners excluded.
+///
+/// Thinner than a corner on purpose: a scrollbar in a pane that reaches the
+/// window's edge sits 4px in, and a strip that wide pulled the window's size
+/// instead of the thumb.
+const EDGE_GRIP: Pixels = px(3.);
+
+/// A floor on a launcher tile's width; the window's width decides how many
+/// columns of at least this fit, so a wider window gains columns rather than
+/// wider tiles.
+const TILE_MIN_WIDTH: Pixels = px(132.);
+const TILE_HEIGHT: Pixels = px(76.);
+const TILE_GAP: Pixels = px(8.);
+const LAUNCHER_PADDING: Pixels = px(16.);
+
+/// How many launcher columns fit across a body this wide.
+///
+/// Never zero -- a window narrower than one tile still shows them, one a row --
+/// and never more than there are entries, which would stretch nothing and
+/// leave the row's end empty.
+pub(crate) fn launcher_columns(body_width: Pixels, entries: usize) -> u16 {
+    let inner = body_width - LAUNCHER_PADDING * 2. + TILE_GAP;
+    let fits = (inner / (TILE_MIN_WIDTH + TILE_GAP)).floor();
+    let fits = if fits.is_finite() && fits >= 1. {
+        fits as usize
+    } else {
+        1
+    };
+    let columns = fits.min(entries).max(1);
+    u16::try_from(columns).unwrap_or(u16::MAX)
+}
+
+/// What the window's frame is painted with: the editor fill behind the panes, the
+/// control border around it, and the panel fill of the strip that moves it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FrameColors {
+    frame: Hsla,
+    border: Hsla,
+    title_bar: Hsla,
+    title_bar_border: Hsla,
+}
+
+impl FrameColors {
+    fn resolve(cx: &App) -> Self {
+        let colors = cx.theme().colors();
+        Self {
+            frame: colors.editor_background,
+            border: colors.border_selected,
+            title_bar: colors.panel_background,
+            title_bar_border: colors.border,
+        }
+    }
+}
 
 impl Render for FloatingPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -228,7 +283,7 @@ impl FloatingPane {
     }
 
     fn render_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors();
+        let colors = FrameColors::resolve(cx);
         // Laid out from the container, which is only known while painting. The
         // element is positioned by its stored offset and clamped by `canvas`
         // measurement on the next frame; until one has happened it takes the
@@ -260,12 +315,16 @@ impl FloatingPane {
             .h(placement.size.height)
             .flex()
             .flex_col()
-            .when(!self.maximized, |window| window.rounded_xl())
+            .when(!self.maximized, |window| {
+                window.rounded(px(metrics::RADIUS))
+            })
             .overflow_hidden()
-            .bg(colors.elevated_surface_background)
+            .bg(colors.frame)
             .border_1()
             .border_color(colors.border)
-            .when(!self.maximized, |window| window.shadow_xl())
+            .when(!self.maximized, |window| {
+                window.shadow(OverlayShadow::Modal.shadows(cx))
+            })
             // Re-handles the workspace's own pane-navigation actions here,
             // the same way `terminal_panel` does inside the dock: GPUI
             // dispatches from the focused element outward, so these only run
@@ -321,7 +380,8 @@ impl FloatingPane {
                     // terminal decided for somebody what they came for, and a
                     // blank rectangle would have told them nothing.
                     .child(if self.is_empty(cx) {
-                        self.render_empty_state(cx)
+                        // Less the frame's one-pixel border on either side.
+                        self.render_empty_state(placement.size.width - px(2.), cx)
                     } else if let Some(zoomed) = zoomed {
                         // `PaneGroup::render` draws whichever pane matches its
                         // `zoomed` argument as an empty `div` -- the workspace
@@ -365,7 +425,7 @@ impl FloatingPane {
         // An empty window shows the same list as its body, and has no tab bar.
         let needs_plus = !workspace::tab_bar_buttons_shown(cx) && !self.is_empty(cx);
         let maximized = self.maximized;
-        let colors = cx.theme().colors();
+        let colors = FrameColors::resolve(cx);
         let status = cx.theme().status();
         let title: SharedString = self
             .active_pane
@@ -377,12 +437,13 @@ impl FloatingPane {
 
         h_flex()
             .id("floating-pane-title")
-            .h(Tab::container_height(cx))
+            .debug_selector(|| "floating-pane-title".into())
+            .h(px(metrics::TITLE_HEIGHT))
             .flex_none()
             .px_3()
-            .bg(colors.tab_bar_background)
+            .bg(colors.title_bar)
             .border_b_1()
-            .border_color(colors.border)
+            .border_color(colors.title_bar_border)
             // Filling the layer, it has nowhere to be moved to.
             .when(!maximized, |title_bar| {
                 title_bar
@@ -402,7 +463,7 @@ impl FloatingPane {
                     .group(WINDOW_CONTROLS)
                     .w(side_width)
                     .flex_none()
-                    .gap_2()
+                    .gap(px(metrics::DOT_GAP))
                     // Red and yellow, and the difference between them is the
                     // whole reason both exist: one ends everything the window
                     // holds, the other hides it and leaves everything running.
@@ -503,10 +564,10 @@ impl FloatingPane {
             .map(|handle| match grip {
                 // Edges span the side they sit on, inset by the corner squares
                 // so the corner keeps its own reach.
-                Grip::North => handle.top_0().left(GRIP).right(GRIP).h(GRIP),
-                Grip::South => handle.bottom_0().left(GRIP).right(GRIP).h(GRIP),
-                Grip::West => handle.left_0().top(GRIP).bottom(GRIP).w(GRIP),
-                Grip::East => handle.right_0().top(GRIP).bottom(GRIP).w(GRIP),
+                Grip::North => handle.top_0().left(GRIP).right(GRIP).h(EDGE_GRIP),
+                Grip::South => handle.bottom_0().left(GRIP).right(GRIP).h(EDGE_GRIP),
+                Grip::West => handle.left_0().top(GRIP).bottom(GRIP).w(EDGE_GRIP),
+                Grip::East => handle.right_0().top(GRIP).bottom(GRIP).w(EDGE_GRIP),
                 Grip::NorthWest => handle.top_0().left_0().size(GRIP),
                 Grip::NorthEast => handle.top_0().right_0().size(GRIP),
                 Grip::SouthWest => handle.bottom_0().left_0().size(GRIP),
@@ -539,41 +600,69 @@ impl FloatingPane {
             .into_any_element()
     }
 
-    /// The same list, laid out as the window's body.
+    /// The same list, laid out as the window's body: a grid of tiles.
     ///
     /// This is what a freshly opened window shows. Opening straight onto a
     /// terminal would decide for somebody what they came for; a blank rectangle
-    /// would tell them nothing.
-    fn render_empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// would tell them nothing. A grid rather than one entry per row, which
+    /// left most of a window's width empty and pushed half the list out of
+    /// sight.
+    fn render_empty_state(&self, body_width: Pixels, cx: &mut Context<Self>) -> AnyElement {
+        let entries = Entry::all();
+        let colors = cx.theme().colors();
+        let (tile_fill, tile_border) = (colors.panel_background, colors.border);
+        let (hover_fill, hover_border) = (colors.element_hover, colors.border_variant);
+        let label_color = Color::Custom(ui::brand_text_secondary(cx));
         v_flex()
+            .id("floating-pane-empty-scroll")
             .size_full()
-            .items_center()
-            .justify_center()
-            .p_4()
+            // Not `justify_center`: centred content taller than the window
+            // overflows both ends and the top rows could not be scrolled to. The
+            // auto margin below centres the grid while it fits and pins it to the
+            // top once it does not.
+            .overflow_y_scroll()
+            .p(LAUNCHER_PADDING)
             .debug_selector(|| "floating-pane-empty".into())
             .child(
-                v_flex()
-                    .w(rems(20.))
-                    .children(Entry::all().iter().map(|entry| {
+                div()
+                    .my_auto()
+                    .w_full()
+                    .grid()
+                    .grid_cols(launcher_columns(body_width, entries.len()))
+                    .gap(TILE_GAP)
+                    .children(entries.iter().map(|entry| {
                         let entry = *entry;
-                        div()
+                        v_flex()
+                            .id(entry.id())
                             .debug_selector(move || format!("floating-pane-entry-{}", entry.id()))
+                            .h(TILE_HEIGHT)
+                            .min_w_0()
+                            .px_2()
+                            .gap_2()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(overlay::SURFACE_RADIUS))
+                            .bg(tile_fill)
+                            .border_1()
+                            .border_color(tile_border)
+                            .cursor_pointer()
+                            .hover(move |tile| tile.bg(hover_fill).border_color(hover_border))
                             .child(
-                                ListItem::new(entry.id())
-                                    .inset(true)
-                                    .spacing(ListItemSpacing::Dense)
-                                    .start_slot(
-                                        Icon::new(entry.icon())
-                                            .size(IconSize::Small)
-                                            .color(Color::Muted),
-                                    )
-                                    .child(Label::new(entry.label()).truncate())
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            entry.run(this, window, cx)
-                                        },
-                                    )),
+                                Icon::new(entry.icon())
+                                    .size(IconSize::Medium)
+                                    .color(Color::Muted),
                             )
+                            .child(
+                                div().w_full().text_center().child(
+                                    Label::new(entry.label())
+                                        .size(LabelSize::Small)
+                                        .color(label_color)
+                                        .truncate(),
+                                ),
+                            )
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                entry.run(this, window, cx)
+                            }))
                     })),
             )
             .into_any_element()
@@ -622,9 +711,13 @@ impl FloatingPane {
         let colors = cx.theme().colors();
         div()
             .absolute()
+            .debug_selector(|| "floating-pane-launcher".into())
             .right(px(16.))
             .bottom(px(16.))
             .occlude()
+            // The corner is often a browser page's: anything drawn over a page
+            // hides the whole page, so the button goes under it instead.
+            .yield_to_native_views()
             .rounded_full()
             .bg(colors.elevated_surface_background)
             .border_1()
@@ -657,3 +750,62 @@ impl FloatingPane {
 /// The group the three window controls share, so hovering any one of them
 /// shows the glyph in all three -- the way a macOS window does.
 const WINDOW_CONTROLS: &str = "floating-pane-window-controls";
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui::TestAppContext;
+    use theme::{Appearance, DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, GlobalTheme, ThemeRegistry};
+
+    use super::*;
+
+    #[test]
+    fn the_launcher_gains_columns_with_width_and_never_drops_to_none() {
+        let entries = 17;
+        // The opening window, 720 wide less its border.
+        assert_eq!(launcher_columns(px(718.), entries), 4);
+        assert_eq!(launcher_columns(px(1278.), entries), 8);
+        // The smallest window the grips allow.
+        assert_eq!(launcher_columns(px(318.), entries), 2);
+        assert_eq!(launcher_columns(px(100.), entries), 1);
+        assert_eq!(launcher_columns(px(0.), entries), 1);
+        assert_eq!(
+            launcher_columns(px(1278.), 3),
+            3,
+            "no more columns than there are tiles"
+        );
+        assert_eq!(launcher_columns(px(1278.), 0), 1);
+    }
+
+    #[gpui::test]
+    fn the_frame_is_the_editor_fill_in_a_control_border_over_a_panel_title_strip(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            for (appearance, name) in [
+                (Appearance::Dark, DEFAULT_DARK_THEME),
+                (Appearance::Light, DEFAULT_LIGHT_THEME),
+            ] {
+                let theme = ThemeRegistry::global(cx)
+                    .get(name)
+                    .expect("the base themes are registered");
+                GlobalTheme::update_theme(cx, Arc::new((*theme).clone()));
+                let colors = cx.theme().colors().clone();
+                assert_eq!(
+                    FrameColors::resolve(cx),
+                    FrameColors {
+                        frame: colors.editor_background,
+                        border: colors.border_selected,
+                        title_bar: colors.panel_background,
+                        title_bar_border: colors.border,
+                    },
+                    "{appearance:?}"
+                );
+            }
+        });
+    }
+}

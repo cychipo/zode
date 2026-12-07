@@ -826,3 +826,40 @@ async fn flipping_cursor_position_button_with_no_specs_registered_leaves_the_ite
         );
     });
 }
+
+/// The ContextMenus board draws the status-bar menu with 28px rows, a check
+/// column every row keeps whether or not it is ticked, and a 220px floor.
+#[gpui::test]
+async fn the_status_bar_menu_keeps_a_check_column_and_a_220_floor(cx: &mut TestAppContext) {
+    use gpui::{AvailableSpace, ParentElement as _, point, px, size};
+
+    init_test(cx);
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(16.0.into());
+            });
+        })
+    });
+    let cx = cx.add_empty_window();
+    let spec = cursor_position_spec(0);
+    let menu = cx.update(|window, cx| build_item_menu(&[spec])(window, cx));
+    cx.draw(
+        point(px(0.), px(0.)),
+        size(
+            AvailableSpace::Definite(px(900.)),
+            AvailableSpace::Definite(px(900.)),
+        ),
+        |_, _| ui::h_flex().child(menu),
+    );
+
+    let row = cx
+        .debug_bounds("MENU_ROW-Cursor Position")
+        .expect("the row is drawn");
+    assert_eq!(row.size.height, px(28.));
+    assert!(row.size.width >= px(220. - 12.), "{:?}", row.size.width);
+    let label = cx
+        .debug_bounds("MENU_LABEL-Cursor Position")
+        .expect("its label is drawn");
+    assert_eq!(label.origin.x - row.origin.x, px(24.));
+}

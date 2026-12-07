@@ -24,12 +24,12 @@ Trong cửa sổ WSL, SSH hoặc dev container, chỉ báo hiện mức dùng c�
 Bấm trái vào chỉ báo sẽ mở một bảng. Bảng đóng ngay khi bạn bấm ra ngoài.
 
 - Một tiêu đề ghi "Usage", một nhãn phạm vi (`all agents`, `Claude only`, `Codex only` hoặc `none on the bar`, tuỳ agent nào đang bật), và một biểu tượng làm mới đọc lại cả hai agent ngay lập tức.
-- Một nút chuyển **Detailed** / **Compact**. Nút này ghi setting `agent_usage_display` — chính setting mô tả trong [Cài đặt thanh trạng thái](./visual-customization.md#status-bar) — nên lựa chọn được giữ qua các lần khởi động lại thay vì trở về như cũ khi bảng đóng.
-- Một dòng cho mỗi agent: biểu tượng, tên, trạng thái một dòng (đồng hồ đếm ngược tới cửa sổ sắp hết nhất, hoặc lý do không có gì để hiện), và một thanh phần trăm gọn cho mỗi cửa sổ hạn mức.
+- Một nút chuyển **Detailed** / **Compact**. Nút này ghi setting `agent_usage_display` — chính setting mô tả trong [Cài đặt thanh trạng thái](./visual-customization.md#status-bar) — nên lựa chọn được giữ qua các lần khởi động lại, và nó đổi cả các thẻ trong bảng lẫn thanh trạng thái.
+- Một thẻ cho mỗi agent: biểu tượng, tên và trạng thái một dòng (đồng hồ đếm ngược tới cửa sổ sắp hết nhất, hoặc lý do không có gì để hiện). Ở **Detailed**, mỗi cửa sổ hạn mức có một hàng riêng: tên, phần trăm chính xác, một thanh rộng hết thẻ và thời điểm đặt lại **tuyệt đối** theo múi giờ của bạn. Ở **Compact**, thẻ chỉ còn một dòng như `5h 3%  wk 41%`. Agent không có gì để báo thì nói lý do, kèm "No windows reported."
 
-Bấm mũi tên của một dòng để mở rộng ngay tại chỗ. Dòng mở rộng hiện, cho từng cửa sổ, tên đầy đủ, phần trăm chính xác và thời điểm đặt lại **tuyệt đối** theo múi giờ của bạn — dòng thu gọn hiện đồng hồ đếm ngược, dễ đọc thoáng qua nhưng không đối chiếu được với đồng hồ.
+Bấm mũi tên của một thẻ để thu thẻ về còn dòng tiêu đề, bấm lần nữa để mở lại.
 
-Mở bảng, mở rộng một dòng và chuyển Detailed/Compact đều chỉ đọc trạng thái có sẵn hoặc ghi một setting — không cái nào gửi request mạng.
+Mở bảng, thu gọn một thẻ và chuyển Detailed/Compact đều chỉ đọc trạng thái có sẵn hoặc ghi một setting — không cái nào gửi request mạng.
 
 ## Menu bấm phải
 

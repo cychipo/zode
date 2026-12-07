@@ -189,7 +189,6 @@ members = [
     "crates/theme_extension",
     "crates/theme_settings",
     "crates/theme_importer",
-    "crates/theme_selector",
     "crates/time_format",
     "crates/title_bar",
     "crates/toolchain_selector",
@@ -436,7 +435,6 @@ text = { path = "crates/text" }
 theme = { path = "crates/theme" }
 theme_extension = { path = "crates/theme_extension" }
 theme_settings = { path = "crates/theme_settings" }
-theme_selector = { path = "crates/theme_selector" }
 time_format = { path = "crates/time_format" }
 platform_title_bar = { path = "crates/platform_title_bar" }
 title_bar = { path = "crates/title_bar" }
@@ -957,7 +955,6 @@ session = { codegen-units = 1 }
 snippet = { codegen-units = 1 }
 snippets_ui = { codegen-units = 1 }
 telemetry_events = { codegen-units = 1 }
-theme_selector = { codegen-units = 1 }
 time_format = { codegen-units = 1 }
 ui_input = { codegen-units = 1 }
 zode_actions = { codegen-units = 1 }

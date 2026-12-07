@@ -56,6 +56,10 @@ impl FontPickerDelegate {
 impl PickerDelegate for FontPickerDelegate {
     type ListItem = AnyElement;
 
+    fn reserves_modal_close_button_gutter(&self) -> bool {
+        false
+    }
+
     fn match_count(&self) -> usize {
         self.filtered_fonts.len()
     }

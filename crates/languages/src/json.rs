@@ -215,9 +215,11 @@ impl LspInstaller for JsonLspAdapter {
         let latest_version = latest_version.to_string();
 
         self.node
-            .npm_install_packages(
+            .npm_install_package_providing(
                 &container_dir,
-                &[(Self::PACKAGE_NAME, latest_version.as_str())],
+                Self::PACKAGE_NAME,
+                &latest_version,
+                &server_path,
             )
             .await?;
 
@@ -395,9 +397,185 @@ async fn get_cached_server_binary(
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        cell::Cell,
+        path::{Path, PathBuf},
+        rc::Rc,
+        sync::Arc,
+    };
+
+    use fs::{FakeFs, Fs, RemoveOptions};
+    use gpui::TestAppContext;
+    use node_runtime::{install_npm_package_providing, npm_package_directory};
     use serde_json::json;
 
-    use super::json_schema_proxy_settings;
+    use super::{JsonLspAdapter, SERVER_PATH, json_schema_proxy_settings};
+
+    const CONTAINER_DIR: &str = "/languages/json-language-server";
+
+    /// The install the issue found: npm's files and the package's folder are
+    /// there, the server script is not.
+    async fn incomplete_install(cx: &mut TestAppContext) -> Arc<FakeFs> {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            CONTAINER_DIR,
+            json!({
+                "package.json": "{}",
+                "package-lock.json": "{}",
+                "node_modules": {
+                    ".package-lock.json": "{}",
+                    "jsonc-parser": { "package.json": "{}" },
+                    "vscode-langservers-extracted": {
+                        "package.json": "{}",
+                        "lib": { "json-language-server": { "node": { "main.js": "" } } },
+                    },
+                },
+            }),
+        )
+        .await;
+        fs
+    }
+
+    async fn exists(fs: &Arc<FakeFs>, path: impl AsRef<Path>) -> bool {
+        fs.metadata(path.as_ref()).await.ok().flatten().is_some()
+    }
+
+    /// Installs the way npm does when its record says the package is there:
+    /// it extracts the package only when the package's folder is missing.
+    async fn install(
+        fs: Arc<FakeFs>,
+        package_directory: PathBuf,
+        server_path: PathBuf,
+        installs: Rc<Cell<usize>>,
+    ) -> anyhow::Result<()> {
+        installs.set(installs.get() + 1);
+        if !exists(&fs, &package_directory).await {
+            insert_server(&fs, &server_path).await?;
+        }
+        Ok(())
+    }
+
+    async fn insert_server(fs: &Arc<FakeFs>, server_path: &Path) -> anyhow::Result<()> {
+        if let Some(bin_directory) = server_path.parent() {
+            fs.create_dir(bin_directory).await?;
+        }
+        fs.insert_file(server_path, b"#!/usr/bin/env node".to_vec())
+            .await;
+        Ok(())
+    }
+
+    async fn install_json_server<InstallFuture>(
+        fs: &Arc<FakeFs>,
+        install_once: impl FnOnce() -> InstallFuture,
+    ) -> anyhow::Result<()>
+    where
+        InstallFuture: Future<Output = anyhow::Result<()>>,
+    {
+        let container_dir = Path::new(CONTAINER_DIR);
+        let package_directory = npm_package_directory(container_dir, JsonLspAdapter::PACKAGE_NAME)
+            .expect("a valid package name");
+        install_npm_package_providing(
+            &container_dir.join(SERVER_PATH),
+            &package_directory,
+            install_once,
+            |path| {
+                let fs = fs.clone();
+                async move { exists(&fs, path).await }
+            },
+            |path| {
+                let fs = fs.clone();
+                async move {
+                    fs.remove_dir(
+                        &path,
+                        RemoveOptions {
+                            recursive: true,
+                            ignore_if_not_exists: false,
+                        },
+                    )
+                    .await
+                }
+            },
+        )
+        .await
+    }
+
+    #[gpui::test]
+    async fn an_install_left_without_its_server_is_removed_and_installed_again(
+        cx: &mut TestAppContext,
+    ) {
+        let fs = incomplete_install(cx).await;
+        let container_dir = Path::new(CONTAINER_DIR);
+        let server_path = container_dir.join(SERVER_PATH);
+        let package_directory = container_dir.join("node_modules/vscode-langservers-extracted");
+        let installs = Rc::new(Cell::new(0));
+
+        install_json_server(&fs, {
+            let fs = fs.clone();
+            let installs = installs.clone();
+            let server_path = server_path.clone();
+            async move || install(fs, package_directory, server_path, installs).await
+        })
+        .await
+        .expect("the repaired install provides the server");
+
+        assert_eq!(installs.get(), 1);
+        assert!(exists(&fs, &server_path).await, "the server was installed");
+        for kept in [
+            "package.json",
+            "package-lock.json",
+            "node_modules/.package-lock.json",
+            "node_modules/jsonc-parser/package.json",
+        ] {
+            assert!(
+                exists(&fs, container_dir.join(kept)).await,
+                "only the broken package is removed, {kept} stays"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn an_install_that_still_has_no_server_fails(cx: &mut TestAppContext) {
+        let fs = incomplete_install(cx).await;
+
+        let error = install_json_server(&fs, async || anyhow::Ok(()))
+            .await
+            .expect_err("an install without the server must not count as done");
+
+        assert!(
+            format!("{error:#}").contains("vscode-json-language-server"),
+            "the error names the missing server: {error:#}"
+        );
+        assert!(
+            exists(
+                &fs,
+                Path::new(CONTAINER_DIR).join("node_modules/jsonc-parser")
+            )
+            .await,
+            "other packages stay"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_complete_install_is_left_in_place(cx: &mut TestAppContext) {
+        let fs = incomplete_install(cx).await;
+        let server_path = Path::new(CONTAINER_DIR).join(SERVER_PATH);
+        insert_server(&fs, &server_path)
+            .await
+            .expect("the server is put in place");
+        let main_script = Path::new(CONTAINER_DIR).join(
+            "node_modules/vscode-langservers-extracted/lib/json-language-server/node/main.js",
+        );
+
+        install_json_server(&fs, async || anyhow::Ok(()))
+            .await
+            .expect("a complete install provides the server");
+
+        assert!(exists(&fs, &server_path).await);
+        assert!(
+            exists(&fs, &main_script).await,
+            "a complete package is not removed"
+        );
+    }
 
     #[test]
     fn test_json_schema_proxy_settings_includes_proxy() {

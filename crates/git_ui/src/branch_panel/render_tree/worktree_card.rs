@@ -9,7 +9,10 @@ use std::sync::Arc;
 use git::repository::Worktree as GitWorktree;
 use gpui::{AnyElement, ClickEvent};
 use project::git_store::RepositoryId;
-use ui::{Chip, CommonAnimationExt as _, Indicator, Tooltip, prelude::*};
+use ui::{
+    Chip, CommonAnimationExt as _, Indicator, Tooltip, brand_border_hover, brand_raised_highlight,
+    design_metrics::worktree_card as metrics, inset_top_highlight, prelude::*,
+};
 
 use crate::branch_panel::panel::BranchPanel;
 use crate::branch_panel::tree::{AgentEntry, TreeRow, worktree_label};
@@ -34,6 +37,31 @@ impl Render for DragPreview {
             .border_1()
             .border_color(cx.theme().colors().border_focused)
             .child(Label::new(self.0.clone()).size(LabelSize::Small))
+    }
+}
+
+/// The fill and outline of a checkout's card: the one this window is in is raised under the strong
+/// border, the others sit on the editor fill under the ordinary one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CardColors {
+    background: gpui::Hsla,
+    border: gpui::Hsla,
+}
+
+impl CardColors {
+    fn resolve(is_current: bool, cx: &App) -> Self {
+        let colors = cx.theme().colors();
+        if is_current {
+            Self {
+                background: colors.element_background,
+                border: colors.border_focused,
+            }
+        } else {
+            Self {
+                background: colors.editor_background,
+                border: colors.border,
+            }
+        }
     }
 }
 
@@ -66,18 +94,9 @@ impl BranchPanel {
         let drop_path = worktree.path.clone();
         let drag_label = label.clone();
 
-        let colors = cx.theme().colors();
-        let background = if is_current {
-            colors.element_selected
-        } else {
-            colors.elevated_surface_background
-        };
-        let border = if is_current {
-            colors.border_focused
-        } else {
-            colors.border_variant
-        };
-        let hover = colors.element_hover;
+        let CardColors { background, border } = CardColors::resolve(is_current, cx);
+        let hover_border = brand_border_hover(cx);
+        let highlight = brand_raised_highlight(cx);
         let tooltip = path.clone();
 
         // Wrapped rather than given margins directly: the card has to be
@@ -90,33 +109,47 @@ impl BranchPanel {
             .child(
                 v_flex()
                     .id(("worktree", ix))
+                    .debug_selector(|| "worktree-card".into())
+                    .relative()
                     .w_full()
-                    .px_2()
-                    .py_1p5()
-                    .gap_0p5()
-                    .rounded_md()
+                    .px(px(metrics::PADDING_X))
+                    .py(px(metrics::PADDING_Y))
+                    .gap(px(metrics::GAP))
+                    .rounded(px(metrics::RADIUS))
                     .border_1()
                     .border_color(border)
                     .bg(background)
-                    .hover(|style| style.bg(hover))
+                    .when(!is_current, |this| {
+                        this.hover(|style| style.border_color(hover_border))
+                    })
+                    .when(is_current, |this| {
+                        this.child(inset_top_highlight(highlight, px(metrics::RADIUS - 1.)))
+                    })
                     .child(
                         h_flex()
                             .w_full()
                             .gap_1p5()
                             .child(Indicator::dot().color(if is_current {
-                                Color::Accent
+                                Color::Success
                             } else {
-                                Color::Muted
+                                Color::Disabled
                             }))
-                            .child(div().flex_1().min_w_0().child(
-                                Label::new(label).size(LabelSize::Small).truncate().color(
-                                    if is_current {
-                                        Color::Default
-                                    } else {
-                                        Color::Muted
-                                    },
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Label::new(label)
+                                        .truncate()
+                                        .weight(if is_current {
+                                            gpui::FontWeight::SEMIBOLD
+                                        } else {
+                                            gpui::FontWeight::MEDIUM
+                                        })
+                                        .color(if is_current {
+                                            Color::Default
+                                        } else {
+                                            Color::Custom(ui::brand_text_secondary(cx))
+                                        }),
                                 ),
-                            ))
+                            )
                             .when(reloading_sessions, |this| {
                                 this.child(
                                     Icon::new(IconName::LoadCircle)
@@ -140,6 +173,22 @@ impl BranchPanel {
                                         .color(Color::Accent),
                                 )
                             })
+                            .when(worktree.is_prunable, |this| {
+                                this.child(
+                                    div()
+                                        .debug_selector(|| "worktree-path-missing".into())
+                                        .child(
+                                            Chip::new("Path missing")
+                                                .label_size(LabelSize::XSmall)
+                                                .label_color(Color::Error)
+                                                .bg_color(gpui::transparent_black())
+                                                .border_color(cx.theme().status().error_border)
+                                                .tooltip(Tooltip::text(
+                                                    "Git cannot find this checkout on disk. `git worktree prune` removes the entry.",
+                                                )),
+                                        ),
+                                )
+                            })
                             .when(worktree.is_main, |this| {
                                 this.child(
                                     Chip::new("main")
@@ -150,8 +199,9 @@ impl BranchPanel {
                     )
                     .child(
                         Label::new(path)
-                            .size(LabelSize::XSmall)
-                            .color(Color::Disabled)
+                            .size(LabelSize::Caption)
+                            .buffer_font(cx)
+                            .color(Color::Muted)
                             .truncate(),
                     )
                     .children(self.render_agents(ix, agents, expanded, toggle_key, background, cx))
@@ -209,5 +259,40 @@ impl BranchPanel {
                 crate::branch_panel::data::checkout_containing(&repo.worktrees, &roots)
                     .is_some_and(|here| here.path == worktree.path)
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use theme::{DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, GlobalTheme, ThemeRegistry};
+
+    #[gpui::test]
+    fn the_current_checkout_is_raised_under_the_strong_border(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            for name in [DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME] {
+                let theme = ThemeRegistry::global(cx)
+                    .get(name)
+                    .expect("the base themes are registered");
+                GlobalTheme::update_theme(cx, Arc::new((*theme).clone()));
+                let colors = cx.theme().colors().clone();
+
+                let current = CardColors::resolve(true, cx);
+                assert_eq!(current.background, colors.element_background, "{name}");
+                assert_eq!(current.border, colors.border_focused, "{name}");
+
+                let other = CardColors::resolve(false, cx);
+                assert_eq!(other.background, colors.editor_background, "{name}");
+                assert_eq!(other.border, colors.border, "{name}");
+                assert_ne!(
+                    current.border, other.border,
+                    "{name}: the border must tell them apart"
+                );
+            }
+        });
     }
 }

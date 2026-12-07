@@ -314,6 +314,10 @@ impl Platform for WebPlatform {
 
     fn write_to_clipboard(&self, _item: ClipboardItem) {}
 
+    fn try_write_to_clipboard(&self, _item: ClipboardItem) -> anyhow::Result<()> {
+        Err(anyhow::anyhow!("the clipboard is not available on the web"))
+    }
+
     fn write_credentials(&self, _url: &str, _username: &str, _password: &[u8]) -> Task<Result<()>> {
         Task::ready(Err(anyhow::anyhow!(
             "credential storage is not available on the web"

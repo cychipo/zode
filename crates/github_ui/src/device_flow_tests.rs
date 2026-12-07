@@ -298,6 +298,6 @@ fn the_rate_limit_shows_both_buckets_and_the_soonest_reset() {
     };
     assert_eq!(
         rate_limit_summary(&rate_limits, 1_000).as_deref(),
-        Some("REST 4980/5000 · GraphQL 4990/5000, resets in 12 min")
+        Some("REST 4980/5000 · GraphQL 4990/5000 · resets in 12 min")
     );
 }

@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use crate::container_panel::ContainerPanel;
 use crate::container_panel_tests::init_test;
 use crate::detail_inspect::InspectView;
-use crate::detail_stats::{STATS_HISTORY, STATS_INTERVAL};
+use crate::detail_stats::STATS_INTERVAL;
 use crate::detail_tabs::{DetailTab, tabs_for};
 
 fn resource(kind: ResourceKind, id: &str, state: RunState) -> Resource {
@@ -77,6 +77,10 @@ pub(crate) struct Scripted {
     bare: bool,
     script: Mutex<VecDeque<Result<Option<Vec<Stats>>, ContainerError>>>,
     asked: Mutex<Vec<Vec<String>>>,
+    /// Answers to `cpu_count`, one per call, each released by the test. Empty,
+    /// the fake answers as it normally would.
+    cpu_answers: Mutex<VecDeque<futures::channel::oneshot::Receiver<Option<u32>>>>,
+    cpu_asked: std::sync::atomic::AtomicUsize,
 }
 
 impl Scripted {
@@ -97,6 +101,8 @@ impl Scripted {
             inner,
             script: Mutex::new(VecDeque::new()),
             asked: Mutex::new(Vec::new()),
+            cpu_answers: Mutex::new(VecDeque::new()),
+            cpu_asked: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -106,6 +112,17 @@ impl Scripted {
 
     fn polls(&self) -> usize {
         self.asked.lock().len()
+    }
+
+    /// The next `cpu_count` call waits for the returned sender.
+    fn hold_cpu_count(&self) -> futures::channel::oneshot::Sender<Option<u32>> {
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        self.cpu_answers.lock().push_back(receiver);
+        sender
+    }
+
+    fn cpu_counts_asked(&self) -> usize {
+        self.cpu_asked.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -170,6 +187,15 @@ impl ContainerBackend for Scripted {
             None => self.inner.stats(ids).await,
         }
     }
+    async fn cpu_count(&self) -> Option<u32> {
+        self.cpu_asked
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let held = self.cpu_answers.lock().pop_front();
+        match held {
+            Some(answer) => answer.await.ok().flatten(),
+            None => self.inner.cpu_count().await,
+        }
+    }
     fn supports_usages(&self, kind: ResourceKind) -> bool {
         self.inner.supports_usages(kind)
     }
@@ -216,15 +242,6 @@ fn drawn_interval(cx: &mut VisualTestContext) {
     draw(cx);
     cx.executor().advance_clock(STATS_INTERVAL);
     cx.run_until_parked();
-}
-
-fn samples(panel: &Entity<ContainerPanel>, cx: &mut VisualTestContext) -> usize {
-    panel.read_with(cx, |panel, _| {
-        panel
-            .detail
-            .as_ref()
-            .map_or(0, |detail| detail.stats.history.len())
-    })
 }
 
 fn polling(panel: &Entity<ContainerPanel>, cx: &mut VisualTestContext) -> bool {
@@ -373,6 +390,49 @@ mod inspect {
         assert!(cx.debug_bounds("container-inspect-row-1-1").is_some());
     }
 
+    /// A section taller than the pane must keep every row at full height and
+    /// let the column scroll, not be squeezed to fit with its rows cut off.
+    #[gpui::test]
+    async fn a_long_section_keeps_its_height_and_is_not_squeezed(cx: &mut TestAppContext) {
+        let row_count = 48;
+        let long = Inspection {
+            sections: vec![InspectSection {
+                title: "Environment".into(),
+                rows: (0..row_count)
+                    .map(|index| InspectRow::new(format!("KEY_{index}"), "value"))
+                    .collect(),
+            }],
+            raw_json: "{}".into(),
+            raw_json_revealed: "{}".into(),
+        };
+        let image = resource(ResourceKind::Image, "sha256:long", RunState::Unknown);
+        let fake = FakeBackend::docker()
+            .holding(vec![image.clone()])
+            .inspecting("sha256:long", long);
+        let (panel, cx) = panel_over(Arc::new(fake), cx);
+        open(&panel, ResourceKind::Image, image, cx);
+        draw(cx);
+
+        let card = cx
+            .debug_bounds("container-inspect-section-0")
+            .expect("the section is drawn");
+        // Taller than the 800px pane: it overflows and the column scrolls.
+        assert!(
+            card.size.height > gpui::px(800.),
+            "the card is {:?} tall, squeezed to fit the pane",
+            card.size.height
+        );
+        let last_row = cx
+            .debug_bounds(Box::leak(
+                format!("container-inspect-row-0-{}", row_count - 1).into_boxed_str(),
+            ))
+            .expect("the last row is laid out");
+        assert!(
+            last_row.bottom() <= card.bottom(),
+            "the last row ends below its card, so it is cut off"
+        );
+    }
+
     #[gpui::test]
     async fn a_reveal_is_per_row_and_a_refresh_puts_the_mask_back(cx: &mut TestAppContext) {
         let (panel, cx) = container_on_inspect(cx);
@@ -396,6 +456,30 @@ mod inspect {
                 "reveals are not kept across a refresh"
             );
         });
+    }
+
+    #[gpui::test]
+    async fn the_raw_json_segment_is_disabled_until_the_inspection_is_ready(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, cx) = container_on_inspect(cx);
+        let raw_disabled = |ready: bool, cx: &mut VisualTestContext| {
+            panel.update(cx, |_, cx| {
+                let segments = ContainerPanel::inspect_segments(ready, false, cx);
+                let raw = segments
+                    .iter()
+                    .find(|segment| segment.id == "container-inspect-raw".into())
+                    .expect("the switch has a Raw JSON segment");
+                let sections = segments
+                    .iter()
+                    .find(|segment| segment.id == "container-inspect-sections".into())
+                    .expect("and a Sections one");
+                assert!(!sections.disabled, "Sections is always there to go back to");
+                raw.disabled
+            })
+        };
+        assert!(raw_disabled(false, cx), "nothing to show before the answer");
+        assert!(!raw_disabled(true, cx), "the answer has arrived");
     }
 
     #[gpui::test]
@@ -529,9 +613,76 @@ mod stats {
             drawn_interval(cx);
         }
         assert_eq!(backend.polls(), 4);
-        assert_eq!(samples(&panel, cx), 4);
         assert!(polling(&panel, cx));
         assert!(cx.debug_bounds("container-stats-card-CPU").is_some());
+    }
+
+    /// Leaving the tab before `docker info` answers drops the question with the
+    /// polling task. Coming back must ask again, or the CPU bar stays read
+    /// against one CPU for the whole life of the row.
+    #[gpui::test]
+    async fn a_cpu_count_still_unanswered_when_the_tab_is_left_is_asked_again(
+        cx: &mut TestAppContext,
+    ) {
+        let backend = docker_with_usage();
+        let _never_answered = backend.hold_cpu_count();
+        let (panel, cx) = open_stats(backend.clone(), cx);
+        assert_eq!(backend.cpu_counts_asked(), 1);
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.select_detail_tab(DetailTab::Inspect, window, cx);
+        });
+        let answer = backend.hold_cpu_count();
+        panel.update_in(cx, |panel, window, cx| {
+            panel.select_detail_tab(DetailTab::Stats, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(backend.cpu_counts_asked(), 2, "the answer never came");
+
+        assert!(answer.send(Some(8)).is_ok());
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            let detail = panel.detail.as_ref().expect("the row is open");
+            assert_eq!(detail.stats.cpu_count(), Some(8));
+        });
+
+        // Answered and stored: not asked a third time.
+        panel.update_in(cx, |panel, window, cx| {
+            panel.select_detail_tab(DetailTab::Inspect, window, cx);
+        });
+        panel.update_in(cx, |panel, window, cx| {
+            panel.select_detail_tab(DetailTab::Stats, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(backend.cpu_counts_asked(), 2);
+    }
+
+    /// Three cards across a wide pane, each a third of it, rather than fixed
+    /// narrow cards that leave the rest of the row empty.
+    #[gpui::test]
+    async fn the_cards_share_a_wide_pane_in_three_columns(cx: &mut TestAppContext) {
+        let (_panel, cx) = open_stats(docker_with_usage(), cx);
+        draw(cx);
+        draw(cx);
+        let cpu = cx
+            .debug_bounds("container-stats-card-CPU")
+            .expect("the CPU card is drawn");
+        let memory = cx
+            .debug_bounds("container-stats-card-Memory")
+            .expect("the memory card is drawn");
+        let block = cx
+            .debug_bounds("container-stats-card-Block I/O")
+            .expect("the block card is drawn");
+        assert!(
+            cpu.size.width > gpui::px(280.),
+            "a third of a 1000px pane, not a fixed narrow card: {:?}",
+            cpu.size.width
+        );
+        assert_eq!(cpu.origin.y, memory.origin.y, "one row");
+        assert_eq!(
+            cpu.origin.x, block.origin.x,
+            "the fourth starts the next row"
+        );
     }
 
     /// A window that can stop drawing the panel, the way a pane does when another
@@ -765,16 +916,6 @@ mod stats {
         panel.read_with(cx, |panel, _| {
             assert!(panel.detail.as_ref().expect("open").stats.unavailable);
         });
-    }
-
-    #[gpui::test]
-    async fn the_history_is_a_capped_ring_under_real_polling(cx: &mut TestAppContext) {
-        let backend = docker_with_usage();
-        let (panel, cx) = open_stats(backend, cx);
-        for _ in 0..(STATS_HISTORY + 5) {
-            drawn_interval(cx);
-        }
-        assert_eq!(samples(&panel, cx), STATS_HISTORY);
     }
 
     #[gpui::test]

@@ -16,6 +16,7 @@ path = "src/container_ui.rs"
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
 container.workspace = true
 editor.workspace = true
 # Direct rather than through an action that `crates/zode` wires up: `agent_ui`,
@@ -58,5 +59,6 @@ settings = { workspace = true, features = ["test-support"] }
 smol.workspace = true
 tempfile.workspace = true
 theme.workspace = true
+ui = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }
 zlog.workspace = true

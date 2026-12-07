@@ -28,7 +28,7 @@ const SENT_COMMENT_AFTER_OLDER: &str = "Your comment was sent. It shows after th
 impl IssueDetailView {
     pub(crate) fn show_issue(&mut self, issue: Issue, cx: &mut Context<Self>) {
         let body = issue.body.clone().unwrap_or_default();
-        self.body = Some(self.markdown(&body, cx));
+        self.body = Some(self.body_markdown(&body, cx));
         self.issue = Some(issue);
         self.issue_error = None;
         cx.notify();
@@ -553,7 +553,8 @@ impl IssueDetailView {
             backend: self.backend.clone(),
             session: self.session.clone(),
         };
-        self.comment_composer = Some(cx.new(|_| MarkdownComposer::new(editor.clone(), source)));
+        self.comment_composer =
+            Some(cx.new(|_| MarkdownComposer::new(editor.clone(), source).unframed()));
         self.comment_editor = Some(editor.clone());
         editor
     }

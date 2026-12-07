@@ -310,6 +310,7 @@ pub(crate) fn all_checkouts(
         sha: head_sha.unwrap_or_default(),
         is_main: !linked.iter().any(|worktree| worktree.is_main),
         is_bare: false,
+        is_prunable: false,
     };
 
     let mut checkouts = Vec::with_capacity(linked.len() + 1);

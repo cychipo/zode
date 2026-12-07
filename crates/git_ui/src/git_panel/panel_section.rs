@@ -1,7 +1,29 @@
 use std::sync::Arc;
 
-use gpui::{AnyElement, AnyView, ClickEvent, ElementId, SharedString};
-use ui::{Disclosure, prelude::*};
+use gpui::{AnyElement, AnyView, ClickEvent, ElementId, FontWeight, SharedString};
+use ui::{Disclosure, SplitGrip, prelude::*};
+
+/// The seam between two stacked sections: a draggable strip with the shared split grip. The id
+/// doubles as the test selector, so a drag can find the handle without knowing its layout.
+pub(crate) fn section_resize_handle<T: 'static>(
+    id: &'static str,
+    dragging: bool,
+    payload: T,
+) -> AnyElement {
+    div()
+        .id(id)
+        .debug_selector(|| id.into())
+        .w_full()
+        .flex_none()
+        .cursor_row_resize()
+        .block_mouse_except_scroll()
+        .on_drag(payload, |_, _, _, cx| cx.new(|_| gpui::Empty))
+        .child(SplitGrip::new(gpui::Axis::Vertical).highlighted(dragging))
+        .into_any_element()
+}
+
+const SECTION_HEADER_PADDING_LEFT: f32 = 10.;
+const SECTION_HEADER_PADDING_RIGHT: f32 = 10.;
 
 /// A collapsible section inside the git panel: disclosure triangle, label, an
 /// optional count badge, a row of actions revealed on hover, and content that
@@ -12,6 +34,10 @@ pub(crate) struct PanelSection {
     /// which is display text and free to be reworded.
     id: SharedString,
     label: SharedString,
+    /// Kept out of the uppercased label: a branch name's case is part of its name.
+    detail: Option<SharedString>,
+    /// Always visible, unlike `actions`; for a status that belongs to the section's title.
+    trailing: Option<AnyElement>,
     expanded: bool,
     badge: Option<usize>,
     /// Whether the expanded content claims the panel's leftover height. Off by default, so a
@@ -40,6 +66,8 @@ impl PanelSection {
         Self {
             id: id.into(),
             label: label.into(),
+            detail: None,
+            trailing: None,
             expanded,
             badge: None,
             fills_height: false,
@@ -51,6 +79,16 @@ impl PanelSection {
             on_toggle: None,
             children: Vec::new(),
         }
+    }
+
+    pub(crate) fn detail(mut self, detail: impl Into<Option<String>>) -> Self {
+        self.detail = detail.into().map(SharedString::from);
+        self
+    }
+
+    pub(crate) fn trailing(mut self, trailing: impl IntoElement) -> Self {
+        self.trailing = Some(trailing.into_any_element());
+        self
     }
 
     pub(crate) fn badge(mut self, count: impl Into<Option<usize>>) -> Self {
@@ -140,8 +178,8 @@ impl RenderOnce for PanelSection {
                     .w_full()
                     .flex_none()
                     .items_center()
-                    .pl_1()
-                    .pr_1()
+                    .pl(px(SECTION_HEADER_PADDING_LEFT))
+                    .pr(px(SECTION_HEADER_PADDING_RIGHT))
                     .gap_1()
                     .when_some(on_toggle.clone(), |this, on_toggle| {
                         this.cursor_pointer()
@@ -154,19 +192,31 @@ impl RenderOnce for PanelSection {
                             .gap_1()
                             .overflow_hidden()
                             .child(
-                                Label::new(self.label)
-                                    .size(LabelSize::Small)
+                                Label::new(self.label.to_uppercase())
+                                    .size(LabelSize::XSmall)
+                                    .weight(FontWeight::SEMIBOLD)
+                                    .color(Color::Muted)
                                     .line_height_style(LineHeightStyle::UiLabel)
                                     .single_line(),
                             )
+                            .when_some(self.detail, |this, detail| {
+                                this.child(
+                                    Label::new(detail)
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted)
+                                        .line_height_style(LineHeightStyle::UiLabel)
+                                        .truncate()
+                                        .single_line(),
+                                )
+                            })
                             .when_some(self.badge.filter(|count| *count > 0), |this, count| {
                                 let on_badge_click = self.on_badge_click;
                                 this.child(
                                     h_flex()
                                         .id("badge")
                                         .flex_none()
-                                        .px_1()
-                                        .rounded_sm()
+                                        .px(px(6.))
+                                        .rounded(px(9.))
                                         .bg(cx.theme().colors().element_background)
                                         .when_some(on_badge_click, |this, on_badge_click| {
                                             this.cursor_pointer()
@@ -189,6 +239,10 @@ impl RenderOnce for PanelSection {
                                         ),
                                 )
                             }),
+                    )
+                    .children(
+                        self.trailing
+                            .map(|trailing| div().flex_none().child(trailing)),
                     )
                     .when(!self.actions.is_empty(), |this| {
                         this.child(

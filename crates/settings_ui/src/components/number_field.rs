@@ -7,7 +7,7 @@ use std::{
 
 use editor::Editor;
 use gpui::{
-    ClickEvent, Entity, FocusHandle, Focusable, FontWeight, Modifiers, TextAlign,
+    ClickEvent, Entity, FocusHandle, Focusable, FontWeight, Hsla, Modifiers, TextAlign,
     TextStyleRefinement, WeakEntity,
 };
 
@@ -15,6 +15,7 @@ use settings::{
     CenteredPaddingSettings, CodeFade, DelayMs, FontSize, FontWeightContent, InactiveOpacity,
     MinimumContrast, WindowOpacity,
 };
+use ui::design_metrics::settings as metrics;
 use ui::prelude::*;
 use zode_actions::editor::{MoveDown, MoveUp};
 
@@ -355,6 +356,26 @@ enum ValueChangeDirection {
     Decrement,
 }
 
+/// What the stepper draws: a raised fill inside a control-coloured outline that
+/// also divides the value from its two buttons.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StepperColors {
+    pub fill: Hsla,
+    pub border: Hsla,
+    pub hover: Hsla,
+}
+
+impl StepperColors {
+    pub(crate) fn resolve(cx: &App) -> Self {
+        let colors = cx.theme().colors();
+        Self {
+            fill: colors.element_background,
+            border: colors.border_selected,
+            hover: colors.element_hover,
+        }
+    }
+}
+
 impl<T: NumberFieldType> RenderOnce for NumberField<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // Sync the on_change callback to Entity state so focus_out handlers can access it
@@ -438,25 +459,22 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
             })
         };
 
-        let bg_color = cx.theme().colors().surface_background;
-        let hover_bg_color = cx.theme().colors().element_hover;
-
-        let border_color = cx.theme().colors().border_variant;
+        let stepper = StepperColors::resolve(cx);
+        let hover_bg_color = stepper.hover;
+        let border_color = stepper.border;
         let focus_border_color = cx.theme().colors().border_focused;
 
         let base_button = |icon: IconName| {
             h_flex()
                 .cursor_pointer()
-                .p_1p5()
-                .size_full()
+                .w(rems_from_px(metrics::STEPPER_BUTTON_WIDTH))
+                .h_full()
+                .flex_none()
                 .justify_center()
                 .overflow_hidden()
-                .border_1()
-                .border_color(border_color)
-                .bg(bg_color)
                 .hover(|s| s.bg(hover_bg_color))
                 .focus_visible(|s| s.border_color(focus_border_color).bg(hover_bg_color))
-                .child(Icon::new(icon).size(IconSize::Small))
+                .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
         };
 
         h_flex()
@@ -475,6 +493,13 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                 let on_change_for_increment = self.on_change.clone();
 
                 h_flex()
+                    .debug_selector(|| "settings-stepper".into())
+                    .h(rems_from_px(metrics::STEPPER_HEIGHT))
+                    .rounded(px(metrics::STEPPER_RADIUS))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(border_color)
+                    .bg(stepper.fill)
                     .map(|decrement| {
                         let decrement_handler = {
                             let on_change = self.on_change.clone();
@@ -498,19 +523,17 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                         decrement.child(
                             base_button(IconName::Dash)
                                 .id((self.id.clone(), "decrement_button"))
-                                .rounded_tl_sm()
-                                .rounded_bl_sm()
                                 .when_some(self.tab_index, |this, _| this.tab_index(0isize))
                                 .on_click(decrement_handler),
                         )
                     })
                     .child({
                         h_flex()
-                            .min_w_16()
-                            .size_full()
-                            .border_y_1()
+                            .debug_selector(|| "settings-stepper-value".into())
+                            .w(rems_from_px(metrics::STEPPER_VALUE_WIDTH))
+                            .h_full()
+                            .border_x_1()
                             .border_color(border_color)
-                            .bg(bg_color)
                             .in_focus(|this| this.border_color(focus_border_color))
                             .child(match *self.mode.read(cx) {
                                 NumberFieldMode::Read => h_flex()
@@ -518,7 +541,9 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                                     .flex_1()
                                     .justify_center()
                                     .child(
-                                        Label::new((self.format)(&self.value)).color(Color::Muted),
+                                        Label::new((self.format)(&self.value))
+                                            .buffer_font(cx)
+                                            .color(Color::Default),
                                     )
                                     .into_any_element(),
                                 NumberFieldMode::Edit => {
@@ -709,8 +734,6 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                         increment.child(
                             base_button(IconName::Plus)
                                 .id((self.id.clone(), "increment_button"))
-                                .rounded_tr_sm()
-                                .rounded_br_sm()
                                 .when_some(self.tab_index, |this, _| this.tab_index(0isize))
                                 .on_click(increment_handler),
                         )
@@ -766,5 +789,85 @@ impl Component for NumberField<usize> {
                 ])
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, TestAppContext, UpdateGlobal as _};
+    use theme::{Appearance, DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, GlobalTheme, ThemeRegistry};
+
+    use super::*;
+
+    struct Harness;
+
+    impl Render for Harness {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_row()
+                .child(NumberField::new("stepper", 25usize, window, cx))
+        }
+    }
+
+    fn init(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(settings::FontSize(16.));
+                });
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn the_stepper_is_a_32px_control_with_a_56px_value_between_two_32px_buttons(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        cx.run_until_parked();
+        let stepper = cx
+            .debug_bounds("settings-stepper")
+            .expect("the stepper is drawn");
+        assert_eq!(stepper.size.height, px(32.));
+        assert_eq!(
+            stepper.size.width,
+            px(32. + 56. + 32. + 2.),
+            "two 32px buttons around a 56px value, inside a 1px border"
+        );
+        let value = cx
+            .debug_bounds("settings-stepper-value")
+            .expect("the value is drawn");
+        assert_eq!(value.size.width, px(56.));
+    }
+
+    #[gpui::test]
+    fn the_stepper_takes_its_colours_from_the_theme_in_both_appearances(cx: &mut TestAppContext) {
+        init(cx);
+        cx.update(|cx| {
+            for (appearance, name) in [
+                (Appearance::Dark, DEFAULT_DARK_THEME),
+                (Appearance::Light, DEFAULT_LIGHT_THEME),
+            ] {
+                let theme = ThemeRegistry::global(cx)
+                    .get(name)
+                    .expect("the base themes are registered");
+                GlobalTheme::update_theme(cx, std::sync::Arc::new((*theme).clone()));
+                let colors = cx.theme().colors().clone();
+                assert_eq!(
+                    StepperColors::resolve(cx),
+                    StepperColors {
+                        fill: colors.element_background,
+                        border: colors.border_selected,
+                        hover: colors.element_hover,
+                    },
+                    "{appearance:?}"
+                );
+            }
+        });
     }
 }

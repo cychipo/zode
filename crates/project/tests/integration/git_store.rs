@@ -1182,7 +1182,7 @@ mod git_worktrees {
     use serde_json::json;
     use settings::SettingsStore;
     use std::path::{Path, PathBuf};
-    use util::path;
+    use util::{path, paths::PathStyle};
 
     fn init_test(cx: &mut gpui::TestAppContext) {
         zlog::init_test();
@@ -1198,40 +1198,46 @@ mod git_worktrees {
         let work_dir = Path::new("/code/my-project");
 
         // Valid: sibling
-        assert!(worktrees_directory_for_repo(work_dir, "../worktrees").is_ok());
+        assert!(worktrees_directory_for_repo(work_dir, "../worktrees", PathStyle::local()).is_ok());
 
         // Valid: subdirectory
-        assert!(worktrees_directory_for_repo(work_dir, ".git/zed-worktrees").is_ok());
-        assert!(worktrees_directory_for_repo(work_dir, "my-worktrees").is_ok());
+        assert!(
+            worktrees_directory_for_repo(work_dir, ".git/zed-worktrees", PathStyle::local())
+                .is_ok()
+        );
+        assert!(worktrees_directory_for_repo(work_dir, "my-worktrees", PathStyle::local()).is_ok());
 
         // Invalid: just ".." would resolve back to the working directory itself
-        let err = worktrees_directory_for_repo(work_dir, "..").unwrap_err();
+        let err = worktrees_directory_for_repo(work_dir, "..", PathStyle::local()).unwrap_err();
         assert!(err.to_string().contains("must not be \"..\""));
 
         // Invalid: ".." with trailing separators
-        let err = worktrees_directory_for_repo(work_dir, "..\\").unwrap_err();
+        let err = worktrees_directory_for_repo(work_dir, "..\\", PathStyle::local()).unwrap_err();
         assert!(err.to_string().contains("must not be \"..\""));
-        let err = worktrees_directory_for_repo(work_dir, "../").unwrap_err();
+        let err = worktrees_directory_for_repo(work_dir, "../", PathStyle::local()).unwrap_err();
         assert!(err.to_string().contains("must not be \"..\""));
 
         // Invalid: empty string would resolve to the working directory itself
-        let err = worktrees_directory_for_repo(work_dir, "").unwrap_err();
+        let err = worktrees_directory_for_repo(work_dir, "", PathStyle::local()).unwrap_err();
         assert!(err.to_string().contains("must not be empty"));
 
         // Invalid: absolute path
-        let err = worktrees_directory_for_repo(work_dir, "/tmp/worktrees").unwrap_err();
+        let err = worktrees_directory_for_repo(work_dir, "/tmp/worktrees", PathStyle::local())
+            .unwrap_err();
         assert!(err.to_string().contains("relative path"));
 
         // Invalid: "/" is absolute on Unix
-        let err = worktrees_directory_for_repo(work_dir, "/").unwrap_err();
+        let err = worktrees_directory_for_repo(work_dir, "/", PathStyle::local()).unwrap_err();
         assert!(err.to_string().contains("relative path"));
 
         // Invalid: "///" is absolute
-        let err = worktrees_directory_for_repo(work_dir, "///").unwrap_err();
+        let err = worktrees_directory_for_repo(work_dir, "///", PathStyle::local()).unwrap_err();
         assert!(err.to_string().contains("relative path"));
 
         // Invalid: escapes too far up
-        let err = worktrees_directory_for_repo(work_dir, "../../other-project/wt").unwrap_err();
+        let err =
+            worktrees_directory_for_repo(work_dir, "../../other-project/wt", PathStyle::local())
+                .unwrap_err();
         assert!(err.to_string().contains("outside"));
     }
 

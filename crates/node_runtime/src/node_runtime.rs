@@ -15,7 +15,7 @@ use std::{
     ffi::OsString,
     io,
     net::{IpAddr, Ipv4Addr},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Output,
     sync::Arc,
 };
@@ -314,6 +314,42 @@ impl NodeRuntime {
         Ok(())
     }
 
+    /// Installs `name@version` into `directory`, like [`Self::npm_install_packages`],
+    /// and fails unless `executable` exists afterwards, repairing a package an
+    /// interrupted install left incomplete. See [`install_npm_package_providing`].
+    pub async fn npm_install_package_providing(
+        &self,
+        directory: &Path,
+        name: &str,
+        version: &str,
+        executable: &Path,
+    ) -> Result<()> {
+        self.npm_install_packages_providing(directory, &[(name, version)], name, executable)
+            .await
+    }
+
+    /// Installs `packages` into `directory`, like [`Self::npm_install_packages`],
+    /// and fails unless `executable`, which the package `provider` holds,
+    /// exists afterwards. See [`install_npm_package_providing`].
+    pub async fn npm_install_packages_providing(
+        &self,
+        directory: &Path,
+        packages: &[(&str, &str)],
+        provider: &str,
+        executable: &Path,
+    ) -> Result<()> {
+        let package_directory = npm_package_directory(directory, provider)
+            .with_context(|| format!("invalid npm package name {provider:?}"))?;
+        install_npm_package_providing(
+            executable,
+            &package_directory,
+            || self.npm_install_packages(directory, packages),
+            |path| async move { fs::metadata(path).await.is_ok() },
+            |path| async move { Ok(fs::remove_dir_all(path).await?) },
+        )
+        .await
+    }
+
     pub async fn should_install_npm_package(
         &self,
         package_name: &str,
@@ -342,6 +378,69 @@ impl NodeRuntime {
             VersionStrategy::Latest(latest_version) => &installed_version < latest_version,
         }
     }
+}
+
+/// Where npm puts the package `name` inside `directory`. `None` for a name
+/// that would lead anywhere else, so removing the result never reaches outside
+/// the package.
+pub fn npm_package_directory(directory: &Path, name: &str) -> Option<PathBuf> {
+    let name = Path::new(name);
+    let mut components = name.components();
+    let is_package_name = matches!(
+        (components.next(), components.next(), components.next()),
+        (
+            Some(Component::Normal(_)),
+            None | Some(Component::Normal(_)),
+            None
+        )
+    );
+    is_package_name.then(|| directory.join("node_modules").join(name))
+}
+
+/// Installs a package with `install` and checks that it left `executable`
+/// behind. npm records what it installed and trusts that record, so a package
+/// an interrupted install left without some of its files is never extracted
+/// again and its executable stays missing for good. When the executable is
+/// missing but the package's directory is there, that directory -- and
+/// nothing else -- is removed first, so npm installs the package afresh.
+pub async fn install_npm_package_providing<
+    Install,
+    InstallFuture,
+    Exists,
+    ExistsFuture,
+    Remove,
+    RemoveFuture,
+>(
+    executable: &Path,
+    package_directory: &Path,
+    install: Install,
+    exists: Exists,
+    remove_directory: Remove,
+) -> Result<()>
+where
+    Install: FnOnce() -> InstallFuture,
+    InstallFuture: Future<Output = Result<()>>,
+    Exists: Fn(PathBuf) -> ExistsFuture,
+    ExistsFuture: Future<Output = bool>,
+    Remove: FnOnce(PathBuf) -> RemoveFuture,
+    RemoveFuture: Future<Output = Result<()>>,
+{
+    if !exists(executable.to_path_buf()).await && exists(package_directory.to_path_buf()).await {
+        log::warn!(
+            "{package_directory:?} is missing {executable:?}; removing the incomplete package to install it again"
+        );
+        remove_directory(package_directory.to_path_buf())
+            .await
+            .with_context(|| format!("removing the incomplete package {package_directory:?}"))?;
+    }
+    install()
+        .await
+        .with_context(|| format!("installing the package that provides {executable:?}"))?;
+    anyhow::ensure!(
+        exists(executable.to_path_buf()).await,
+        "npm finished installing but {executable:?} is missing"
+    );
+    Ok(())
 }
 
 enum ArchiveType {
@@ -938,7 +1037,35 @@ mod tests {
 
     use http_client::Url;
 
-    use super::{build_npm_command_args, proxy_argument};
+    use super::{build_npm_command_args, npm_package_directory, proxy_argument};
+
+    #[test]
+    fn a_package_directory_never_leads_outside_node_modules() {
+        let directory = Path::new("/languages/json-language-server");
+        assert_eq!(
+            npm_package_directory(directory, "vscode-langservers-extracted"),
+            Some(directory.join("node_modules/vscode-langservers-extracted"))
+        );
+        assert_eq!(
+            npm_package_directory(directory, "@tailwindcss/language-server"),
+            Some(directory.join("node_modules/@tailwindcss/language-server"))
+        );
+        for name in [
+            "",
+            "..",
+            "../outside",
+            "/absolute",
+            "a/b/c",
+            "./here",
+            "a/..",
+        ] {
+            assert_eq!(
+                npm_package_directory(directory, name),
+                None,
+                "{name:?} is not a package name"
+            );
+        }
+    }
 
     // Map localhost to 127.0.0.1
     // NodeRuntime without environment information can not parse `localhost` correctly.

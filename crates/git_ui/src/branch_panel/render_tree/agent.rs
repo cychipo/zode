@@ -11,10 +11,13 @@ use std::time::SystemTime;
 
 use agent_sessions::SubagentSummary;
 use gpui::{AnyElement, ClickEvent, Hsla};
-use ui::{AgentTypingMark, Chip, Disclosure, Indicator, Tooltip, prelude::*};
+use ui::{AgentTypingMark, Disclosure, Tooltip, prelude::*};
 
 use crate::branch_panel::panel::BranchPanel;
 use crate::branch_panel::tree::{AgentActivity, AgentEntry, RowKey};
+
+/// The design's agent row height.
+const AGENT_ROW_HEIGHT: f32 = 32.;
 
 /// One running subagent, under the session that spawned it.
 ///
@@ -134,12 +137,14 @@ impl BranchPanel {
                                 ),
                         )
                         .child(
-                            Label::new(if count == 1 {
-                                "1 agent".to_string()
-                            } else {
-                                format!("{count} agents")
-                            })
-                            .size(LabelSize::Small)
+                            Label::new(agents_summary(
+                                count,
+                                agents
+                                    .iter()
+                                    .filter(|entry| entry.activity(cx) != AgentActivity::Gone)
+                                    .count(),
+                            ))
+                            .size(LabelSize::XSmall)
                             .color(Color::Muted),
                         )
                         .on_click(move |event, window, cx| toggle(event, window, cx)),
@@ -164,8 +169,13 @@ impl BranchPanel {
         let activity = entry.activity(cx);
         let label = entry.label(cx);
         let tooltip = label.clone();
-        let age = entry.updated_at().map(compact_age);
-        let badges = session_badges(matches!(entry, AgentEntry::Open { .. }), activity);
+        let tooltip = match entry.updated_at().map(compact_age) {
+            Some(age) => SharedString::from(format!("{tooltip} · {age}")),
+            None => tooltip,
+        };
+        let running = session_badges(matches!(entry, AgentEntry::Open { .. }), activity)
+            .contains(&SessionBadge::Running);
+        let open_entry = entry.clone();
         let agent = entry.agent().clone();
         // Built before the entry is moved into the handlers below, and drawn
         // under the row rather than inside it: the session's own line is one
@@ -175,6 +185,7 @@ impl BranchPanel {
         let entry = entry.clone();
 
         let row_id = row_id(&entry);
+        let row_id_text = row_id.to_string();
         let row = h_flex()
             .debug_selector({
                 let row_id = row_id.clone();
@@ -182,10 +193,11 @@ impl BranchPanel {
             })
             .id(row_id)
             .w_full()
+            .h(px(AGENT_ROW_HEIGHT))
+            .items_center()
             .gap_1p5()
-            .pl_1()
-            .py_0p5()
-            .rounded_sm()
+            .px(px(6.))
+            .rounded(px(7.))
             .hover(|style| style.bg(cx.theme().colors().element_hover))
             // The status slot is a fixed box: the dot is 6px and the mark 12px,
             // and a slot that resizes with the state slides the label sideways
@@ -201,12 +213,8 @@ impl BranchPanel {
                         AgentActivity::Responding => None,
                         // A green dot is the one worth scanning for -- that
                         // agent is done and waiting for you.
-                        AgentActivity::Ready => {
-                            Some(Indicator::dot().color(Color::Success).into_any_element())
-                        }
-                        AgentActivity::Gone => {
-                            Some(Indicator::dot().color(Color::Muted).into_any_element())
-                        }
+                        AgentActivity::Ready => Some(status_dot(Color::Success, true, cx)),
+                        AgentActivity::Gone => Some(status_dot(Color::Muted, false, cx)),
                     }),
             )
             // The vendor's own mark in the vendor's own colour, so a glance at
@@ -233,7 +241,7 @@ impl BranchPanel {
                     .into_any_element()
             })
             .child(div().flex_1().min_w_0().child(
-                Label::new(label).size(LabelSize::Small).truncate().color(
+                Label::new(label).size(LabelSize::Default).truncate().color(
                     if activity == AgentActivity::Gone {
                         Color::Muted
                     } else {
@@ -241,18 +249,20 @@ impl BranchPanel {
                     },
                 ),
             ))
-            .children(
-                badges
-                    .into_iter()
-                    .map(|badge| render_session_badge(badge, cx).into_any_element()),
-            )
-            .when_some(age, |this, age| {
-                this.child(
-                    Label::new(age)
-                        .size(LabelSize::XSmall)
-                        .color(Color::Disabled),
+            .when(running, |this| this.child(render_running_pill(cx)))
+            .child(
+                Button::new(
+                    SharedString::from(format!("agent-open-{}", row_id_text)),
+                    "Open",
                 )
-            })
+                .style(ButtonStyle::Outlined)
+                .size(ButtonSize::Compact)
+                .label_size(LabelSize::XSmall)
+                .on_click(cx.listener(move |panel, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    panel.open_agent(&open_entry, window, cx);
+                })),
+            )
             .when(!self.menu_is_open(), |this| {
                 this.tooltip(move |_, cx| Tooltip::simple(tooltip.clone(), cx))
             })
@@ -491,6 +501,21 @@ impl BranchPanel {
     }
 }
 
+/// The header over a card's agents: how many, and how many of them are running.
+fn agents_summary(total: usize, running: usize) -> String {
+    let count = if total == 1 {
+        "1 agent".to_string()
+    } else {
+        format!("{total} agents")
+    };
+    match running {
+        0 => count,
+        _ if running >= total && total == 1 => format!("{count} · running"),
+        _ if running >= total => format!("{count} · all running"),
+        _ => format!("{count} · {running} running"),
+    }
+}
+
 /// How long ago, in the space a 360px panel can spare.
 ///
 /// `time_format::TimestampFormat::Relative` says "3 hours ago", which is right
@@ -529,16 +554,41 @@ pub(crate) fn session_badges(open_tab: bool, activity: AgentActivity) -> Vec<Ses
     .collect()
 }
 
-fn render_session_badge(badge: SessionBadge, cx: &App) -> impl IntoElement {
-    let color = match badge {
-        SessionBadge::Open => Color::Accent,
-        SessionBadge::Running => Color::Success,
-    };
-    Chip::new(badge.label())
-        .label_size(LabelSize::XSmall)
-        .label_color(color)
-        .bg_color(gpui::transparent_black())
-        .border_color(color.color(cx))
+/// A filled pill with no border: the status is the colour, not an outline.
+fn render_running_pill(cx: &App) -> impl IntoElement {
+    let success = Color::Success.color(cx);
+    h_flex()
+        .flex_none()
+        .gap(px(4.))
+        .px(px(7.))
+        .py(px(1.))
+        .rounded(px(10.))
+        .bg(success.opacity(0.1))
+        .child(div().size(px(5.)).rounded_full().bg(success))
+        .child(
+            Label::new(SessionBadge::Running.label())
+                .size(LabelSize::Custom(rems_from_px(10.5)))
+                .color(Color::Success),
+        )
+}
+
+/// The status dot: 6px, and a 3px ring of the same colour at low strength when the agent is
+/// live, so a quiet one does not shout.
+fn status_dot(color: Color, glow: bool, cx: &App) -> AnyElement {
+    let fill = color.color(cx);
+    div()
+        .size(px(6.))
+        .rounded_full()
+        .bg(fill)
+        .when(glow, |dot| {
+            dot.shadow(vec![gpui::BoxShadow {
+                color: fill.opacity(0.12),
+                offset: gpui::point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(3.),
+            }])
+        })
+        .into_any_element()
 }
 
 /// carries a session title. Deliberately coarse: nobody reads this to the
@@ -592,7 +642,7 @@ fn skip_prompts_label(entry: &AgentEntry, cx: &App) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SessionBadge, compact_age, session_badges, skip_prompts_label};
+    use super::{SessionBadge, agents_summary, compact_age, session_badges, skip_prompts_label};
     use crate::branch_panel::tree::{AgentActivity, AgentEntry};
 
     fn past(agent: &'static str) -> AgentEntry {
@@ -657,6 +707,15 @@ mod tests {
             vec![SessionBadge::Open, SessionBadge::Running]
         );
     }
+    #[test]
+    fn the_agents_header_says_how_many_are_running() {
+        assert_eq!(agents_summary(1, 0), "1 agent");
+        assert_eq!(agents_summary(3, 0), "3 agents");
+        assert_eq!(agents_summary(1, 1), "1 agent · running");
+        assert_eq!(agents_summary(3, 3), "3 agents · all running");
+        assert_eq!(agents_summary(3, 2), "3 agents · 2 running");
+    }
+
     use std::time::{Duration, SystemTime};
 
     fn ago(secs: u64) -> String {

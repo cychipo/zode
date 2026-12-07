@@ -504,7 +504,7 @@ impl SessionStore {
         self.index = Arc::new(self.index.without(id));
         self.generation += 1;
         cx.notify();
-        forget_names([Arc::from(id)], cx);
+        forget_records([Arc::from(id)], cx);
     }
 
     /// Drops a whole set of sessions that have already been removed from disk.
@@ -527,7 +527,7 @@ impl SessionStore {
         self.index = Arc::new(self.index.without_all(ids));
         self.generation += 1;
         cx.notify();
-        forget_names(ids.iter().cloned(), cx);
+        forget_records(ids.iter().cloned(), cx);
     }
 
     /// Starts a sweep that never lands, as one through a connection that has
@@ -555,9 +555,15 @@ impl SessionStore {
     }
 }
 
-/// A deleted session takes the name it was given with it. Only ever reached
-/// after the transcript is gone, which is the one thing `forget` is told.
-fn forget_names(ids: impl IntoIterator<Item = Arc<str>>, cx: &mut App) {
+/// A deleted session takes what this editor kept about it along: the name it
+/// was given and the permission mode it was left in. Only ever reached after
+/// the transcript is gone, which is the one thing `forget` is told.
+fn forget_records(ids: impl IntoIterator<Item = Arc<str>>, cx: &mut App) {
+    let ids: Vec<Arc<str>> = ids.into_iter().collect();
+    let db = crate::agent_view::persistence::AgentViewDb::global(cx);
+    let modes = ids.iter().map(|id| id.to_string()).collect();
+    cx.background_spawn(async move { db.forget_session_modes(modes).await })
+        .detach_and_log_err(cx);
     crate::SessionNames::global(cx).update(cx, |names, cx| names.forget_deleted(ids, cx));
 }
 
@@ -704,6 +710,55 @@ mod tests {
                     .is_none()
             );
         });
+    }
+
+    fn stored_mode(mode: &str) -> crate::agent_view::persistence::StoredMode {
+        crate::agent_view::persistence::StoredMode {
+            mode: mode.to_string(),
+            transcript_len: 0,
+            fell_back: false,
+        }
+    }
+
+    /// A deleted session's permission mode goes with it, alone or in a bulk
+    /// delete, and a session that was not deleted keeps its own.
+    #[gpui::test]
+    async fn a_deleted_session_takes_its_mode_along(cx: &mut TestAppContext) {
+        let (store, _) = store(cx);
+        let db = cx.update(|cx| crate::agent_view::persistence::AgentViewDb::global(cx));
+        for id in ["mode-alone", "mode-bulk-one", "mode-bulk-two", "mode-kept"] {
+            db.save_session_mode(id.to_string(), stored_mode("bypassPermissions"))
+                .await
+                .expect("the mode saves");
+        }
+
+        store.update(cx, |store, cx| store.forget("mode-alone", cx));
+        let bulk: HashSet<Arc<str>> = ["mode-bulk-one", "mode-bulk-two"]
+            .into_iter()
+            .map(Arc::from)
+            .collect();
+        store.update(cx, |store, cx| store.forget_many(&bulk, cx));
+        cx.run_until_parked();
+        // Queued behind the deletes on the writer thread, so once it lands they
+        // have.
+        db.save_session_mode("mode-sentinel".to_string(), stored_mode("default"))
+            .await
+            .expect("the sentinel lands");
+
+        for id in ["mode-alone", "mode-bulk-one", "mode-bulk-two"] {
+            assert_eq!(
+                db.session_mode(id.to_string()).expect("the table reads"),
+                None,
+                "{id} was deleted"
+            );
+        }
+        assert_eq!(
+            db.session_mode("mode-kept".to_string())
+                .expect("the table reads")
+                .map(|record| record.mode)
+                .as_deref(),
+            Some("bypassPermissions")
+        );
     }
 
     /// The bulk drop must cost ONE rebuild, not one per session.

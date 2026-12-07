@@ -1,6 +1,7 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::VecDeque,
+    fmt::Display,
 };
 
 use windows::{
@@ -12,13 +13,20 @@ use windows::{
     },
     Win32::{
         Foundation::{LPARAM, WPARAM},
-        System::WinRT::{RO_INIT_SINGLETHREADED, RoInitialize},
-        UI::WindowsAndMessaging::PostMessageW,
+        System::{
+            Com::CoTaskMemFree,
+            Threading::{GetStartupInfoW, STARTF_TITLEISAPPID, STARTUPINFOW},
+            WinRT::{RO_INIT_SINGLETHREADED, RoInitialize},
+        },
+        UI::{Shell::GetCurrentProcessExplicitAppUserModelID, WindowsAndMessaging::PostMessageW},
     },
     core::HSTRING,
 };
 
-use crate::{SafeHwnd, WM_GPUI_NOTIFICATION_EVENT};
+use crate::{
+    SafeHwnd, WM_GPUI_NOTIFICATION_EVENT,
+    toast_availability::{ToastAvailability, choose_app_user_model_id},
+};
 use gpui::{Notification, SharedString};
 
 /// Caps how many live toasts we hold for `Activated`/`Dismissed`/`Failed`
@@ -41,6 +49,8 @@ pub(crate) struct NotificationEvent {
 
 pub(crate) struct NotificationState {
     com_initialized: Cell<bool>,
+    app_user_model_id: OnceCell<Option<HSTRING>>,
+    availability: Cell<ToastAvailability>,
     live_toasts: LiveToasts,
 }
 
@@ -48,23 +58,48 @@ impl NotificationState {
     pub(crate) fn new() -> Self {
         Self {
             com_initialized: Cell::new(false),
+            app_user_model_id: OnceCell::new(),
+            availability: Cell::new(ToastAvailability::default()),
             live_toasts: RefCell::new(VecDeque::new()),
         }
     }
 
+    /// Whether a toast can still be shown. `false` once one has failed, so callers fall
+    /// back to what they do on a platform without notifications.
+    pub(crate) fn can_post(&self) -> bool {
+        self.app_user_model_id().is_some() && self.availability.get().is_available()
+    }
+
+    /// Builds and shows a toast for `notification`, then keeps it alive in
+    /// `live_toasts` so `Activated`/`Dismissed`/`Failed` can still fire on it.
+    ///
+    /// `ToastNotifier::Show` is a synchronous local call into the shell's notification
+    /// broker, not a network round trip, so running it inline does not violate
+    /// `Platform::post_notification`'s "must not block" contract.
     pub(crate) fn post(
         &self,
         notification: &Notification,
         platform_window: SafeHwnd,
         validation_number: usize,
     ) {
-        post_toast(
-            &self.com_initialized,
-            &self.live_toasts,
+        let Some(app_user_model_id) = self.app_user_model_id() else {
+            return;
+        };
+        if !self.availability.get().is_available() || !self.ensure_com_initialized() {
+            return;
+        }
+        match build_and_show(
             notification,
+            app_user_model_id,
             platform_window,
             validation_number,
-        );
+        ) {
+            Ok(toast) => remember_toast(&self.live_toasts, notification.id.clone(), toast),
+            Err(error) => self.turn_off(
+                log::Level::Error,
+                format_args!("the toast for {} failed: {error}", notification.id),
+            ),
+        }
     }
 
     /// Evicts `id` from the live-toast map. Called from the main thread once
@@ -73,54 +108,83 @@ impl NotificationState {
     pub(crate) fn forget(&self, id: &str) {
         forget_toast(&self.live_toasts, id);
     }
+
+    fn app_user_model_id(&self) -> Option<&HSTRING> {
+        self.app_user_model_id
+            .get_or_init(|| {
+                let id = current_app_user_model_id();
+                if id.is_none() {
+                    self.turn_off(
+                        log::Level::Warn,
+                        "this process has no AppUserModelID, so Windows cannot tie a toast to \
+                         an installed app; start Zode from its Start menu shortcut",
+                    );
+                }
+                id
+            })
+            .as_ref()
+    }
+
+    fn ensure_com_initialized(&self) -> bool {
+        if self.com_initialized.get() {
+            return true;
+        }
+        // `OleInitialize` already ran in `WindowsPlatform::new`, establishing a
+        // single-threaded apartment for classic OLE on this thread.
+        // `RoInitialize(RO_INIT_SINGLETHREADED)` here returns `S_FALSE` ("already
+        // initialized, same model"), which `windows-rs` treats as success -- not
+        // redundant paranoia, this is what makes WinRT (as opposed to classic
+        // OLE) activation work on this thread at all.
+        match unsafe { RoInitialize(RO_INIT_SINGLETHREADED) } {
+            Ok(()) => self.com_initialized.set(true),
+            Err(error) => self.turn_off(
+                log::Level::Error,
+                format_args!("RoInitialize failed: {error}"),
+            ),
+        }
+        self.com_initialized.get()
+    }
+
+    fn turn_off(&self, level: log::Level, reason: impl Display) {
+        let mut availability = self.availability.get();
+        if availability.turn_off() {
+            log::log!(
+                level,
+                "toast notifications are off until Zode restarts, desktop notifications \
+                 will not be shown: {reason}"
+            );
+        }
+        self.availability.set(availability);
+    }
 }
 
-/// Builds and shows a toast for `notification`, then keeps it alive in
-/// `live_toasts` so `Activated`/`Dismissed`/`Failed` can still fire on it.
+/// The AppUserModelID toasts are posted under.
 ///
-/// `ToastNotifier::Show` is a synchronous local call into the shell's
-/// notification broker, not a network round trip, so running it inline does
-/// not violate `Platform::post_notification`'s "must not block" contract.
-/// Success from `Show` is not evidence anything became visible: an
-/// AppUserModelID with no registered Start Menu shortcut makes both
-/// `CreateToastNotifier` and `Show` return `Ok(())` while rendering nothing,
-/// with no HRESULT to catch that in advance.
-fn post_toast(
-    com_initialized: &Cell<bool>,
-    live_toasts: &LiveToasts,
-    notification: &Notification,
-    platform_window: SafeHwnd,
-    validation_number: usize,
-) {
-    ensure_com_initialized(com_initialized);
-    if !com_initialized.get() {
-        return;
-    }
+/// An unpackaged app has to name one: `CreateToastNotifier()` without an id looks for a
+/// package identity, and fails with "Element not found" (0x80070490) when there is none.
+/// The id must be one Windows can tie to the app, which for this installer means the
+/// one on its Start menu shortcut. Launched from that shortcut, the shell hands the id
+/// to the process in its startup info.
+fn current_app_user_model_id() -> Option<HSTRING> {
+    let explicit = unsafe { GetCurrentProcessExplicitAppUserModelID() }
+        .ok()
+        .and_then(|id| {
+            let text = unsafe { id.to_string() }.ok();
+            unsafe { CoTaskMemFree(Some(id.0 as _)) };
+            text
+        });
 
-    match build_and_show(notification, platform_window, validation_number) {
-        Ok(toast) => remember_toast(live_toasts, notification.id.clone(), toast),
-        Err(error) => {
-            log::error!("post_notification: WinRT toast call failed, no toast is visible: {error}")
-        }
-    }
-}
+    let mut startup_info = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetStartupInfoW(&mut startup_info) };
+    let launched_with = (startup_info.dwFlags.contains(STARTF_TITLEISAPPID)
+        && !startup_info.lpTitle.is_null())
+    .then(|| unsafe { startup_info.lpTitle.to_string() }.ok())
+    .flatten();
 
-fn ensure_com_initialized(com_initialized: &Cell<bool>) {
-    if com_initialized.get() {
-        return;
-    }
-    // `OleInitialize` already ran in `WindowsPlatform::new`, establishing a
-    // single-threaded apartment for classic OLE on this thread.
-    // `RoInitialize(RO_INIT_SINGLETHREADED)` here returns `S_FALSE` ("already
-    // initialized, same model"), which `windows-rs` treats as success -- not
-    // redundant paranoia, this is what makes WinRT (as opposed to classic
-    // OLE) activation work on this thread at all.
-    match unsafe { RoInitialize(RO_INIT_SINGLETHREADED) } {
-        Ok(()) => com_initialized.set(true),
-        Err(error) => {
-            log::error!("RoInitialize failed, toast notifications will not post: {error}")
-        }
-    }
+    choose_app_user_model_id(explicit, launched_with).map(HSTRING::from)
 }
 
 fn remember_toast(live_toasts: &LiveToasts, id: SharedString, toast: ToastNotification) {
@@ -139,6 +203,7 @@ fn forget_toast(live_toasts: &LiveToasts, id: &str) {
 
 fn build_and_show(
     notification: &Notification,
+    app_user_model_id: &HSTRING,
     platform_window: SafeHwnd,
     validation_number: usize,
 ) -> windows::core::Result<ToastNotification> {
@@ -181,12 +246,7 @@ fn build_and_show(
         }),
     )?;
 
-    // No-argument `CreateToastNotifier` takes the process's implicit AUMID
-    // from the shortcut it was launched from. The AUMID string itself lives
-    // in exactly one place -- `zode.iss`, fed from `bundle-windows.ps1` --
-    // and stays there; hardcoding it here would create a second definition
-    // that drifts from the installer.
-    let notifier = ToastNotificationManager::CreateToastNotifier()?;
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(app_user_model_id)?;
     notifier.Show(&toast)?;
 
     Ok(toast)

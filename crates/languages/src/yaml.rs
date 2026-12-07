@@ -74,9 +74,11 @@ impl LspInstaller for YamlLspAdapter {
         let server_path = container_dir.join(SERVER_PATH);
 
         self.node
-            .npm_install_packages(
+            .npm_install_package_providing(
                 &container_dir,
-                &[(Self::PACKAGE_NAME, &latest_version.to_string())],
+                Self::PACKAGE_NAME,
+                &latest_version.to_string(),
+                &server_path,
             )
             .await?;
 

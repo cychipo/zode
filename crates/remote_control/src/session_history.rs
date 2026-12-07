@@ -221,6 +221,7 @@ pub(crate) fn wire_agent(agent: AgentKind) -> &'static str {
         AgentKind::Codex => "codex",
         AgentKind::Copilot => "copilot",
         AgentKind::OpenCode => "opencode",
+        AgentKind::Antigravity => "antigravity",
     }
 }
 

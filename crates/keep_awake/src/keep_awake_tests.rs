@@ -1355,3 +1355,47 @@ bunch a repaint over it"]
 fn the_bar_glyph_is_not_the_one_the_cpu_figure_uses() {
     assert_ne!(KEEP_AWAKE_ICON, IconName::BoltOutlined);
 }
+
+/// The ContextMenus board's Display menu: a 320px floor, 28px rows with a check
+/// column, and the explanation as a coloured note under a rule, not a row.
+#[gpui::test]
+fn the_display_menu_ends_with_a_note_coloured_by_what_it_says(cx: &mut TestAppContext) {
+    use gpui::{AvailableSpace, point, px, size};
+
+    init_settings(cx);
+    cx.update(|cx| {
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+    });
+    set_ui_font_size(cx);
+    let cx = cx.add_empty_window();
+    let menu = cx.update(|window, cx| KeepAwake::build_menu(Status::Holding, window, cx));
+    cx.draw(
+        point(px(0.), px(0.)),
+        size(
+            AvailableSpace::Definite(px(900.)),
+            AvailableSpace::Definite(px(900.)),
+        ),
+        |_, _| h_flex().child(menu),
+    );
+
+    let row = cx
+        .debug_bounds("MENU_ROW-Always Keep Display Awake")
+        .expect("the second switch is drawn");
+    assert_eq!(row.size.height, px(28.));
+    assert!(row.size.width >= px(320. - 12.), "{:?}", row.size.width);
+    assert!(
+        cx.debug_bounds("MENU_NOTE-The display is being held awake")
+            .is_some(),
+        "the explanation is a note"
+    );
+}
+
+fn set_ui_font_size(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.theme.ui_font_size = Some(16.0.into());
+            });
+        });
+    });
+}

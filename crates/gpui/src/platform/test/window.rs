@@ -26,6 +26,7 @@ pub(crate) struct TestWindowState {
     renderer: Option<Box<dyn PlatformHeadlessRenderer>>,
     pub(crate) should_close_handler: Option<Box<dyn FnMut() -> bool>>,
     hit_test_window_control_callback: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
+    request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     input_callback: Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
     active_status_change_callback: Option<Box<dyn FnMut(bool)>>,
     hover_status_change_callback: Option<Box<dyn FnMut(bool)>>,
@@ -79,6 +80,7 @@ impl TestWindow {
             edited: false,
             should_close_handler: None,
             hit_test_window_control_callback: None,
+            request_frame_callback: None,
             input_callback: None,
             active_status_change_callback: None,
             hover_status_change_callback: None,
@@ -112,6 +114,20 @@ impl TestWindow {
         drop(lock);
         callback(active);
         self.0.lock().active_status_change_callback = Some(callback);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_request_frame(&self) {
+        self.simulate_request_frame_with(RequestFrameOptions::default());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_request_frame_with(&self, options: RequestFrameOptions) {
+        let Some(mut callback) = self.0.lock().request_frame_callback.take() else {
+            return;
+        };
+        callback(options);
+        self.0.lock().request_frame_callback = Some(callback);
     }
 
     pub fn simulate_input(&mut self, event: PlatformInput) -> bool {
@@ -265,7 +281,9 @@ impl PlatformWindow for TestWindow {
         self.0.lock().is_fullscreen
     }
 
-    fn on_request_frame(&self, _callback: Box<dyn FnMut(RequestFrameOptions)>) {}
+    fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
+        self.0.lock().request_frame_callback = Some(callback);
+    }
 
     fn on_input(&self, callback: Box<dyn FnMut(crate::PlatformInput) -> DispatchEventResult>) {
         self.0.lock().input_callback = Some(callback)

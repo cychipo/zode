@@ -2,7 +2,7 @@ use super::*;
 use crate::commit_tooltip::CommitAvatar;
 use gpui::DragMoveEvent;
 use project::git_store::CommitDataState;
-use ui::Chip;
+use ui::{Chip, brand_text_secondary, design_metrics::commit_row as metrics};
 
 /// What the branch's position relative to its upstream reads as. A free function taking only the
 /// upstream so all four cases can be asserted without fabricating a repository.
@@ -23,35 +23,57 @@ pub(super) fn tracking_status_label(upstream: Option<&Upstream>) -> SharedString
     }
 }
 
-/// A ref name as the graph tab draws it: the same `ui::Chip`, tinted with the same accent, so the
-/// two places that show a branch's refs do not disagree about what one looks like. The colors are
-/// passed rather than left to `Chip`'s flat default because the strength of the tint is what
-/// separates the checked-out ref from the others.
+/// How the tracking label is coloured: calm when in step, a warning when the remote has commits
+/// this branch lacks, the accent when only local commits are waiting to be pushed.
+pub(super) fn tracking_status_color(upstream: Option<&Upstream>) -> Color {
+    let Some(upstream) = upstream else {
+        return Color::Muted;
+    };
+    match &upstream.tracking {
+        UpstreamTracking::Gone => Color::Warning,
+        UpstreamTracking::Tracked(status) => match (status.ahead, status.behind) {
+            (0, 0) => Color::Success,
+            (_, 0) => Color::Accent,
+            _ => Color::Warning,
+        },
+    }
+}
+
+/// A commit's age in the space a panel row has: `5d ago`, not `5 days ago`.
+pub(super) fn commit_age_label(elapsed_seconds: i64) -> String {
+    const MINUTE: i64 = 60;
+    const HOUR: i64 = 60 * MINUTE;
+    const DAY: i64 = 24 * HOUR;
+    const WEEK: i64 = 7 * DAY;
+    const MONTH: i64 = 30 * DAY;
+    const YEAR: i64 = 365 * DAY;
+    match elapsed_seconds {
+        ..MINUTE => "now".to_string(),
+        ..HOUR => format!("{}m ago", elapsed_seconds / MINUTE),
+        ..DAY => format!("{}h ago", elapsed_seconds / HOUR),
+        ..WEEK => format!("{}d ago", elapsed_seconds / DAY),
+        ..MONTH => format!("{}w ago", elapsed_seconds / WEEK),
+        ..YEAR => format!("{}mo ago", elapsed_seconds / MONTH),
+        _ => format!("{}y ago", elapsed_seconds / YEAR),
+    }
+}
+
+/// A ref name beside a commit: a neutral raised tag with the strong border, the checked-out ref
+/// marked by a check. The graph tab tints its own tags with the colour of the branch's lane, which
+/// this list does not draw, so it has nothing to be tinted by.
 fn render_ref_chip(ref_name: &SharedString, cx: &App) -> impl IntoElement {
-    let accent = cx
-        .theme()
-        .accents()
-        .0
-        .first()
-        .copied()
-        .unwrap_or(cx.theme().colors().text_accent);
     // `git log --decorate` writes the checked-out ref as `HEAD -> <branch>`, so the tip is the one
     // ref that names itself.
     let is_head = ref_name.starts_with("HEAD");
+    let colors = cx.theme().colors();
 
     Chip::new(ref_name.clone())
         .label_size(LabelSize::XSmall)
         .truncate()
-        .map(|chip| {
-            if is_head {
-                chip.icon(IconName::Check)
-                    .bg_color(accent.opacity(0.25))
-                    .border_color(accent.opacity(0.5))
-            } else {
-                chip.bg_color(accent.opacity(0.08))
-                    .border_color(accent.opacity(0.25))
-            }
-        })
+        .label_color(Color::Default)
+        .bg_color(colors.element_background)
+        .border_color(colors.border_focused)
+        .when(is_head, |chip| chip.icon(IconName::Check))
 }
 
 impl GitPanel {
@@ -99,12 +121,35 @@ impl GitPanel {
             .active_repository
             .as_ref()
             .and_then(|repo| repo.read(cx).branch.as_ref().map(|b| b.name().to_owned()));
-        let label = match &branch_name {
-            Some(branch) => format!("Commits ({branch})"),
-            None => "Commits".to_string(),
-        };
+        let upstream = self.active_repository.as_ref().and_then(|repo| {
+            repo.read(cx)
+                .branch
+                .as_ref()
+                .and_then(|b| b.upstream.clone())
+        });
+        let tracking_color = tracking_status_color(upstream.as_ref());
 
-        PanelSection::new("git-panel-commits-section", label, expanded)
+        PanelSection::new("git-panel-commits-section", "Commits", expanded)
+            .detail(branch_name.map(|branch| format!("({branch})")))
+            .trailing(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Icon::new(if tracking_color == Color::Success {
+                            IconName::Check
+                        } else {
+                            IconName::CloudDownload
+                        })
+                        .size(IconSize::XSmall)
+                        .color(tracking_color),
+                    )
+                    .child(
+                        Label::new(self.commits_tracking_status_label(cx))
+                            .size(LabelSize::XSmall)
+                            .color(tracking_color)
+                            .single_line(),
+                    ),
+            )
             .on_toggle(cx.listener(|this, _, _, cx| {
                 this.toggle_section(PanelSectionKind::Commits, cx);
             }))
@@ -113,28 +158,7 @@ impl GitPanel {
                 self.render_commits_resize_handle(cx),
             )
             .when(expanded, |section| {
-                section
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .flex_none()
-                            .px_2()
-                            .py_1()
-                            .gap_1()
-                            .child(
-                                Icon::new(IconName::CloudDownload)
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Muted),
-                            )
-                            .child(
-                                Label::new(self.commits_tracking_status_label(cx))
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted)
-                                    .single_line(),
-                            )
-                            .into_any_element(),
-                    )
-                    .child(self.render_commit_rows(cx))
+                section.child(self.render_commit_rows(cx))
             })
             .into_any_element()
     }
@@ -236,27 +260,23 @@ impl GitPanel {
         let (subject, subject_color, author_email, timestamp) = match &data {
             CommitDataState::Loaded(data) => (
                 data.subject.clone(),
-                Color::Default,
+                Color::Custom(brand_text_secondary(cx)),
                 Some(data.author_email.clone()),
                 Some(data.commit_timestamp),
             ),
-            CommitDataState::Loading => {
-                (SharedString::from("Loading…"), Color::Default, None, None)
-            }
+            CommitDataState::Loading => (
+                SharedString::from("Loading…"),
+                Color::Custom(brand_text_secondary(cx)),
+                None,
+                None,
+            ),
             CommitDataState::Failed(_) => {
                 (SharedString::from("Unavailable"), Color::Muted, None, None)
             }
         };
 
         let relative_time = timestamp.map(|timestamp| {
-            let commit_time = OffsetDateTime::from_unix_timestamp(timestamp)
-                .unwrap_or(OffsetDateTime::UNIX_EPOCH);
-            time_format::format_localized_timestamp(
-                commit_time,
-                OffsetDateTime::now_utc(),
-                time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC),
-                time_format::TimestampFormat::Relative,
-            )
+            commit_age_label(OffsetDateTime::now_utc().unix_timestamp() - timestamp)
         });
 
         let workspace = self.workspace.clone();
@@ -266,106 +286,96 @@ impl GitPanel {
         // chips compete with the subject. `debug_selector` compiles away outside tests.
         let has_refs = !commit.ref_names.is_empty();
 
-        h_flex()
-            .id(("commit-row", ix))
-            .when(has_refs, |this| {
-                this.debug_selector(|| "commit-row-with-refs".into())
-            })
-            .h(panel_row_height(window))
+        div()
             .w_full()
-            .items_center()
-            .px_2()
-            .gap_1p5()
-            .cursor_pointer()
-            .hover(|this| this.bg(cx.theme().colors().element_hover))
-            .on_click({
-                let sha = sha.clone();
-                move |_, window, cx| {
-                    CommitView::open(
-                        sha.to_string(),
-                        repo.clone(),
-                        workspace.clone(),
-                        None,
-                        None,
-                        window,
-                        cx,
-                    );
-                }
-            })
+            .px(px(metrics::LIST_INSET))
             .child(
-                CommitAvatar::new(&sha, author_email, None)
-                    .size(px(14.))
-                    .render(window, cx),
-            )
-            .children(has_refs.then(|| {
-                // Bounded and shrinkable. A checked-out branch carries two refs whose names are
-                // together longer than the panel is wide, and chips that refuse to shrink take the
-                // subject's width and then the timestamp's, leaving a row with neither.
                 h_flex()
-                    .min_w_0()
-                    .max_w(relative(0.45))
-                    .gap_1()
-                    .overflow_hidden()
-                    .children(
-                        commit
-                            .ref_names
-                            .iter()
-                            .take(2)
-                            .map(|ref_name| render_ref_chip(ref_name, cx)),
-                    )
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
+                    .id(("commit-row", ix))
                     .when(has_refs, |this| {
-                        this.debug_selector(|| "commit-row-with-refs-subject".into())
+                        this.debug_selector(|| "commit-row-with-refs".into())
+                    })
+                    .h(rems_from_px(metrics::HEIGHT))
+                    .w_full()
+                    .items_center()
+                    .px(px(metrics::PADDING_X))
+                    .gap(px(metrics::GAP))
+                    .rounded(px(metrics::RADIUS))
+                    .cursor_pointer()
+                    .hover(|this| this.bg(cx.theme().colors().ghost_element_hover))
+                    .on_click({
+                        let sha = sha.clone();
+                        move |_, window, cx| {
+                            CommitView::open(
+                                sha.to_string(),
+                                repo.clone(),
+                                workspace.clone(),
+                                None,
+                                None,
+                                window,
+                                cx,
+                            );
+                        }
                     })
                     .child(
-                        Label::new(subject)
-                            .size(LabelSize::Small)
-                            .color(subject_color)
-                            .single_line()
-                            .truncate(),
-                    ),
+                        CommitAvatar::new(&sha, author_email, None)
+                            .size(px(metrics::AVATAR))
+                            .render(window, cx),
+                    )
+                    .children(has_refs.then(|| {
+                        // Bounded and shrinkable. A checked-out branch carries two refs whose names are
+                        // together longer than the panel is wide, and chips that refuse to shrink take the
+                        // subject's width and then the timestamp's, leaving a row with neither.
+                        h_flex()
+                            .min_w_0()
+                            .max_w(relative(0.45))
+                            .gap_1()
+                            .overflow_hidden()
+                            .children(
+                                commit
+                                    .ref_names
+                                    .iter()
+                                    .take(2)
+                                    .map(|ref_name| render_ref_chip(ref_name, cx)),
+                            )
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .when(has_refs, |this| {
+                                this.debug_selector(|| "commit-row-with-refs-subject".into())
+                            })
+                            .child(
+                                Label::new(subject)
+                                    .size(LabelSize::Default)
+                                    .color(subject_color)
+                                    .single_line()
+                                    .truncate(),
+                            ),
+                    )
+                    .children(relative_time.map(|relative_time| {
+                        // `flex_none`: the subject is the part that should truncate, not the timestamp,
+                        // which is unreadable the moment it loses its last word.
+                        h_flex().flex_none().child(
+                            Label::new(relative_time)
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted)
+                                .single_line(),
+                        )
+                    })),
             )
-            .children(relative_time.map(|relative_time| {
-                // `flex_none`: the subject is the part that should truncate, not the timestamp,
-                // which is unreadable the moment it loses its last word.
-                h_flex().flex_none().child(
-                    Label::new(relative_time)
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted)
-                        .single_line(),
-                )
-            }))
             .into_any_element()
     }
 
-    /// The section's top rule, with a hit area straddling it so the boundary itself is grabbable.
-    fn render_commits_resize_handle(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("commits-section-resize-container")
-            .relative()
-            .w_full()
-            .flex_none()
-            .h(px(1.))
-            .bg(cx.theme().colors().border_variant)
-            .child(
-                div()
-                    .id("commits-section-resize-handle")
-                    .absolute()
-                    .top(px(-3.))
-                    .w_full()
-                    .h(px(7.))
-                    .cursor_row_resize()
-                    .block_mouse_except_scroll()
-                    .on_drag(DraggedCommitsSectionHandle, |_, _, _, cx| {
-                        cx.new(|_| gpui::Empty)
-                    }),
-            )
-            .into_any_element()
+    /// The seam above the section, grabbable along its whole strip.
+    fn render_commits_resize_handle(&self, _cx: &mut Context<Self>) -> AnyElement {
+        section_resize_handle(
+            "commits-section-resize-handle",
+            self.commits_resize_drag_start.is_some(),
+            DraggedCommitsSectionHandle,
+        )
     }
 
     pub(super) fn resize_commits_section(

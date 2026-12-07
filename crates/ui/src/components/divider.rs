@@ -35,9 +35,11 @@ enum DividerDirection {
 /// The color of a [`Divider`].
 #[derive(Default)]
 pub enum DividerColor {
+    /// The design's divider: panel, input and separator lines.
+    #[default]
     Border,
     BorderFaded,
-    #[default]
+    /// The fainter hairline that separates rows inside a list.
     BorderVariant,
 }
 
@@ -248,5 +250,34 @@ impl Component for Divider {
                 ])
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use theme::ActiveTheme;
+
+    use super::*;
+    use crate::styles::test_support::{APPEARANCES, use_appearance};
+
+    #[gpui::test]
+    fn a_divider_is_the_border_colour_unless_told_to_be_a_hairline(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                let colors = cx.theme().colors().clone();
+                assert_eq!(
+                    DividerColor::default().hsla(cx),
+                    colors.border,
+                    "{appearance:?}"
+                );
+                assert_eq!(
+                    DividerColor::BorderVariant.hsla(cx),
+                    colors.border_variant,
+                    "{appearance:?}"
+                );
+            });
+        }
     }
 }

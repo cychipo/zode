@@ -109,7 +109,12 @@ impl GithubView {
                     format!("{} ({})", repository, remote_label(choice.remote)),
                 )
                 .label_size(LabelSize::Small)
-                .toggle_state(is_active)
+                .style(if is_active {
+                    ButtonStyle::Outlined
+                } else {
+                    ButtonStyle::Subtle
+                })
+                .start_icon(Icon::new(IconName::GitBranch).size(IconSize::XSmall))
                 .on_click(cx.listener(move |this, _, _window, cx| {
                     this.select_repository(repository.clone(), cx)
                 }))

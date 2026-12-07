@@ -13,6 +13,15 @@ pub(crate) struct UserPayload {
     pub login: String,
     #[serde(default)]
     pub avatar_url: Option<String>,
+    /// `User`, `Bot`, `Organization`...; absent in older or trimmed payloads.
+    #[serde(default, rename = "type")]
+    pub account_type: Option<String>,
+}
+
+impl UserPayload {
+    fn is_bot(&self) -> bool {
+        self.account_type.as_deref() == Some("Bot")
+    }
 }
 
 #[derive(Deserialize)]
@@ -186,6 +195,10 @@ impl From<IssuePayload> for Issue {
                 IssueState::Open
             },
             state_reason: payload.state_reason.as_deref().and_then(parse_state_reason),
+            author_avatar_url: payload
+                .user
+                .as_ref()
+                .and_then(|user| user.avatar_url.clone()),
             author: payload.user.map(|user| user.login),
             labels: payload.labels.into_iter().map(Label::from).collect(),
             assignee_avatars: payload
@@ -251,6 +264,11 @@ impl From<CommentPayload> for Comment {
         Self {
             id: payload.id,
             node_id: payload.node_id,
+            author_avatar_url: payload
+                .user
+                .as_ref()
+                .and_then(|user| user.avatar_url.clone()),
+            author_is_bot: payload.user.as_ref().is_some_and(UserPayload::is_bot),
             author: payload.user.map(|user| user.login),
             body: payload.body,
             html_url: payload.html_url,

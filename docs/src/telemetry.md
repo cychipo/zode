@@ -52,8 +52,11 @@ makes deliberate outbound requests, and it is worth being precise about them:
 - **Database driver downloads**, the first time you connect to a database engine.
   The request carries the driver name and version — not your connection string,
   your credentials, or your queries.
-- **The update check**, when you run _Check for Updates_. It reads this
-  repository's published releases and sends no identifier.
+- **The update check**, once each time Zode starts and whenever you run
+  _Check for Updates_. It reads this repository's published releases and sends
+  no identifier. The check at start is the one request in this list you do not
+  start yourself; it downloads nothing until you choose _Update_, and builds
+  installed by a package manager skip it.
 - **Settings sync**, if you signed in and turned it on. It uploads your
   `settings.json` and `keymap.json` as ciphertext the server cannot read.
 - **Remote development**, when you connect to a host you chose yourself.

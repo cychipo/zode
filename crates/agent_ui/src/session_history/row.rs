@@ -1,10 +1,14 @@
-use crate::session_history::panel::{AgentHistoryPanel, CountState};
+use crate::session_history::{
+    panel::{AgentHistoryPanel, CountState},
+    panel_style::{count_pill, session_chip},
+};
 use agent_sessions::{AgentKind, Fork, SessionSummary};
-use gpui::{Anchor, Context, FontWeight, Window};
-use std::path::{Path, PathBuf};
+use gpui::{Anchor, AnyElement, Context, FontWeight, Window};
+use std::path::PathBuf;
+use ui::design_metrics::panel;
 use ui::{
-    Chip, ContextMenu, ContextMenuEntry, Disclosure, IconName, ListItem, PopoverMenu,
-    PopoverMenuHandle, Tab, Tooltip, prelude::*,
+    ContextMenu, ContextMenuEntry, Disclosure, IconName, Indicator, PopoverMenu, PopoverMenuHandle,
+    Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
@@ -20,88 +24,47 @@ pub(crate) fn render_agent_group(
     collapsed: bool,
     cx: &mut Context<AgentHistoryPanel>,
 ) -> impl IntoElement {
-    let colors = cx.theme().colors();
-    // The surface and rule are the header's own; `ListItem` brings the height,
-    // the spacing and the click target.
-    div()
-        .w_full()
-        .bg(colors.elevated_surface_background)
-        .border_b_1()
-        .border_color(colors.border)
-        .child(
-            ListItem::new(("agent-history-agent", ix))
-                .height(Tab::content_height(cx))
-                .selectable(false)
-                .start_slot(
-                    h_flex()
-                        .gap_1()
-                        .child(Disclosure::new(
-                            ("agent-history-agent-toggle", ix),
-                            !collapsed,
-                        ))
-                        .child(
-                            Icon::new(crate::agent_icon(agent.builtin_agent_id()))
-                                .size(IconSize::Small),
-                        ),
-                )
-                .child(Label::new(agent.label()).weight(FontWeight::MEDIUM))
-                .end_slot(
-                    Label::new(count.to_string())
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted),
-                )
-                .on_click(cx.listener(move |this, _, _window, cx| {
-                    if !this.collapsed_agents.remove(&agent) {
-                        this.collapsed_agents.insert(agent);
-                    }
-                    cx.notify();
-                })),
-        )
+    list_slot().child(
+        group_row(("agent-history-agent", ix), cx)
+            .debug_selector(move || format!("agent-history-group-row:{ix}"))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(Disclosure::new(
+                ("agent-history-agent-toggle", ix),
+                !collapsed,
+            ))
+            .child(Icon::new(crate::agent_icon(agent.builtin_agent_id())).size(IconSize::Small))
+            .child(div().flex_1().child(Label::new(agent.label())))
+            .child(count_pill(count, cx))
+            .on_click(cx.listener(move |this, _, _window, cx| {
+                if !this.collapsed_agents.remove(&agent) {
+                    this.collapsed_agents.insert(agent);
+                }
+                cx.notify();
+            })),
+    )
 }
 
-/// The inner header: one project, under the agent that ran there.
-pub(crate) fn render_group(
-    ix: usize,
-    agent: AgentKind,
-    path: &Path,
-    label: &str,
-    count: usize,
-    collapsed: bool,
-    cx: &mut Context<AgentHistoryPanel>,
-) -> impl IntoElement {
-    let colors = cx.theme().colors();
-    let path = path.to_path_buf();
+/// The row an agent is drawn on: 30 high, rounded, hover raised, set in from the
+/// panel's edge so the hover fill does not touch it.
+fn group_row(id: (&'static str, usize), cx: &App) -> gpui::Stateful<Div> {
+    let hover = cx.theme().colors().ghost_element_hover;
+    h_flex()
+        .id(id)
+        .w_full()
+        .h(rems_from_px(panel::GROUP_ROW_HEIGHT))
+        .px(rems_from_px(panel::GROUP_ROW_PADDING_X))
+        .gap(rems_from_px(panel::GROUP_ROW_GAP))
+        .rounded(px(panel::GROUP_ROW_RADIUS))
+        .hover(move |style| style.bg(hover))
+}
+
+/// One list row's slot in the panel: inset from both edges, with the gap the
+/// design leaves between rows.
+fn list_slot() -> Div {
     div()
         .w_full()
-        .bg(colors.elevated_surface_background)
-        .border_b_1()
-        .border_color(colors.border)
-        .child(
-            ListItem::new(("agent-history-group", ix))
-                .height(Tab::content_height(cx))
-                .selectable(false)
-                // Indented past the agent header it belongs to.
-                .indent_level(1)
-                .start_slot(Disclosure::new(
-                    ("agent-history-group-toggle", ix),
-                    !collapsed,
-                ))
-                .child(Label::new(label.to_string()))
-                .end_slot(
-                    Label::new(count.to_string())
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted),
-                )
-                .on_click(cx.listener(move |this, _, _window, cx| {
-                    // Keyed by (agent, path): closing a project under one agent
-                    // must not close the same project under another.
-                    let key = (agent, path.clone());
-                    if !this.collapsed_groups.remove(&key) {
-                        this.collapsed_groups.insert(key);
-                    }
-                    cx.notify();
-                })),
-        )
+        .px(rems_from_px(panel::LIST_INSET))
+        .pb(px(panel::LIST_ROW_GAP))
 }
 
 /// One session: what it was, who ran it, and what can be done with it.
@@ -123,89 +86,71 @@ pub(crate) fn render_session(
         .and_then(|names| names.read(cx).name(&session.id).cloned())
         .unwrap_or_else(|| session.title.clone().into());
 
-    v_flex()
-        .id(("agent-history-session", ix))
-        .debug_selector(move || format!("agent-history-row:{ix}"))
-        .group(row_group(ix))
-        .w_full()
-        .px_2()
-        .py_1p5()
-        .gap_1()
-        .border_b_1()
-        .border_color(colors.border_variant)
-        .relative()
-        .hover(|style| style.bg(colors.element_hover))
-        .child(
-            h_flex()
-                .w_full()
-                .gap_1p5()
-                .child(
-                    // Through `agent_icon` rather than a match of its own: the
-                    // rail, the tab and this row must draw the same vendor
-                    // mark, and three copies of the mapping is three places to
-                    // forget when an agent is added.
-                    leading_slot().child(
-                        Icon::new(crate::agent_icon(session.agent.builtin_agent_id()))
-                            .size(IconSize::Small),
-                    ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .overflow_hidden()
-                        .child(Label::new(title).single_line().color(Color::Default)),
-                )
-                .child(render_controls(
-                    ix,
-                    session,
-                    open,
-                    controls,
-                    alive && can_reveal,
-                    can_reveal,
-                    expanded,
-                    menu_handle,
-                    cx,
-                )),
-        )
-        .child(
-            // Everything under the title lines up with it, not with the mark.
-            h_flex().w_full().gap_1p5().child(leading_slot()).child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .child(render_preview(session, expanded))
-                    .child(render_facts(session, panel))
-                    .child(render_badges(session, &roots, alive, open, cx))
-                    .children(expanded.then(|| render_details(session, cx))),
-            ),
-        )
-        // Drawn over the row's padding, so it takes no width from the content and
-        // an open row lines up with the rest.
-        .children(open.then(|| {
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left_0()
-                .w(px(2.))
-                .bg(Color::Accent.color(cx))
-        }))
-        .on_click(cx.listener({
-            let id = session.id.clone();
-            move |this, _, _window, cx| {
-                if !this.expanded_rows.remove(&id) {
-                    this.expanded_rows.insert(id.clone());
-                }
-                cx.notify();
-            }
-        }))
-}
+    let card_border = colors.border_selected;
+    let card_hover_border = ui::brand_border_hover(cx);
+    let card_fill = colors.element_background;
 
-/// The fixed-width column that holds the vendor mark, and that the lines under
-/// the title leave empty so they start where the title does.
-fn leading_slot() -> Div {
-    h_flex().size_4().flex_none().justify_center()
+    list_slot().pt(px(panel::SESSION_CARD_TOP_MARGIN)).child(
+        v_flex()
+            .id(("agent-history-session", ix))
+            .debug_selector(move || format!("agent-history-row:{ix}"))
+            .group(row_group(ix))
+            .w_full()
+            .px(rems_from_px(panel::SESSION_CARD_PADDING_X))
+            .py(rems_from_px(panel::SESSION_CARD_PADDING_Y))
+            .gap(rems_from_px(panel::SESSION_CARD_GAP))
+            .rounded(px(panel::SESSION_CARD_RADIUS))
+            .border_1()
+            .border_color(card_border)
+            .bg(card_fill)
+            .hover(move |style| style.border_color(card_hover_border))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(rems_from_px(panel::GROUP_ROW_GAP))
+                    .child(
+                        // Lit and ringed while a tab has this session open, an
+                        // off dot otherwise.
+                        if open {
+                            Indicator::dot().color(Color::Success).glow()
+                        } else {
+                            Indicator::dot().color(Color::Disabled)
+                        },
+                    )
+                    .child(
+                        div().flex_1().overflow_hidden().child(
+                            Label::new(title)
+                                .single_line()
+                                .weight(FontWeight::SEMIBOLD)
+                                .color(Color::Default),
+                        ),
+                    )
+                    .child(render_controls(
+                        ix,
+                        session,
+                        open,
+                        controls,
+                        alive && can_reveal,
+                        can_reveal,
+                        expanded,
+                        menu_handle,
+                        cx,
+                    )),
+            )
+            .child(render_preview(session, expanded))
+            .child(render_facts(session, panel, cx))
+            .child(render_badges(session, &roots, alive, open, cx))
+            .children(expanded.then(|| render_details(session, cx)))
+            .on_click(cx.listener({
+                let id = session.id.clone();
+                move |this, _, _window, cx| {
+                    if !this.expanded_rows.remove(&id) {
+                        this.expanded_rows.insert(id.clone());
+                    }
+                    cx.notify();
+                }
+            })),
+    )
 }
 
 fn row_group(ix: usize) -> SharedString {
@@ -380,6 +325,7 @@ fn render_menu(
                 cx,
                 move |mut menu, _window, _cx| {
                     let has_log = session.log_path.is_some();
+                    let can_delete = super::actions::session_offers_delete(&session);
                     // Every entry runs against the panel entity, deferred past this
                     // click by `WeakEntity::update` — the panel is not leased here,
                     // but the handler runs later and must not assume it still is,
@@ -488,7 +434,7 @@ fn render_menu(
                         menu,
                         "Delete",
                         IconName::Trash,
-                        true,
+                        can_delete,
                         |panel, session, window, cx| panel.delete(session, window, cx),
                     )
                 },
@@ -506,6 +452,9 @@ fn render_menu(
         )
 }
 
+/// Two lines of the 12px preview at its 1.5 line height.
+const SESSION_PREVIEW_CLAMP: f32 = 36.;
+
 fn render_preview(session: &SessionSummary, expanded: bool) -> impl IntoElement {
     let speaker = session
         .preview_speaker
@@ -513,19 +462,22 @@ fn render_preview(session: &SessionSummary, expanded: bool) -> impl IntoElement 
         .unwrap_or_default();
     div()
         .w_full()
+        .line_height(relative(panel::SESSION_PREVIEW_LINE_HEIGHT))
         .child(
             Label::new(format!("{speaker}{}", session.preview))
                 .size(LabelSize::Small)
                 .color(Color::Muted),
         )
         // Two lines' worth of the last message, and the whole thing once the row
-        // is expanded. Measured in rems so it follows the UI font rather than
-        // pinning a pixel height that only suits one size.
-        .when(!expanded, |this| this.max_h(rems(2.6)).overflow_hidden())
+        // is expanded: two 12px lines at 1.5, so a third line cannot peek in
+        // under them.
+        .when(!expanded, |this| {
+            this.max_h(px(SESSION_PREVIEW_CLAMP)).overflow_hidden()
+        })
 }
 
 /// Agent, message counts, when, and which model — the row of secondary facts.
-fn render_facts(session: &SessionSummary, panel: &AgentHistoryPanel) -> impl IntoElement {
+fn render_facts(session: &SessionSummary, panel: &AgentHistoryPanel, cx: &App) -> impl IntoElement {
     let counts = panel.counts.get(&session.id).copied();
     let messages = match counts {
         // `…` while the scan runs. A zero here would read as an empty session.
@@ -548,32 +500,37 @@ fn render_facts(session: &SessionSummary, panel: &AgentHistoryPanel) -> impl Int
         time_format::TimestampFormat::Relative,
     );
 
-    h_flex()
-        .w_full()
-        .gap_1p5()
-        .child(
-            Label::new(session.agent.label())
-                .size(LabelSize::Small)
-                .color(Color::Muted),
-        )
-        .children(messages.map(|messages| {
-            Label::new(messages)
-                .size(LabelSize::Small)
-                .color(Color::Muted)
-        }))
-        .children(subagents.map(|subagents| {
-            Label::new(subagents)
-                .size(LabelSize::Small)
-                .color(Color::Muted)
-        }))
-        .child(Label::new(when).size(LabelSize::Small).color(Color::Muted))
-        .children(
-            session
-                .model
-                .clone()
-                .map(|model| Label::new(model).size(LabelSize::Small).color(Color::Muted)),
-        )
-        .child(div().flex_1())
+    let mut facts: Vec<AnyElement> = vec![fact(session.agent.label())];
+    facts.extend(messages.map(fact));
+    facts.extend(subagents.map(fact));
+    facts.push(fact(when));
+    facts.extend(session.model.clone().map(|model| {
+        Label::new(model)
+            .size(LabelSize::Caption)
+            .color(Color::Muted)
+            .buffer_font(cx)
+            .into_any_element()
+    }));
+    let mut line = h_flex().w_full().gap_1().flex_wrap();
+    for (index, element) in facts.into_iter().enumerate() {
+        if index > 0 {
+            line = line.child(
+                Label::new("\u{b7}")
+                    .size(LabelSize::Caption)
+                    .color(Color::Muted),
+            );
+        }
+        line = line.child(element);
+    }
+    line
+}
+
+/// One fact of the line under a session: 11.5px, muted.
+fn fact(text: impl Into<SharedString>) -> AnyElement {
+    Label::new(text)
+        .size(LabelSize::Caption)
+        .color(Color::Muted)
+        .into_any_element()
 }
 
 /// Which worktree this session belongs to, and which branch it was on.
@@ -584,38 +541,25 @@ fn render_badges(
     open: bool,
     cx: &mut Context<AgentHistoryPanel>,
 ) -> impl IntoElement {
-    let colors = cx.theme().colors();
     let worktree = if !alive {
-        Some(("Unavailable worktree", Color::Warning))
+        Some(("Unavailable worktree", Some(Color::Warning)))
     } else if session.is_within(roots) {
-        Some(("Current worktree", Color::Muted))
+        Some(("Current worktree", None))
     } else {
         None
     };
     h_flex()
         .w_full()
-        .gap_1()
-        // The worktree badge is outlined with no fill and the branch badge is
-        // filled with no rule, so each overrides one of the chip's defaults. The
-        // chip also sets the label in the buffer font.
-        .children(open.then(|| {
-            Chip::new("Open")
-                .label_color(Color::Accent)
-                .bg_color(gpui::transparent_black())
-                .border_color(Color::Accent.color(cx))
-        }))
-        .children(worktree.map(|(label, color)| {
-            Chip::new(label)
-                .label_color(color)
-                .bg_color(gpui::transparent_black())
-        }))
-        .children(session.branch.clone().map(|branch| {
-            Chip::new(branch)
-                .truncate()
-                .icon(IconName::GitBranch)
-                .bg_color(colors.element_background)
-                .border_color(gpui::transparent_black())
-        }))
+        .gap_1p5()
+        .flex_wrap()
+        .children(open.then(|| session_chip("Open", None, true, None, cx)))
+        .children(worktree.map(|(label, colour)| session_chip(label, None, false, colour, cx)))
+        .children(
+            session
+                .branch
+                .clone()
+                .map(|branch| session_chip(branch, Some(IconName::GitBranch), false, None, cx)),
+        )
 }
 
 /// The expanded half of a row: everything a person needs to identify a session

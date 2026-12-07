@@ -4,11 +4,13 @@ use settings::{RegisterSetting, Settings};
 use std::{fmt::Write, num::NonZeroU32, time::Duration};
 use text::{Point, Selection};
 use ui::{
-    Button, ButtonCommon, Clickable, Context, FluentBuilder, IntoElement, LabelSize, ParentElement,
-    Render, Tooltip, Window, div,
+    ButtonCommon, Clickable, Context, FluentBuilder, IntoElement, ParentElement, Render, Tooltip,
+    Window, div,
 };
 use util::paths::FILE_ROW_COLUMN_DELIMITER;
-use workspace::{StatusBarSettings, StatusItemView, Workspace, item::ItemHandle};
+use workspace::{
+    StatusBarSettings, StatusItemView, Workspace, item::ItemHandle, status_bar_button,
+};
 
 #[derive(Copy, Clone, Debug, Default, PartialOrd, PartialEq)]
 pub(crate) struct SelectionStats {
@@ -223,8 +225,7 @@ impl Render for CursorPosition {
             let context = self.context.clone();
 
             el.child(
-                Button::new("go-to-line-column", text)
-                    .label_size(LabelSize::Small)
+                status_bar_button("go-to-line-column", text)
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(workspace) = this.workspace.upgrade() {
                             workspace.update(cx, |workspace, cx| {

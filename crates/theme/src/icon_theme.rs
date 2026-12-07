@@ -4,9 +4,8 @@ use collections::HashMap;
 use gpui::SharedString;
 
 use crate::Appearance;
-use crate::icon_theme_material::{
-    DIRECTORY_ICON_COLLAPSED, DIRECTORY_ICON_EXPANDED, material_file_icons, material_file_stems,
-    material_file_suffixes, material_named_directory_icons,
+use crate::icon_theme_zode::{
+    file_stems, file_suffixes, icon_keys, icon_path, named_folders, open_key,
 };
 
 /// A family of icon themes.
@@ -71,173 +70,219 @@ pub struct IconDefinition {
 
 /// The name of the default icon theme.
 ///
-/// This is the Material Icon Theme (vendored under
-/// `assets/icons/file_icons/material/`), not zode's original hand-authored icon set.
-/// See `icon_theme_material.rs` for the generated mapping tables and their provenance.
-pub const DEFAULT_ICON_THEME_NAME: &str = "Material Icon Theme";
+/// The set is drawn once per appearance, because its colours are part of the
+/// artwork and a tint that reads on a dark surface does not read on a light one.
+/// Both are named this, so the `icon_theme` setting has a single value; which of
+/// the two is served follows the active theme. See `icon_theme_zode.rs` for the
+/// mapping tables.
+pub const DEFAULT_ICON_THEME_NAME: &str = "Zode Icons";
 
-static DEFAULT_ICON_THEME: LazyLock<Arc<IconTheme>> = LazyLock::new(|| {
-    Arc::new(IconTheme {
-        id: "material".into(),
+static DARK_ICON_THEME: LazyLock<Arc<IconTheme>> =
+    LazyLock::new(|| Arc::new(build_icon_theme(Appearance::Dark)));
+static LIGHT_ICON_THEME: LazyLock<Arc<IconTheme>> =
+    LazyLock::new(|| Arc::new(build_icon_theme(Appearance::Light)));
+
+fn build_icon_theme(appearance: Appearance) -> IconTheme {
+    let path = |key: &str| SharedString::from(icon_path(appearance, key));
+    IconTheme {
+        id: match appearance {
+            Appearance::Dark => "zode-dark",
+            Appearance::Light => "zode-light",
+        }
+        .into(),
         name: DEFAULT_ICON_THEME_NAME.into(),
-        appearance: Appearance::Dark,
+        appearance,
         directory_icons: DirectoryIcons {
-            collapsed: Some(DIRECTORY_ICON_COLLAPSED.into()),
-            expanded: Some(DIRECTORY_ICON_EXPANDED.into()),
+            collapsed: Some(path("folder")),
+            expanded: Some(path(&open_key("folder"))),
         },
-        named_directory_icons: HashMap::from_iter(
-            material_named_directory_icons()
-                .into_iter()
-                .map(|(name, (collapsed, expanded))| {
-                    (
-                        name,
-                        DirectoryIcons {
-                            collapsed: Some(collapsed.into()),
-                            expanded: Some(expanded.into()),
-                        },
-                    )
-                }),
-        ),
-        // Material has no equivalent of zode's disclosure-triangle chevrons (VS Code
-        // relies on the OS/tree-widget chrome for that, not a themed icon), so these
-        // keep pointing at zode's own bundled chevron assets, unchanged.
+        named_directory_icons: named_folders()
+            .map(|(name, (collapsed, expanded))| {
+                (
+                    name,
+                    DirectoryIcons {
+                        collapsed: Some(path(&collapsed)),
+                        expanded: Some(path(&expanded)),
+                    },
+                )
+            })
+            .collect(),
+        // The chevrons are the editor's own monochrome icons, tinted by the
+        // surface they sit on, so they are shared by both appearances.
         chevron_icons: ChevronIcons {
             collapsed: Some("icons/file_icons/chevron_right.svg".into()),
             expanded: Some("icons/file_icons/chevron_down.svg".into()),
         },
-        file_stems: material_file_stems(),
-        file_suffixes: material_file_suffixes(),
-        file_icons: HashMap::from_iter(
-            material_file_icons()
-                .into_iter()
-                .map(|(ty, path)| (ty, IconDefinition { path: path.into() })),
-        ),
-    })
-});
+        file_stems: file_stems(),
+        file_suffixes: file_suffixes(),
+        file_icons: icon_keys()
+            .map(|key| {
+                let definition = IconDefinition { path: path(&key) };
+                (key, definition)
+            })
+            .collect(),
+    }
+}
 
-/// Returns the default icon theme.
+/// Returns the default icon theme, the set made for dark surfaces.
 pub fn default_icon_theme() -> Arc<IconTheme> {
-    DEFAULT_ICON_THEME.clone()
+    DARK_ICON_THEME.clone()
+}
+
+/// Returns the default icon theme made for `appearance`.
+pub fn icon_theme_for_appearance(appearance: Appearance) -> Arc<IconTheme> {
+    match appearance {
+        Appearance::Dark => DARK_ICON_THEME.clone(),
+        Appearance::Light => LIGHT_ICON_THEME.clone(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use assets::Assets;
+    use gpui::AssetSource as _;
+
+    const DARK_DIRECTORY: &str = "icons/file_icons/zode/dark/";
+
+    fn text(path: &Option<SharedString>) -> Option<&str> {
+        path.as_ref().map(|path| path.as_ref())
+    }
 
     #[test]
-    fn default_icon_theme_is_named_material() {
+    fn default_icon_theme_is_named_zode_icons() {
         let theme = default_icon_theme();
         assert_eq!(theme.name.as_ref(), DEFAULT_ICON_THEME_NAME);
-        assert_eq!(theme.name.as_ref(), "Material Icon Theme");
+        assert_eq!(theme.name.as_ref(), "Zode Icons");
     }
 
     #[test]
-    fn default_icon_theme_has_a_default_file_icon() {
+    fn every_mapping_points_at_a_defined_icon() {
         let theme = default_icon_theme();
-        let default_icon = theme
-            .file_icons
-            .get("default")
-            .expect("default icon theme must define a fallback \"default\" file icon");
-        assert!(
-            default_icon.path.starts_with("icons/file_icons/material/"),
-            "expected the default file icon to be a vendored Material asset, got {}",
-            default_icon.path
-        );
+        for (name, key) in theme.file_stems.iter().chain(theme.file_suffixes.iter()) {
+            assert!(
+                theme.file_icons.contains_key(key),
+                "{name:?} maps to {key:?}, which has no icon"
+            );
+        }
+        for key in ["default", "folder", "folder_open"] {
+            assert!(theme.file_icons.contains_key(key), "missing {key:?}");
+        }
+        for (name, directory) in &theme.named_directory_icons {
+            for path in [&directory.collapsed, &directory.expanded] {
+                let path = path.as_ref().expect("a named folder has both states");
+                assert!(
+                    theme.file_icons.values().any(|icon| &icon.path == path),
+                    "folder {name:?} uses {path}, which is not a defined icon"
+                );
+            }
+        }
     }
 
     #[test]
-    fn default_icon_theme_resolves_common_file_suffixes() {
+    fn every_icon_path_has_an_svg_in_the_dark_set() {
         let theme = default_icon_theme();
-
-        let rust_key = theme
-            .file_suffixes
-            .get("rs")
-            .expect("\"rs\" suffix must map to an icon key");
-        let rust_icon = theme
-            .file_icons
-            .get(rust_key)
-            .expect("the icon key for \"rs\" must have a registered file icon");
-        assert!(rust_icon.path.starts_with("icons/file_icons/material/"));
-
-        let toml_key = theme
-            .file_suffixes
-            .get("toml")
-            .expect("\"toml\" suffix must map to an icon key");
-        assert!(theme.file_icons.contains_key(toml_key));
+        for icon in theme.file_icons.values() {
+            assert!(
+                icon.path.starts_with(DARK_DIRECTORY),
+                "{} is not in the dark set",
+                icon.path
+            );
+            let svg = Assets
+                .load(&icon.path)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| panic!("{} is not an embedded asset", icon.path));
+            assert!(!svg.is_empty());
+        }
     }
 
     #[test]
-    fn default_icon_theme_resolves_docker_file_stem() {
-        let theme = default_icon_theme();
-        // The table is intentionally lowercase-only: `FileIcons::get_icon`
-        // (crates/file_icons/src/file_icons.rs) lowercases the real filename before
-        // looking it up here, so "Dockerfile" resolves via "dockerfile".
-        assert!(
-            theme.file_stems.contains_key("dockerfile"),
-            "expected \"dockerfile\" to be recognized by file stem, not just suffix"
-        );
-        assert!(
-            !theme.file_stems.contains_key("Dockerfile"),
-            "the table must hold exactly one canonical (lowercase) spelling; \
-             case-insensitivity is the lookup's job, not the table's"
-        );
+    fn every_embedded_svg_is_small_and_inert() {
+        let listed = Assets.list("icons/file_icons/zode/").unwrap();
+        assert!(!listed.is_empty(), "the icon set is embedded");
+        for path in listed {
+            let bytes = Assets.load(&path).unwrap().unwrap();
+            assert!(bytes.len() <= 1024, "{path} is {} bytes", bytes.len());
+            let text = std::str::from_utf8(&bytes).unwrap().to_lowercase();
+            for forbidden in ["<style", "<script"] {
+                assert!(!text.contains(forbidden), "{path} contains {forbidden}");
+            }
+        }
+    }
+
+    #[test]
+    fn both_appearances_embed_exactly_the_same_icons() {
+        let names = |directory: &str| {
+            let mut names = Assets
+                .list(directory)
+                .unwrap()
+                .into_iter()
+                .map(|path| path.rsplit('/').next().unwrap_or_default().to_string())
+                .collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+        let dark = names("icons/file_icons/zode/dark/");
+        assert!(!dark.is_empty());
+        assert_eq!(dark, names("icons/file_icons/zode/light/"));
     }
 
     #[test]
     fn default_icon_theme_has_populated_directory_and_chevron_icons() {
         let theme = default_icon_theme();
 
-        let collapsed = theme
-            .directory_icons
-            .collapsed
-            .as_ref()
-            .expect("default directory icon (collapsed) must be set");
-        let expanded = theme
-            .directory_icons
-            .expanded
-            .as_ref()
-            .expect("default directory icon (expanded) must be set");
-        assert!(collapsed.starts_with("icons/file_icons/material/"));
-        assert!(expanded.starts_with("icons/file_icons/material/"));
-
-        // Material has no chevron equivalent; zode's own bundled chevrons are kept.
-        let chevron_collapsed = theme
-            .chevron_icons
-            .collapsed
-            .as_ref()
-            .expect("chevron icon (collapsed) must be set");
-        let chevron_expanded = theme
-            .chevron_icons
-            .expanded
-            .as_ref()
-            .expect("chevron icon (expanded) must be set");
-        assert!(!chevron_collapsed.starts_with("icons/file_icons/material/"));
-        assert!(!chevron_expanded.starts_with("icons/file_icons/material/"));
+        assert_eq!(
+            text(&theme.directory_icons.collapsed),
+            Some("icons/file_icons/zode/dark/folder.svg")
+        );
+        assert_eq!(
+            text(&theme.directory_icons.expanded),
+            Some("icons/file_icons/zode/dark/folder_open.svg")
+        );
+        assert_eq!(
+            text(&theme.chevron_icons.collapsed),
+            Some("icons/file_icons/chevron_right.svg")
+        );
+        assert_eq!(
+            text(&theme.chevron_icons.expanded),
+            Some("icons/file_icons/chevron_down.svg")
+        );
     }
 
     #[test]
-    fn default_icon_theme_has_named_directory_icons() {
+    fn named_folders_have_a_closed_and_an_open_icon() {
         let theme = default_icon_theme();
-        assert!(
-            !theme.named_directory_icons.is_empty(),
-            "Material provides named-folder icons; the table must not be empty"
-        );
+        for (name, key) in [
+            ("node_modules", "folder_node_modules"),
+            ("src", "folder_src"),
+            (".github", "folder_git"),
+        ] {
+            let directory = theme
+                .named_directory_icons
+                .get(name)
+                .unwrap_or_else(|| panic!("{name} has a folder icon"));
+            assert_eq!(
+                text(&directory.collapsed),
+                Some(format!("{DARK_DIRECTORY}{key}.svg").as_str())
+            );
+            assert_eq!(
+                text(&directory.expanded),
+                Some(format!("{DARK_DIRECTORY}{key}_open.svg").as_str())
+            );
+        }
+    }
 
-        let src = theme
-            .named_directory_icons
-            .get("src")
-            .expect("\"src\" is a common folder name Material has an icon for");
-        assert!(
-            src.collapsed
-                .as_ref()
-                .unwrap()
-                .starts_with("icons/file_icons/material/")
-        );
-        assert!(
-            src.expanded
-                .as_ref()
-                .unwrap()
-                .starts_with("icons/file_icons/material/")
-        );
+    #[test]
+    fn mapping_keys_are_lowercase() {
+        let theme = default_icon_theme();
+        for name in theme
+            .file_stems
+            .keys()
+            .chain(theme.file_suffixes.keys())
+            .chain(theme.named_directory_icons.keys())
+        {
+            assert_eq!(name, &name.to_lowercase(), "lookups lowercase the name");
+        }
     }
 }

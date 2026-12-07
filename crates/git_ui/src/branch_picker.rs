@@ -64,14 +64,18 @@ pub fn open(
     let repository = workspace.project().read(cx).active_repository(cx);
 
     workspace.toggle_modal(window, cx, |window, cx| {
-        BranchList::new(
+        let list = BranchList::new(
             workspace_handle,
             repository,
             BranchListStyle::Modal,
             rems(34.),
             window,
             cx,
-        )
+        );
+        list.picker.update(cx, |picker, _| {
+            picker.delegate.hosted_as_modal = true;
+        });
+        list
     })
 }
 
@@ -85,7 +89,10 @@ pub fn popover(
     let (style, width) = if modal_style {
         (BranchListStyle::Modal, rems(34.))
     } else {
-        (BranchListStyle::Popover, rems(20.))
+        (
+            BranchListStyle::Popover,
+            rems_from_px(ui::design_metrics::branch_picker::POPOVER_WIDTH),
+        )
     };
 
     cx.new(|cx| {
@@ -117,7 +124,6 @@ pub struct BranchList {
     pub picker: Entity<Picker<BranchListDelegate>>,
     picker_focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
-    embedded: bool,
 }
 
 impl BranchList {
@@ -219,7 +225,6 @@ impl BranchList {
             picker_focus_handle,
             width,
             _subscriptions: subscriptions,
-            embedded,
         }
     }
 
@@ -316,15 +321,6 @@ impl Render for BranchList {
             .on_action(cx.listener(Self::handle_filter))
             .on_action(cx.listener(Self::handle_reload))
             .child(self.picker.clone())
-            .when(!self.embedded, |this| {
-                this.on_mouse_down_out({
-                    cx.listener(move |this, _, window, cx| {
-                        this.picker.update(cx, |this, cx| {
-                            this.cancel(&Default::default(), window, cx);
-                        })
-                    })
-                })
-            })
     }
 }
 
@@ -406,6 +402,9 @@ pub struct BranchListDelegate {
     focus_handle: FocusHandle,
     restore_selected_branch: Option<SharedString>,
     show_footer: bool,
+    /// Shown on its own in the workspace's modal layer, which floats a close
+    /// button over the query row, rather than in a popover or below a tab bar.
+    hosted_as_modal: bool,
     /// Whether a reload someone asked for is still running, which is what turns
     /// the reload icon into a spinner.
     reloading: bool,
@@ -447,6 +446,7 @@ impl BranchListDelegate {
             focus_handle: cx.focus_handle(),
             restore_selected_branch: None,
             show_footer: false,
+            hosted_as_modal: false,
             reloading: false,
             _reload_task: None,
         }
@@ -661,6 +661,9 @@ impl PickerDelegate for BranchListDelegate {
                     .flex_none()
                     .h_9()
                     .px_2p5()
+                    .when(self.reserves_modal_close_button_gutter(), |this| {
+                        this.pr(rems_from_px(workspace::MODAL_CLOSE_BUTTON_GUTTER.as_f32()))
+                    })
                     .gap_1()
                     .justify_between()
                     .child(editor.clone())
@@ -730,6 +733,10 @@ impl PickerDelegate for BranchListDelegate {
                 self.editor_position() == PickerEditorPosition::Start,
                 |this| this.child(Divider::horizontal()),
             )
+    }
+
+    fn reserves_modal_close_button_gutter(&self) -> bool {
+        self.hosted_as_modal
     }
 
     fn editor_position(&self) -> PickerEditorPosition {
@@ -1005,7 +1012,7 @@ impl PickerDelegate for BranchListDelegate {
                 if is_head_branch {
                     IconName::Check
                 } else if branch.is_remote() {
-                    IconName::Screen
+                    IconName::CloudDownload
                 } else {
                     IconName::GitBranch
                 }
@@ -1014,19 +1021,23 @@ impl PickerDelegate for BranchListDelegate {
 
         let entry_title = match entry {
             Entry::NewUrl { .. } => Label::new("Create Remote Repository")
+                .weight(gpui::FontWeight::MEDIUM)
                 .single_line()
                 .truncate()
                 .into_any_element(),
             Entry::NewBranch { name } => Label::new(format!("Create Branch: \"{name}\"…"))
+                .weight(gpui::FontWeight::MEDIUM)
                 .single_line()
                 .truncate()
                 .into_any_element(),
             Entry::NewRemoteName { name, .. } => Label::new(format!("Create Remote: \"{name}\""))
+                .weight(gpui::FontWeight::MEDIUM)
                 .single_line()
                 .truncate()
                 .into_any_element(),
             Entry::Branch { branch, positions } => {
                 HighlightedLabel::new(branch.name().to_string(), positions.clone())
+                    .weight(gpui::FontWeight::MEDIUM)
                     .single_line()
                     .truncate()
                     .into_any_element()
@@ -1090,7 +1101,7 @@ impl PickerDelegate for BranchListDelegate {
                         .child(
                             Icon::new(entry_icon)
                                 .color(if is_head_branch {
-                                    Color::Accent
+                                    Color::Success
                                 } else {
                                     Color::Muted
                                 })
@@ -1135,7 +1146,7 @@ impl PickerDelegate for BranchListDelegate {
                                             Label::new("•")
                                                 .alpha(0.5)
                                                 .color(Color::Muted)
-                                                .size(LabelSize::Small)
+                                                .size(LabelSize::XSmall)
                                         };
 
                                         h_flex()
@@ -1146,7 +1157,7 @@ impl PickerDelegate for BranchListDelegate {
                                                 this.child(
                                                     Label::new(author)
                                                         .color(Color::Muted)
-                                                        .size(LabelSize::Small),
+                                                        .size(LabelSize::XSmall),
                                                 )
                                             })
                                             .when_some(commit_time, |this, time| {
@@ -1154,7 +1165,7 @@ impl PickerDelegate for BranchListDelegate {
                                                     .child(
                                                         Label::new(time)
                                                             .color(Color::Muted)
-                                                            .size(LabelSize::Small),
+                                                            .size(LabelSize::XSmall),
                                                     )
                                             })
                                             .when_some(subject, |this, subj| {
@@ -1162,7 +1173,7 @@ impl PickerDelegate for BranchListDelegate {
                                                     .child(
                                                         Label::new(subj.to_string())
                                                             .color(Color::Muted)
-                                                            .size(LabelSize::Small)
+                                                            .size(LabelSize::XSmall)
                                                             .truncate()
                                                             .flex_1(),
                                                     )
@@ -1171,13 +1182,13 @@ impl PickerDelegate for BranchListDelegate {
                                                 this.child(
                                                     Label::new("No commits found")
                                                         .color(Color::Muted)
-                                                        .size(LabelSize::Small),
+                                                        .size(LabelSize::XSmall),
                                                 )
                                             })
                                             .into_any_element()
                                     } else {
                                         Label::new(message)
-                                            .size(LabelSize::Small)
+                                            .size(LabelSize::XSmall)
                                             .color(Color::Muted)
                                             .truncate()
                                             .into_any_element()
@@ -1523,7 +1534,6 @@ mod tests {
                         picker_focus_handle,
                         width: rems(34.),
                         _subscriptions: vec![_subscription],
-                        embedded: false,
                     }
                 })
             })

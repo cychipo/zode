@@ -242,7 +242,7 @@ async fn the_panel_sits_in_the_right_dock_after_agent_history(cx: &mut TestAppCo
         assert!(!panel.position_is_valid(workspace::dock::DockPosition::Left));
         assert!(!panel.starts_open(window, cx));
         assert_eq!(panel.activation_priority(), 6);
-        assert_eq!(panel.default_size(window, cx), gpui::px(320.));
+        assert_eq!(panel.default_size(window, cx), gpui::px(392.));
     });
 }
 
@@ -398,4 +398,68 @@ async fn two_adb_versions_are_reported_once_with_the_way_out(cx: &mut TestAppCon
     });
     assert!(message.contains("Use one Android SDK"), "{message}");
     assert!(cx.debug_bounds("devices-section-failed").is_some());
+}
+
+/// The panel's rhythm is the design's, at the design's 16px UI size: a 26px
+/// Reload on the summary line, and rows set 8px in from each edge.
+#[gpui::test]
+async fn the_summary_line_and_rows_have_the_design_sizes(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(settings::FontSize(16.));
+            });
+        });
+    });
+    let rig = Rig::linux();
+    rig.script_adb_devices(READY_PHONE);
+    let (panel, cx) = panel_in_window(cx, &rig, false).await;
+    activate(&panel, true, cx);
+    draw(cx);
+
+    let reload = cx
+        .debug_bounds("devices-reload")
+        .expect("Reload is on the summary line");
+    assert_eq!(reload.size, gpui::size(gpui::px(26.), gpui::px(26.)));
+    let summary = cx
+        .debug_bounds("devices-memory")
+        .expect("the summary text is drawn");
+    assert!(
+        summary.origin.y < reload.bottom() && reload.origin.y < summary.bottom(),
+        "Reload sits on the same line as the summary: {summary:?} {reload:?}"
+    );
+
+    let list = cx
+        .debug_bounds("android-A5")
+        .expect("the ready phone is listed");
+    assert_eq!(
+        list.origin.x,
+        gpui::px(8.),
+        "rows are set 8px in from the panel's left edge"
+    );
+}
+
+/// The dock's own header strip carries the title, beside the panel buttons; the
+/// panel starts with its summary line instead of a second strip with the title
+/// in it.
+#[gpui::test]
+async fn the_title_is_the_docks_and_not_a_strip_inside_the_panel(cx: &mut TestAppContext) {
+    init_test(cx);
+    let rig = Rig::linux();
+    rig.script_adb_devices(READY_PHONE);
+    let (panel, cx) = panel_in_window(cx, &rig, false).await;
+    activate(&panel, true, cx);
+    draw(cx);
+
+    cx.update(|window, cx| {
+        assert_eq!(panel.read(cx).header_title(window, cx), Some("Devices"));
+    });
+    let summary = cx
+        .debug_bounds("devices-memory")
+        .expect("the summary text is drawn");
+    assert!(
+        summary.origin.y < gpui::px(30.),
+        "a 40px strip of its own would push the summary below it: {summary:?}"
+    );
 }

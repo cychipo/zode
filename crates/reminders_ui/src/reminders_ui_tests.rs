@@ -11,6 +11,8 @@ fn init(cx: &mut TestAppContext) -> gpui::Entity<Reminders> {
     cx.set_notifications_supported(true);
     cx.set_system_idle_time(Some(Duration::ZERO));
     cx.update(|cx| {
+        // A database of its own: the reminders keep their schedule there.
+        cx.set_global(db::AppDatabase::test_new());
         let store = SettingsStore::test(cx);
         cx.set_global(store);
         RemindersSettings::register(cx);
@@ -181,6 +183,8 @@ mod tray {
 
     fn init(cx: &mut TestAppContext) {
         cx.update(|cx| {
+            // A database of its own: the reminders keep their schedule there.
+            cx.set_global(db::AppDatabase::test_new());
             let store = SettingsStore::test(cx);
             cx.set_global(store);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
@@ -294,6 +298,8 @@ mod bubble {
             tray_visible,
         );
         let reminders = cx.update(|cx| {
+            // A database of its own: the reminders keep their schedule there.
+            cx.set_global(db::AppDatabase::test_new());
             let store = SettingsStore::test(cx);
             cx.set_global(store);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
@@ -749,5 +755,124 @@ mod steppers {
             written.contains("\"interval_minutes\": 55"),
             "settings file after two presses: {written}"
         );
+    }
+}
+
+mod panel_colours {
+    use gpui::TestAppContext;
+    use ui::ActiveTheme as _;
+
+    use crate::{card_border, card_fill, ring_progress, ring_track, surface_border, surface_fill};
+
+    /// The panel is the theme's panel surface with the editor's fill for its
+    /// cards, so both appearances follow the theme and none is a tint of white or
+    /// black.
+    #[gpui::test]
+    async fn the_panel_and_its_cards_take_their_fills_from_the_theme(cx: &mut TestAppContext) {
+        super::tray_init(cx);
+        cx.update(|cx| {
+            let colors = cx.theme().colors().clone();
+            assert_eq!(surface_fill(cx), colors.panel_background);
+            assert_eq!(surface_border(cx), colors.border_selected);
+            assert_eq!(card_fill(cx), colors.editor_background);
+            assert_eq!(card_border(cx), colors.border);
+            assert_eq!(ring_track(cx), colors.element_background);
+            assert_eq!(ring_progress(cx), colors.text_muted);
+            assert_eq!(card_fill(cx).a, 1., "a card is an opaque surface");
+        });
+    }
+}
+
+mod rows {
+    use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext, px};
+    use settings::SettingsStore;
+
+    /// Overlays2 draws the reminders as one card with 6px of padding and rows with
+    /// 8px of their own, the row's start button as a plain secondary button.
+    #[gpui::test]
+    async fn the_reminders_card_pads_6_and_each_row_8(cx: &mut TestAppContext) {
+        super::bubble::init(cx, true);
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.theme.ui_font_size = Some(16.0.into());
+                });
+            })
+        });
+        cx.simulate_tray_click();
+        let window = cx.windows()[0];
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let card = cx
+            .debug_bounds("reminders-card")
+            .expect("the reminders card is drawn");
+        let ring = cx
+            .debug_bounds("reminder-ring-water")
+            .expect("the water row is drawn");
+        // 1px border, 6px card padding, 8px row padding.
+        assert_eq!(ring.origin.x - card.origin.x, px(1. + 6. + 8.));
+    }
+}
+
+mod start_over {
+    use std::time::Duration;
+
+    use gpui::{TestAppContext, VisualTestContext};
+    use reminders::{FocusPhase, ReminderKind};
+
+    fn open_panel(cx: &mut TestAppContext) -> VisualTestContext {
+        cx.simulate_tray_click();
+        let window = cx.windows()[0];
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx
+    }
+
+    #[gpui::test]
+    async fn a_reminder_row_starts_its_interval_over(cx: &mut TestAppContext) {
+        let reminders = super::bubble::init(cx, true);
+        super::bubble::advance(cx, 30);
+        let cx = &mut open_panel(cx);
+
+        let reset = cx
+            .debug_bounds("reminder-reset-water")
+            .expect("a running reminder offers to start over");
+        cx.simulate_click(reset.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        let left = reminders.read_with(cx, |reminders, cx| {
+            let now = cx.background_executor().now();
+            reminders
+                .schedule()
+                .next_due(ReminderKind::Water)
+                .map(|due| due.saturating_duration_since(now))
+        });
+        assert_eq!(left, Some(Duration::from_secs(60)), "a full minute again");
+    }
+
+    #[gpui::test]
+    async fn the_focus_timer_starts_over_from_the_first_round(cx: &mut TestAppContext) {
+        let reminders = super::bubble::init(cx, true);
+        reminders.update(cx, |reminders, cx| {
+            reminders.start_focus(cx);
+            reminders.skip_focus_phase(cx);
+            reminders.skip_focus_phase(cx);
+        });
+        let cx = &mut open_panel(cx);
+
+        let reset = cx
+            .debug_bounds("focus-reset")
+            .expect("a running focus timer offers to start over");
+        cx.simulate_click(reset.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        let timer = reminders.read_with(cx, |reminders, _| reminders.schedule().focus());
+        let timer = timer.expect("starting over keeps the timer");
+        assert_eq!((timer.phase, timer.rounds), (FocusPhase::Focus, 0));
     }
 }

@@ -9,11 +9,14 @@ use std::path::PathBuf;
 
 use gpui::{App, Entity, EntityId, SharedString, Task, WeakEntity, Window};
 use project::{Project, ProjectGroupKey, path_suffix};
-use ui::{ContextMenu, IconName};
+use ui::design_metrics::footprint;
+use ui::{ContextMenu, IconName, rems_from_px};
 use util::disambiguate::compute_disambiguation_details;
 use workspace::MultiWorkspace;
 
-use super::{FootprintRoots, Footprints, Pid, ProjectFootprint, format_cpu, format_memory};
+use super::{
+    FootprintRoots, Footprints, Pid, ProjectFootprint, footprint_panel, format_cpu, format_memory,
+};
 
 /// Every `DISCOVERY_EVERY`th tick is a discovery pass (10 x 3s = 30s), so one
 /// timer drives both rhythms and they can never interleave on the sampler.
@@ -199,12 +202,26 @@ pub(crate) fn build_popover(
     cx: &mut App,
 ) -> Entity<ContextMenu> {
     ContextMenu::build(window, cx, move |mut menu, _window, _cx| {
+        menu = menu.fixed_width(rems_from_px(footprint::WIDTH).into());
         if footprints.0.is_empty() {
             return menu.label("No tracked projects");
         }
-        for (_, label, footprint) in &footprints.0 {
-            menu = menu.label(format!("{label}  {}", render_project_line(footprint)));
+        let largest = footprints
+            .0
+            .iter()
+            .filter_map(|(_, _, footprint)| footprint.memory_bytes)
+            .max()
+            .unwrap_or(0);
+        let header = footprints.clone();
+        menu = menu
+            .custom_row(move |_window, cx| footprint_panel::header(&header, cx))
+            .custom_row(|_window, _cx| footprint_panel::captions());
+        for (_, label, measured) in &footprints.0 {
+            let (label, measured) = (label.clone(), *measured);
+            menu = menu.custom_row(move |_window, cx| {
+                footprint_panel::row(label.clone(), measured, largest, cx)
+            });
         }
-        menu
+        menu.custom_row(|_window, cx| footprint_panel::note(cx))
     })
 }

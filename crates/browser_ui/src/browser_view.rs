@@ -5,8 +5,8 @@ use crate::page_view::{DevToolsLevel, PageEvent, PageEvents, PageView, page_view
 use editor::Editor;
 use futures::StreamExt as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, NativeViewId,
-    NativeViewListener, NativeViewState, SharedString, Task, Window,
+    App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    NativeViewId, NativeViewListener, NativeViewState, Pixels, SharedString, Task, Window,
 };
 use settings::Settings as _;
 use std::{path::PathBuf, rc::Rc, time::Duration};
@@ -28,6 +28,51 @@ pub(crate) struct DownloadStatus {
     pub(crate) succeeded: Option<bool>,
 }
 
+/// The page calls a newly made page still needs. Each runs WebView2's message
+/// loop, so they are made once the update that decided on them is over.
+struct PageCalls {
+    load_url: Option<String>,
+    focus: bool,
+}
+
+/// Lets one page be made at a time across every tab. WebView2's start-up runs a
+/// message loop, which runs other tabs' tasks, and a second start-up begun from
+/// inside it would nest in the first.
+#[derive(Default)]
+struct PageCreationTurn(Rc<futures::lock::Mutex<()>>);
+
+impl gpui::Global for PageCreationTurn {}
+
+/// Runs `call` on `page` from a task of its own, once the current update is
+/// over. Loading, focusing, hiding, inspecting and closing a WebView2 page run
+/// its message loop or move focus to GPUI's window, which calls back into
+/// GPUI, and an app held by an update cannot answer.
+fn call_page_outside_update(
+    page: &Rc<dyn PageView>,
+    cx: &App,
+    call: impl FnOnce(&dyn PageView) + 'static,
+) {
+    let page = page.clone();
+    cx.foreground_executor()
+        .spawn(async move { call(page.as_ref()) })
+        .detach();
+}
+
+/// Closes `page` the same way: its webview closes with the last handle to it.
+fn close_page_outside_update(page: Rc<dyn PageView>, cx: &App) {
+    cx.foreground_executor()
+        .spawn(async move { drop(page) })
+        .detach();
+}
+
+/// What a page is made with, read when it is made rather than when asked for.
+struct PageRequest {
+    url: String,
+    bounds: Bounds<Pixels>,
+    user_agent: Option<&'static str>,
+    events: PageEvents,
+}
+
 /// A browser tab. Its webview exists only while the tab has been shown and not
 /// since released: a restored or long-hidden tab is just a URL until it is seen.
 pub struct BrowserView {
@@ -43,11 +88,12 @@ pub struct BrowserView {
     pub(crate) rotated: bool,
     pub(crate) find_bar: Option<Entity<Editor>>,
     pub(crate) download: Option<DownloadStatus>,
-    page: Option<Box<dyn PageView>>,
+    page: Option<Rc<dyn PageView>>,
     native_view_id: NativeViewId,
     native_state: Option<NativeViewState>,
     events: PageEvents,
     _event_loop: Task<()>,
+    create_page_task: Option<Task<()>>,
     release_page_task: Option<Task<()>>,
     devtools_watch: Option<Task<()>>,
     /// Whether `devtools_watch` was started by the page's context menu, which
@@ -81,15 +127,22 @@ impl BrowserView {
             editor
         });
         let page_focus = cx.focus_handle();
-        cx.on_focus(&page_focus, window, |this, _window, _cx| {
+        cx.on_focus(&page_focus, window, |this, _window, cx| {
             if let Some(page) = &this.page {
-                page.focus();
+                call_page_outside_update(page, cx, |page| page.focus());
             }
         })
         .detach();
-        cx.on_blur(&page_focus, window, |this, _window, _cx| {
+        cx.on_blur(&page_focus, window, |this, _window, cx| {
             if let Some(page) = &this.page {
-                page.focus_parent();
+                call_page_outside_update(page, cx, |page| page.focus_parent());
+            }
+        })
+        .detach();
+        // A closed tab is released inside an update.
+        cx.on_release(|this, cx| {
+            if let Some(page) = this.page.take() {
+                close_page_outside_update(page, cx);
             }
         })
         .detach();
@@ -128,6 +181,7 @@ impl BrowserView {
             native_state: None,
             events,
             _event_loop: event_loop,
+            create_page_task: None,
             release_page_task: None,
             devtools_watch: None,
             watching_for_menu: false,
@@ -156,10 +210,24 @@ impl BrowserView {
     }
 
     pub fn shows_page(&self) -> bool {
-        self.page.is_some()
+        self.native_view_wanted()
+            && self.page.is_some()
             && self
                 .native_state
                 .is_some_and(|state| state.shows_native_view())
+    }
+
+    /// A blank tab has nothing for the web view to show, and a web view in front
+    /// of the new-tab page would hide it behind a white rectangle.
+    fn native_view_wanted(&self) -> bool {
+        self.url != BLANK_URL
+    }
+
+    fn sync_page_visibility(&self, cx: &App) {
+        if let (Some(page), Some(state)) = (&self.page, self.native_state) {
+            let visible = state.shows_native_view() && self.native_view_wanted();
+            call_page_outside_update(page, cx, move |page| page.set_visible(visible));
+        }
     }
 
     fn native_state_changed(
@@ -173,45 +241,141 @@ impl BrowserView {
         if state.visible {
             self.release_page_task = None;
             if self.page.is_none() && self.error.is_none() {
-                self.create_page(state, window, cx);
+                self.create_page(window, cx);
             }
         } else if self.page.is_some() && self.release_page_task.is_none() {
             self.schedule_page_release(cx);
         }
         if let Some(page) = &self.page {
             page.set_bounds(self.page_bounds(state));
-            page.set_visible(state.shows_native_view());
         }
+        self.sync_page_visibility(cx);
         if was_showing != self.shows_page() {
             cx.notify();
         }
     }
 
-    fn create_page(&mut self, state: NativeViewState, window: &mut Window, cx: &mut Context<Self>) {
+    /// Makes the page from a task of its own, outside any update: WebView2
+    /// runs a message loop while it starts, which runs GPUI's tasks and window
+    /// callbacks, and those cannot reach an app that is being updated.
+    fn create_page(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.create_page_task.is_some() {
+            return;
+        }
         let Some(factory) = page_view_factory(cx) else {
             self.error = Some("The in-IDE browser is not available on this system.".into());
             cx.notify();
             return;
         };
-        let bounds = self.page_bounds(state);
-        let user_agent = self.viewport.user_agent();
-        match factory.create(&self.url, bounds, user_agent, window, self.events.clone()) {
-            Ok(page) => {
-                if (self.zoom - 1.0).abs() > f64::EPSILON {
-                    page.set_zoom(self.zoom);
+        let turn = cx.default_global::<PageCreationTurn>().0.clone();
+        self.create_page_task = Some(cx.spawn_in(window, async move |this, cx| {
+            // Taken before the request is read, so the request is what the tab
+            // wants once its page can actually be made.
+            let creating = turn.lock().await;
+            let request = this
+                .update(cx, |this, _| this.page_request())
+                .ok()
+                .flatten();
+            let Some(request) = request else {
+                this.update(cx, |this, _| this.create_page_task = None).ok();
+                return;
+            };
+            let window = cx.window_handle();
+            let page = factory.create(
+                &request.url,
+                request.bounds,
+                request.user_agent,
+                window,
+                request.events.clone(),
+                cx,
+            );
+            drop(creating);
+            let page: Rc<dyn PageView> = match page {
+                Ok(page) => Rc::from(page),
+                Err(error) => {
+                    this.update(cx, |this, cx| this.page_failed(error, cx)).ok();
+                    return;
                 }
-                if self.page_focus.is_focused(window) {
+            };
+            let calls = this
+                .update_in(cx, |this, window, cx| {
+                    this.page_created(&page, request, window, cx)
+                })
+                .ok()
+                .flatten();
+            if let Some(calls) = calls {
+                if let Some(url) = calls.load_url {
+                    page.load_url(&url);
+                }
+                if calls.focus {
                     page.focus();
                 }
-                self.page = Some(page);
             }
-            Err(error) => {
-                log::error!("failed to create the in-IDE browser page: {error:#}");
-                crate::mark_unavailable(cx);
-                self.error = Some(format!("Could not start the browser: {error}").into());
+            // A page the tab did not keep, because it closed meanwhile or now
+            // wants another, closes here, outside any update.
+        }));
+    }
+
+    /// What a page made now needs, or `None` when the tab no longer wants one.
+    fn page_request(&self) -> Option<PageRequest> {
+        if self.page.is_some() || self.error.is_some() {
+            return None;
+        }
+        let state = self.native_state.filter(|state| state.visible)?;
+        Some(PageRequest {
+            url: self.url.clone(),
+            bounds: self.page_bounds(state),
+            user_agent: self.viewport.user_agent(),
+            events: self.events.clone(),
+        })
+    }
+
+    fn page_failed(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
+        self.create_page_task = None;
+        log::error!("failed to create the in-IDE browser page: {error:#}");
+        crate::mark_unavailable(cx);
+        self.error = Some(format!("Could not start the browser: {error}").into());
+        cx.notify();
+    }
+
+    /// The tab may have moved on while the page was being made: it may now
+    /// show another address, need another user agent, or be hidden. Returns
+    /// the calls the kept page still needs, or `None` when it is not kept.
+    fn page_created(
+        &mut self,
+        page: &Rc<dyn PageView>,
+        request: PageRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<PageCalls> {
+        self.create_page_task = None;
+        if request.user_agent != self.viewport.user_agent() {
+            self.create_page(window, cx);
+            return None;
+        }
+        let calls = PageCalls {
+            load_url: (request.url != self.url).then(|| self.url.clone()),
+            focus: self.page_focus.is_focused(window),
+        };
+        if (self.zoom - 1.0).abs() > f64::EPSILON {
+            page.set_zoom(self.zoom);
+        }
+        self.page = Some(page.clone());
+        match self.native_state {
+            Some(state) if state.visible => {
+                if let Some(page) = &self.page {
+                    page.set_bounds(self.page_bounds(state));
+                }
+            }
+            _ => {
+                if self.release_page_task.is_none() {
+                    self.schedule_page_release(cx);
+                }
             }
         }
+        self.sync_page_visibility(cx);
         cx.notify();
+        Some(calls)
     }
 
     /// Releasing a hidden page frees its web process; the URL stays, and the
@@ -238,7 +402,7 @@ impl BrowserView {
             self.schedule_page_release(cx);
             return;
         }
-        self.drop_page();
+        self.drop_page(cx);
         cx.notify();
     }
 
@@ -250,15 +414,16 @@ impl BrowserView {
 
     /// Drops the page, and with it a download it was still running, which
     /// would otherwise stay "in progress" forever.
-    fn drop_page(&mut self) -> bool {
-        let had_page = self.page.take().is_some();
-        if had_page {
-            self.loading = false;
-            if self.download_in_flight() {
-                self.download = None;
-            }
+    fn drop_page(&mut self, cx: &App) -> bool {
+        let Some(page) = self.page.take() else {
+            return false;
+        };
+        close_page_outside_update(page, cx);
+        self.loading = false;
+        if self.download_in_flight() {
+            self.download = None;
         }
-        had_page
+        true
     }
 
     pub(crate) fn handle_page_event(
@@ -323,6 +488,7 @@ impl BrowserView {
             return;
         }
         self.url = url;
+        self.sync_page_visibility(cx);
         if !self.address_bar.focus_handle(cx).is_focused(window) {
             self.show_url_in_address_bar(window, cx);
         }
@@ -365,11 +531,13 @@ impl BrowserView {
     pub fn navigate(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         self.url = url;
         self.error = None;
+        self.sync_page_visibility(cx);
         self.show_url_in_address_bar(window, cx);
         if let Some(page) = &self.page {
-            page.load_url(&self.url);
-        } else if let Some(state) = self.native_state.filter(|state| state.visible) {
-            self.create_page(state, window, cx);
+            let url = self.url.clone();
+            call_page_outside_update(page, cx, move |page| page.load_url(&url));
+        } else if self.native_state.is_some_and(|state| state.visible) {
+            self.create_page(window, cx);
         }
         window.focus(&self.page_focus, cx);
         cx.emit(BrowserViewEvent::TabChanged);
@@ -412,13 +580,20 @@ impl BrowserView {
     }
 
     pub(crate) fn toggle_devtools(&mut self, cx: &mut Context<Self>) {
-        let opened = self
-            .page
-            .as_ref()
-            .is_some_and(|page| page.toggle_devtools());
-        if opened {
-            self.watch_devtools(DEVTOOLS_OPEN_CHECKS, false, cx);
-        }
+        let Some(page) = self.page.clone() else {
+            return;
+        };
+        // Opening or closing the tools runs WebView2's message loop, so it is
+        // done once this update is over.
+        cx.spawn(async move |this, cx| {
+            if page.toggle_devtools() {
+                this.update(cx, |this, cx| {
+                    this.watch_devtools(DEVTOOLS_OPEN_CHECKS, false, cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// The tools' window is made a moment after it is asked for, docked or
@@ -513,9 +688,9 @@ impl BrowserView {
         let user_agent_changed = preset.user_agent() != self.viewport.user_agent();
         self.viewport = preset;
         self.rotated = false;
-        if user_agent_changed && self.drop_page() {
-            if let Some(state) = self.native_state.filter(|state| state.visible) {
-                self.create_page(state, window, cx);
+        if user_agent_changed && self.drop_page(cx) {
+            if self.native_state.is_some_and(|state| state.visible) {
+                self.create_page(window, cx);
             }
         } else {
             self.relayout_page();

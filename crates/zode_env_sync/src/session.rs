@@ -107,6 +107,10 @@ pub struct EnvSession {
     /// `Arc` so a spawned task can hold the key without copying its bytes into
     /// a second allocation that nothing zeroes.
     env_dek: Option<Arc<EnvDek>>,
+    /// The account `env_dek` was loaded for. A key held for someone who has
+    /// since signed out must not encrypt or decrypt for whoever signed in
+    /// next. `None` only for a key a test unlocked directly.
+    key_owner: Option<String>,
     manifest: Manifest,
     reconciliation: crate::Reconciliation,
     bindings: Bindings,
@@ -194,6 +198,7 @@ impl EnvSession {
         Self {
             account,
             env_dek: None,
+            key_owner: None,
             manifest: Manifest::new(),
             reconciliation: crate::Reconciliation::default(),
             bindings: Bindings::load(paths::env_bindings_file()),
@@ -251,8 +256,23 @@ impl EnvSession {
         &self.bindings
     }
 
-    pub fn is_unlocked(&self) -> bool {
-        self.env_dek.is_some()
+    pub fn is_unlocked(&self, cx: &App) -> bool {
+        self.key(cx).is_some()
+    }
+
+    /// The key, when it belongs to the account signed in now.
+    fn key(&self, cx: &App) -> Option<Arc<EnvDek>> {
+        if let Some(owner) = &self.key_owner
+            && signed_in_user_id(&self.account, cx).as_deref() != Some(owner.as_str())
+        {
+            return None;
+        }
+        self.env_dek.clone()
+    }
+
+    fn hold_key(&mut self, env_dek: EnvDek, owner: String) {
+        self.env_dek = Some(Arc::new(env_dek));
+        self.key_owner = Some(owner);
     }
 
     /// Records which cloud project a checkout stands for.
@@ -289,16 +309,22 @@ impl EnvSession {
     /// has nothing — so opening the menu on a machine that has synced before
     /// costs no request at all.
     pub fn unlock(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        if self.env_dek.is_some() {
+        if self.key(cx).is_some() {
             return Task::ready(());
         }
+        // Whatever is held belongs to someone who is no longer signed in.
+        self.env_dek = None;
+        self.key_owner = None;
         let account = self.account.clone();
         let credentials = account.read(cx).credentials_provider();
+        let Some(user_id) = signed_in_user_id(&account, cx) else {
+            return Task::ready(());
+        };
 
         cx.spawn(async move |this, cx| {
-            if let Some(found) = keystore::read(&credentials, cx).await {
+            if let Some(found) = keystore::read(&credentials, &user_id, cx).await {
                 _ = this.update(cx, |this, cx| {
-                    this.env_dek = Some(Arc::new(found));
+                    this.hold_key(found, user_id.clone());
                     this.set_status(EnvStatus::Idle, cx);
                 });
                 return;
@@ -306,7 +332,7 @@ impl EnvSession {
 
             // Nothing cached. The wrapped key lives on the server and only the
             // recovery key opens it, so this machine must already hold that.
-            let Some(dek) = zode_sync::keystore::read(&credentials, cx).await else {
+            let Some(dek) = zode_sync::keystore::read(&credentials, &user_id, cx).await else {
                 _ = this.update(cx, |this, cx| {
                     this.set_status(EnvStatus::NeedsRecoveryKey, cx);
                 });
@@ -317,6 +343,12 @@ impl EnvSession {
                 _ = this.update(cx, |this, cx| this.set_status(unavailable(), cx));
                 return;
             };
+            // The recovery key above is `user_id`'s; a credential for whoever
+            // signed in since would fetch and cache an env key across the two.
+            if context.credential.user_id.as_str() != user_id {
+                _ = this.update(cx, |this, cx| this.set_status(account_changed(), cx));
+                return;
+            }
 
             match fetch_env_key(&context, &dek).await {
                 Ok(Some(env_dek)) => {
@@ -329,7 +361,7 @@ impl EnvSession {
                         log::warn!("the env key could not be cached in the keychain: {error}");
                     }
                     _ = this.update(cx, |this, cx| {
-                        this.env_dek = Some(Arc::new(env_dek));
+                        this.hold_key(env_dek, user_id.clone());
                         this.set_status(EnvStatus::Idle, cx);
                     });
                 }
@@ -359,14 +391,22 @@ impl EnvSession {
     pub fn create_key(&mut self, cx: &mut Context<Self>) -> Task<anyhow::Result<()>> {
         let account = self.account.clone();
         let credentials = account.read(cx).credentials_provider();
+        let user_id = signed_in_user_id(&account, cx);
 
         cx.spawn(async move |this, cx| {
-            let dek = zode_sync::keystore::read(&credentials, cx)
+            let user_id = user_id.ok_or_else(|| anyhow::anyhow!("no account is signed in"))?;
+            let dek = zode_sync::keystore::read(&credentials, &user_id, cx)
                 .await
                 .ok_or_else(|| anyhow::anyhow!("this machine has no recovery key yet"))?;
             let context = build_context(&account, cx)
                 .await
                 .ok_or_else(|| anyhow::anyhow!("the sync service could not be reached"))?;
+            // Wrapping under `user_id`'s recovery key and storing under another
+            // account's credential would leave a key neither account can open.
+            anyhow::ensure!(
+                context.credential.user_id.as_str() == user_id,
+                "the account changed while the key was being created"
+            );
 
             let env_dek = EnvDek::generate()?;
             let wrapped = env_dek::wrap_key(&dek, &context.credential.user_id, &env_dek)
@@ -395,7 +435,7 @@ impl EnvSession {
 
             keystore::write(&credentials, &context.credential.user_id, &env_dek, cx).await?;
             this.update(cx, |this, cx| {
-                this.env_dek = Some(Arc::new(env_dek));
+                this.hold_key(env_dek, user_id.clone());
                 this.set_status(EnvStatus::Done("environment sync is ready".into()), cx);
             })?;
             Ok(())
@@ -418,7 +458,7 @@ impl EnvSession {
         if self.refuse_while_applying(cx) {
             return;
         }
-        let Some(env_dek) = self.env_dek.clone() else {
+        let Some(env_dek) = self.key(cx) else {
             self.set_status(EnvStatus::NeedsRecoveryKey, cx);
             return;
         };
@@ -458,7 +498,7 @@ impl EnvSession {
             return Task::ready(());
         }
         self.drop_stale_difference();
-        let Some(env_dek) = self.env_dek.clone() else {
+        let Some(env_dek) = self.key(cx) else {
             self.set_status(EnvStatus::NeedsRecoveryKey, cx);
             return Task::ready(());
         };
@@ -544,7 +584,7 @@ impl EnvSession {
         let Some((prepared, target)) = self.prepared.take() else {
             return;
         };
-        let Some(env_dek) = self.env_dek.clone() else {
+        let Some(env_dek) = self.key(cx) else {
             self.set_status(EnvStatus::NeedsRecoveryKey, cx);
             return;
         };
@@ -592,7 +632,7 @@ impl EnvSession {
         if self.refuse_while_applying(cx) {
             return;
         }
-        let Some(env_dek) = self.env_dek.clone() else {
+        let Some(env_dek) = self.key(cx) else {
             self.set_status(EnvStatus::NeedsRecoveryKey, cx);
             return;
         };
@@ -648,7 +688,7 @@ impl EnvSession {
             return;
         }
         self.drop_stale_difference();
-        let Some(env_dek) = self.env_dek.clone() else {
+        let Some(env_dek) = self.key(cx) else {
             self.set_status(EnvStatus::NeedsRecoveryKey, cx);
             return;
         };
@@ -869,7 +909,7 @@ impl EnvSession {
         if self.refuse_while_applying(cx) {
             return;
         }
-        let Some(env_dek) = self.env_dek.clone() else {
+        let Some(env_dek) = self.key(cx) else {
             self.set_status(EnvStatus::NeedsRecoveryKey, cx);
             return;
         };
@@ -1156,7 +1196,7 @@ impl EnvSession {
 
     /// Writes the catalogue back to the server.
     fn save_manifest(&mut self, cx: &mut Context<Self>) {
-        let Some(env_dek) = self.env_dek.clone() else {
+        let Some(env_dek) = self.key(cx) else {
             self.set_status(EnvStatus::NeedsRecoveryKey, cx);
             return;
         };
@@ -1363,8 +1403,20 @@ async fn list_entries(context: &SyncContext) -> Result<Vec<crate::RemoteEntry>, 
     }
 }
 
+fn signed_in_user_id(account: &Entity<Account>, cx: &App) -> Option<String> {
+    account
+        .read(cx)
+        .status()
+        .user()
+        .map(|user| user.id.to_string())
+}
+
 fn unavailable() -> EnvStatus {
     EnvStatus::Failed("sign in again — this session could not be used".into())
+}
+
+fn account_changed() -> EnvStatus {
+    EnvStatus::Failed("the account changed while the vault was opening — open it again".into())
 }
 
 /// Reads and unwraps the stored environment key. `Ok(None)` means none exists.
@@ -1387,11 +1439,12 @@ async fn fetch_env_key(context: &SyncContext, dek: &Dek) -> Result<Option<EnvDek
 }
 
 async fn build_context(account: &Entity<Account>, cx: &mut gpui::AsyncApp) -> Option<SyncContext> {
-    // `api_credential` refreshes a near-expired token and answers `None` for
-    // every reason the caller must not proceed on: signed out, credential
-    // rejected, service unreachable.
+    // Every request here follows something the user did, so the backoff that
+    // holds automatic refreshes back does not apply. `None` still covers every
+    // reason the caller must not proceed on: signed out, credential rejected,
+    // service unreachable.
     let credential = account
-        .update(cx, |account, cx| account.api_credential(cx))
+        .update(cx, |account, cx| account.api_credential_for_user_action(cx))
         .await?;
     let (http_client, api_url) = account.read_with(cx, |account, _| {
         (account.http_client(), account.api_url().to_string())
@@ -1433,6 +1486,53 @@ mod tests {
             })
         });
         cx.update(|cx| cx.new(|_| EnvSession::new(account)))
+    }
+
+    #[gpui::test]
+    fn a_key_loaded_for_one_account_is_never_used_for_the_next(cx: &mut TestAppContext) {
+        let session = session(cx);
+        session.update(cx, |session, cx| {
+            session.hold_key(EnvDek::from_bytes([0x33; zode_sync::DEK_LEN]), "1".into());
+            assert!(
+                session.is_unlocked(cx),
+                "the account that loaded the key holds it"
+            );
+        });
+
+        let account = session.read_with(cx, |session, _| session.account.clone());
+        account.update(cx, |account, cx| {
+            account.set_status_for_test(
+                AccountStatus::SignedIn(AccountUser {
+                    id: "2".into(),
+                    email: "grace@example.com".into(),
+                    name: None,
+                    avatar_url: None,
+                }),
+                cx,
+            )
+        });
+
+        session.update(cx, |session, cx| {
+            assert!(
+                !session.is_unlocked(cx),
+                "the key followed the account change"
+            );
+            session.save_manifest(cx);
+            assert!(
+                matches!(session.status(), EnvStatus::NeedsRecoveryKey),
+                "an operation for the new account is refused, not run with the old key"
+            );
+        });
+
+        let unlock = session.update(cx, |session, cx| session.unlock(cx));
+        cx.run_until_parked();
+        drop(unlock);
+        session.read_with(cx, |session, _| {
+            assert!(
+                session.env_dek.is_none(),
+                "unlocking for the new account drops the old key"
+            );
+        });
     }
 
     #[gpui::test]
@@ -2227,5 +2327,184 @@ mod tests {
                 "clearing work in flight would only come straight back and look broken",
             );
         });
+    }
+
+    /// A keychain by URL that counts writes, holding account 1's recovery key.
+    struct RecoveryKeychain {
+        entries: std::sync::Mutex<std::collections::HashMap<String, (String, Vec<u8>)>>,
+        writes: std::sync::atomic::AtomicUsize,
+    }
+
+    impl RecoveryKeychain {
+        fn holding_account_one_s_recovery_key() -> Arc<Self> {
+            let entries = std::collections::HashMap::from([(
+                "zode://sync-key/1".to_string(),
+                ("1".to_string(), vec![0x44; zode_sync::DEK_LEN]),
+            )]);
+            Arc::new(Self {
+                entries: std::sync::Mutex::new(entries),
+                writes: std::sync::atomic::AtomicUsize::new(0),
+            })
+        }
+
+        fn writes(&self) -> usize {
+            self.writes.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl credentials_provider::CredentialsProvider for RecoveryKeychain {
+        fn read_credentials<'a>(
+            &'a self,
+            url: &'a str,
+            _cx: &'a gpui::AsyncApp,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = anyhow::Result<Option<(String, Vec<u8>)>>> + 'a>,
+        > {
+            let found = self
+                .entries
+                .lock()
+                .expect("the fake keychain is not poisoned")
+                .get(url)
+                .cloned();
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn write_credentials<'a>(
+            &'a self,
+            url: &'a str,
+            username: &'a str,
+            password: &'a [u8],
+            _cx: &'a gpui::AsyncApp,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + 'a>> {
+            self.writes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.entries
+                .lock()
+                .expect("the fake keychain is not poisoned")
+                .insert(url.into(), (username.into(), password.to_vec()));
+            Box::pin(async { Ok(()) })
+        }
+
+        fn delete_credentials<'a>(
+            &'a self,
+            url: &'a str,
+            _cx: &'a gpui::AsyncApp,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + 'a>> {
+            self.entries
+                .lock()
+                .expect("the fake keychain is not poisoned")
+                .remove(url);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// Account 1, signed in with a usable token, on a server that has no env
+    /// key and counts every request that is not a plan read.
+    fn account_one_with_its_recovery_key(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Account>,
+        Entity<EnvSession>,
+        Arc<RecoveryKeychain>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = requests.clone();
+        let client: Arc<dyn http_client::HttpClient> =
+            http_client::FakeHttpClient::create(move |request| {
+                let counter = counter.clone();
+                async move {
+                    if !request.uri().path().ends_with("/account/plan") {
+                        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    Ok(http_client::Response::builder()
+                        .status(404)
+                        .body(Default::default())
+                        .expect("a well-formed response"))
+                }
+            });
+        let keychain = RecoveryKeychain::holding_account_one_s_recovery_key();
+        let account = cx.update(|cx| {
+            cx.new(|_| {
+                let mut account = Account::for_test_with(
+                    AccountStatus::SignedIn(AccountUser {
+                        id: "1".into(),
+                        email: "ada@example.com".into(),
+                        name: None,
+                        avatar_url: None,
+                    }),
+                    client,
+                    keychain.clone(),
+                );
+                account.set_tokens_for_test();
+                account
+            })
+        });
+        let session = cx.update(|cx| cx.new(|_| EnvSession::new(account.clone())));
+        (account, session, keychain, requests)
+    }
+
+    fn sign_in_as_account_two(account: &Entity<Account>, cx: &mut TestAppContext) {
+        account.update(cx, |account, cx| {
+            account.set_status_for_test(
+                AccountStatus::SignedIn(AccountUser {
+                    id: "2".into(),
+                    email: "grace@example.com".into(),
+                    name: None,
+                    avatar_url: None,
+                }),
+                cx,
+            )
+        });
+    }
+
+    /// The bug: account 1's recovery key was read, then the credential came
+    /// back for account 2, and the env key was fetched (and would have been
+    /// cached) across the two accounts.
+    #[gpui::test]
+    fn unlocking_stops_when_the_account_changes_before_the_credential(cx: &mut TestAppContext) {
+        let (account, session, keychain, requests) = account_one_with_its_recovery_key(cx);
+
+        let unlock = session.update(cx, |session, cx| session.unlock(cx));
+        sign_in_as_account_two(&account, cx);
+        cx.run_until_parked();
+        drop(unlock);
+
+        assert_eq!(
+            requests.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the env key was asked for under another account's credential"
+        );
+        assert_eq!(keychain.writes(), 0);
+        session.read_with(cx, |session, _| {
+            assert!(session.env_dek.is_none());
+            assert!(
+                matches!(session.status(), EnvStatus::Failed(_)),
+                "{:?}",
+                session.status()
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn creating_stops_when_the_account_changes_before_the_credential(
+        cx: &mut TestAppContext,
+    ) {
+        let (account, session, keychain, requests) = account_one_with_its_recovery_key(cx);
+
+        let creating = session.update(cx, |session, cx| session.create_key(cx));
+        sign_in_as_account_two(&account, cx);
+        cx.run_until_parked();
+
+        let outcome = creating.await;
+        assert_eq!(
+            requests.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a key wrapped for account 1 was stored under account 2"
+        );
+        assert_eq!(keychain.writes(), 0);
+        let error = outcome.expect_err("the key must not be created");
+        assert!(error.to_string().contains("account changed"), "{error}");
+        session.read_with(cx, |session, _| assert!(session.env_dek.is_none()));
     }
 }

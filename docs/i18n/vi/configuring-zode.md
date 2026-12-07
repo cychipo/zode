@@ -69,6 +69,17 @@ Cài đặt được áp dụng theo từng lớp:
 
 Lớp sau ghi đè lớp trước. Với cài đặt dạng object (như `terminal`), các thuộc tính được gộp chứ không thay thế toàn bộ.
 
+## Đặt lại toàn bộ cài đặt {#reset-all-settings}
+
+Để đưa cả file cài đặt người dùng về mặc định, chạy `zode::ResetAllSettings` từ bảng lệnh, hoặc bấm **Reset All Settings** ở cuối thanh bên của cửa sổ Settings.
+
+Zode hỏi xác nhận trước; nhấn Return trong hộp thoại đó là huỷ. Sau đó nó:
+
+1. Lưu một bản sao file hiện tại ngay cạnh nó, tên `settings.backup-YYYYMMDD-HHMMSS.json`. Giữ tối đa 10 bản, tính cả bản vừa tạo; bản cũ hơn bị xoá.
+2. Ghi file cài đặt mặc định ban đầu vào chỗ đó.
+
+Keymap, task và các file `.zode/settings.json` trong dự án của bạn không bị đụng tới. Muốn quay lại, chép một bản sao lưu đè lên `settings.json`.
+
 ## Cài đặt theo từng file
 
 Zode hỗ trợ tương thích phần nào với [modeline](./modelines.md) của Emacs và Vim, nên bạn có thể đặt một số cài đặt riêng cho từng file.
@@ -79,23 +90,23 @@ Dùng cài đặt khác nhau cho bản Stable, Preview hay Nightly bằng cách 
 
 ```json [settings]
 {
-  "theme": "One Dark",
+  "buffer_font_size": 13,
   "vim_mode": false,
   "nightly": {
-    "theme": "Rosé Pine",
+    "buffer_font_size": 14,
     "vim_mode": true
   },
   "preview": {
-    "theme": "Catppuccin Mocha"
+    "buffer_font_size": 15
   }
 }
 ```
 
 Với cấu hình này:
 
-- **Stable** dùng One Dark, tắt vim mode
-- **Preview** dùng Catppuccin Mocha, tắt vim mode
-- **Nightly** dùng Rosé Pine, bật vim mode
+- **Stable** dùng cỡ chữ soạn thảo 13 pt, tắt vim mode
+- **Preview** dùng cỡ chữ soạn thảo 15 pt, tắt vim mode
+- **Nightly** dùng cỡ chữ soạn thảo 14 pt, bật vim mode
 
 Thay đổi trong Settings Editor áp dụng cho mọi kênh.
 
@@ -117,8 +128,8 @@ Hữu ích khi chia sẻ mẹo cấu hình hoặc dẫn link từ tài liệu.
 {
   "theme": {
     "mode": "system",
-    "light": "One Light",
-    "dark": "One Dark"
+    "light": "Zode Light",
+    "dark": "Zode Dark"
   },
   "buffer_font_family": "JetBrains Mono",
   "buffer_font_size": 14,

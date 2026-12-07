@@ -6,8 +6,8 @@ use gpui::{TestAppContext, UpdateGlobal as _};
 use settings::{Settings as _, SettingsStore};
 
 use crate::{
-    FocusLengths, FocusPhase, ReminderEvent, ReminderKind, Reminders, RemindersSettings, Schedule,
-    ScheduleEvent,
+    FocusLengths, FocusPhase, FocusState, ReminderEvent, ReminderKind, Reminders,
+    RemindersSettings, Schedule, ScheduleEvent,
 };
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -270,6 +270,8 @@ fn settings_outside_the_allowed_range_use_the_defaults() {
 
 fn init(cx: &mut TestAppContext) -> gpui::Entity<Reminders> {
     cx.update(|cx| {
+        // A database of its own, so what one test keeps never reaches another.
+        cx.set_global(db::AppDatabase::test_new());
         let store = SettingsStore::test(cx);
         cx.set_global(store);
         RemindersSettings::register(cx);
@@ -568,4 +570,331 @@ async fn frequent_changes_do_not_pass_for_a_clock_jump(cx: &mut TestAppContext) 
         reminders.update(cx, |reminders, cx| reminders.pause_reminders(None, cx));
     }
     assert_eq!(*events.borrow(), [ReminderEvent::Due(ReminderKind::Water)]);
+}
+
+mod across_a_restart {
+    use std::time::SystemTime;
+
+    use gpui::AppContext as _;
+
+    use super::*;
+
+    const WATER: Duration = Duration::from_secs(45 * 60);
+
+    /// Kept in whole milliseconds, so a due time comes back up to one early.
+    fn assert_due_at(schedule: &Schedule, expected: Instant) {
+        let due = schedule
+            .next_due(ReminderKind::Water)
+            .expect("water is running");
+        assert!(
+            due <= expected && expected - due < Duration::from_millis(1),
+            "due {due:?}, expected {expected:?}"
+        );
+    }
+
+    /// A schedule with water on and started at `before`, and the next run's,
+    /// on a monotonic clock of its own that has nothing to do with the first.
+    fn two_runs() -> (Schedule, Schedule, Instant, Instant, SystemTime) {
+        let before = Instant::now();
+        let mut old = Schedule::new(lengths(), before);
+        old.set_intervals([Some(WATER), None, None], before);
+        old.start_reminder(ReminderKind::Water, before);
+        let wall = SystemTime::now();
+        let after = before + Duration::from_secs(3600);
+        let mut new = Schedule::new(lengths(), after);
+        new.set_intervals([Some(WATER), None, None], after);
+        (old, new, before, after, wall)
+    }
+
+    #[test]
+    fn a_reminder_counts_through_the_time_the_app_was_closed() {
+        let (old, mut new, before, after, wall) = two_runs();
+        let ten_minutes_later = before + 10 * MINUTE;
+        let snapshot = old.snapshot(ten_minutes_later, wall);
+
+        // Closed for five minutes: 35 - 5 = 30 minutes left.
+        new.restore(&snapshot, after, wall + 5 * MINUTE);
+
+        assert_due_at(&new, after + 30 * MINUTE);
+    }
+
+    /// Coming due the moment the app opens would greet every start with a
+    /// reminder; one missed while closed starts over, as after a sleep.
+    #[test]
+    fn a_reminder_due_while_closed_starts_a_fresh_interval() {
+        let (old, mut new, before, after, wall) = two_runs();
+        let snapshot = old.snapshot(before, wall);
+
+        new.restore(&snapshot, after, wall + 3 * WATER);
+
+        assert_eq!(new.next_due(ReminderKind::Water), Some(after + WATER));
+        assert!(new.tick(after, Duration::ZERO, 5 * MINUTE).is_empty());
+    }
+
+    #[test]
+    fn a_shortened_interval_caps_the_wait() {
+        let (old, _, before, after, wall) = two_runs();
+        let snapshot = old.snapshot(before, wall);
+        let mut new = Schedule::new(lengths(), after);
+        new.set_intervals([Some(10 * MINUTE), None, None], after);
+
+        new.restore(&snapshot, after, wall);
+
+        assert_eq!(new.next_due(ReminderKind::Water), Some(after + 10 * MINUTE));
+    }
+
+    #[test]
+    fn a_reminder_turned_off_or_started_since_is_left_alone() {
+        let (old, _, before, after, wall) = two_runs();
+        let snapshot = old.snapshot(before + 10 * MINUTE, wall);
+
+        let mut off = Schedule::new(lengths(), after);
+        off.restore(&snapshot, after, wall);
+        assert_eq!(off.next_due(ReminderKind::Water), None);
+
+        let mut started = Schedule::new(lengths(), after);
+        started.set_intervals([Some(WATER), None, None], after);
+        started.start_reminder(ReminderKind::Water, after);
+        started.restore(&snapshot, after, wall);
+        assert_eq!(started.next_due(ReminderKind::Water), Some(after + WATER));
+    }
+
+    #[test]
+    fn a_running_focus_round_comes_back_paused_with_its_time_left() {
+        let before = Instant::now();
+        let mut old = Schedule::new(lengths(), before);
+        old.start_focus(before);
+        let wall = SystemTime::now();
+        let snapshot = old.snapshot(before + 10 * MINUTE, wall);
+
+        let after = before + Duration::from_secs(3600);
+        let mut new = Schedule::new(lengths(), after);
+        new.restore(&snapshot, after, wall + 30 * MINUTE);
+
+        let timer = new.focus().expect("the round comes back");
+        assert_eq!(timer.phase, FocusPhase::Focus);
+        assert_eq!(
+            timer.state,
+            FocusState::Paused {
+                remaining: 15 * MINUTE
+            }
+        );
+    }
+
+    #[test]
+    fn resetting_focus_starts_the_first_round_over_and_keeps_it_running() {
+        let start = Instant::now();
+        let mut schedule = Schedule::new(lengths(), start);
+        schedule.start_focus(start);
+        schedule.skip_focus_phase(start);
+        schedule.skip_focus_phase(start);
+        let later = start + 3 * MINUTE;
+
+        schedule.reset_focus(later);
+
+        let timer = schedule.focus().unwrap();
+        assert_eq!((timer.phase, timer.rounds), (FocusPhase::Focus, 0));
+        assert_eq!(timer.remaining(later), 25 * MINUTE);
+        assert!(matches!(timer.state, FocusState::Running { .. }));
+
+        schedule.pause_focus(later);
+        schedule.reset_focus(later + MINUTE);
+        assert_eq!(
+            schedule.focus().unwrap().state,
+            FocusState::Paused {
+                remaining: 25 * MINUTE
+            }
+        );
+    }
+
+    /// The bug: every reminder stopped and the focus timer gone after a
+    /// restart. A second `Reminders` on the same database is the next run.
+    #[gpui::test]
+    async fn the_next_run_picks_up_where_this_one_left_off(cx: &mut TestAppContext) {
+        let reminders = init(cx);
+        update_reminders(cx, |content| content.enabled = Some(true));
+        cx.run_until_parked();
+        reminders.update(cx, |reminders, cx| {
+            reminders.start_reminder(ReminderKind::Water, cx);
+            reminders.start_focus(cx);
+        });
+        cx.run_until_parked();
+
+        let next_run = cx.update(|cx| cx.new(Reminders::new));
+        cx.run_until_parked();
+
+        next_run.read_with(cx, |next_run, _| {
+            assert!(next_run.schedule().is_running(ReminderKind::Water));
+            assert!(!next_run.schedule().is_running(ReminderKind::EyeBreak));
+            assert!(matches!(
+                next_run.schedule().focus().map(|timer| timer.state),
+                Some(FocusState::Paused { .. })
+            ));
+        });
+    }
+
+    /// A stop is kept too, or the next run would bring a stopped reminder back.
+    #[gpui::test]
+    async fn a_reminder_stopped_stays_stopped_in_the_next_run(cx: &mut TestAppContext) {
+        let reminders = init(cx);
+        update_reminders(cx, |content| content.enabled = Some(true));
+        cx.run_until_parked();
+        reminders.update(cx, |reminders, cx| {
+            reminders.start_reminder(ReminderKind::Water, cx);
+            reminders.stop_reminder(ReminderKind::Water, cx);
+        });
+        cx.run_until_parked();
+
+        let next_run = cx.update(|cx| cx.new(Reminders::new));
+        cx.run_until_parked();
+
+        next_run.read_with(cx, |next_run, _| {
+            assert!(!next_run.schedule().is_running(ReminderKind::Water));
+        });
+    }
+
+    #[test]
+    fn a_stored_due_time_too_large_for_the_clock_is_skipped() {
+        let before = Instant::now();
+        let after = before + Duration::from_secs(3600);
+        let mut new = Schedule::new(lengths(), after);
+        new.set_intervals([Some(WATER), None, None], after);
+        let snapshot = crate::ScheduleSnapshot {
+            due_at_ms: [Some(u64::MAX), None, None],
+            focus: None,
+        };
+
+        new.restore(&snapshot, after, SystemTime::now());
+
+        // Where SystemTime cannot hold the sum the slot is skipped; where it
+        // can, the interval is capped. Either way restoring must not panic.
+        assert!(
+            new.next_due(ReminderKind::Water)
+                .is_none_or(|due| due <= after + WATER)
+        );
+    }
+
+    async fn stored_row(cx: &mut TestAppContext) -> Option<String> {
+        cx.update(|cx| db::kvp::KeyValueStore::global(cx).read_kvp(crate::SNAPSHOT_KEY))
+            .unwrap()
+    }
+
+    async fn store_row(cx: &mut TestAppContext, row: &str) {
+        let kvp = cx.update(|cx| db::kvp::KeyValueStore::global(cx));
+        kvp.write_kvp(crate::SNAPSHOT_KEY.to_string(), row.to_string())
+            .await
+            .unwrap();
+    }
+
+    /// The bug: with reminders off, a launch restored the paused round and then
+    /// wrote an empty schedule over the stored one, so it was gone after one run.
+    #[gpui::test]
+    async fn a_launch_with_reminders_off_leaves_the_stored_schedule_alone(cx: &mut TestAppContext) {
+        let _global = init(cx);
+        cx.run_until_parked();
+        let saved = crate::ScheduleSnapshot {
+            due_at_ms: [None; 3],
+            focus: Some(crate::FocusSnapshot {
+                phase: FocusPhase::Focus,
+                rounds: 1,
+                remaining_ms: 60_000,
+            }),
+        };
+        let row = serde_json::to_string(&saved).unwrap();
+        store_row(cx, &row).await;
+
+        let next_run = cx.update(|cx| cx.new(Reminders::new));
+        cx.run_until_parked();
+
+        next_run.read_with(cx, |next_run, _| {
+            assert!(next_run.schedule().focus().is_none());
+        });
+        assert_eq!(stored_row(cx).await, Some(row));
+    }
+
+    async fn row_under(cx: &mut TestAppContext, key: &str) -> Option<String> {
+        cx.update(|cx| db::kvp::KeyValueStore::global(cx).read_kvp(key))
+            .unwrap()
+    }
+
+    #[gpui::test]
+    async fn a_row_that_does_not_parse_is_kept_aside_and_the_session_saves(
+        cx: &mut TestAppContext,
+    ) {
+        let _global = init(cx);
+        update_reminders(cx, |content| content.enabled = Some(true));
+        cx.run_until_parked();
+        store_row(cx, "{not json").await;
+
+        let next_run = cx.update(|cx| cx.new(Reminders::new));
+        cx.run_until_parked();
+        next_run.update(cx, |reminders, cx| {
+            reminders.start_reminder(ReminderKind::Water, cx)
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            row_under(cx, crate::UNREADABLE_KEY).await.as_deref(),
+            Some("{not json")
+        );
+        let saved = stored_row(cx).await.unwrap();
+        assert!(serde_json::from_str::<crate::ScheduleSnapshot>(&saved).is_ok());
+    }
+
+    /// The bug: turning reminders on after a launch with them off saved a fresh
+    /// default over the stored round instead of restoring it.
+    #[gpui::test]
+    async fn turning_reminders_on_restores_what_a_held_back_launch_kept(cx: &mut TestAppContext) {
+        let global = init(cx);
+        cx.run_until_parked();
+        // Only the instance under test may react to the settings change.
+        cx.update(|cx| {
+            cx.remove_global::<crate::GlobalReminders>();
+        });
+        drop(global);
+        let saved = crate::ScheduleSnapshot {
+            due_at_ms: [None; 3],
+            focus: Some(crate::FocusSnapshot {
+                phase: FocusPhase::Focus,
+                rounds: 1,
+                remaining_ms: 60_000,
+            }),
+        };
+        store_row(cx, &serde_json::to_string(&saved).unwrap()).await;
+
+        let next_run = cx.update(|cx| cx.new(Reminders::new));
+        cx.run_until_parked();
+        update_reminders(cx, |content| content.enabled = Some(true));
+        cx.run_until_parked();
+
+        next_run.read_with(cx, |next_run, _| {
+            assert!(matches!(
+                next_run.schedule().focus().map(|timer| timer.state),
+                Some(FocusState::Paused { .. })
+            ));
+        });
+        let kept = stored_row(cx).await.unwrap();
+        let kept: crate::ScheduleSnapshot = serde_json::from_str(&kept).unwrap();
+        assert!(kept.focus.is_some());
+    }
+
+    /// Nothing about the reminders changed, so nothing is written.
+    #[gpui::test]
+    async fn an_unrelated_settings_change_does_not_save(cx: &mut TestAppContext) {
+        let _global = init(cx);
+        update_reminders(cx, |content| content.enabled = Some(true));
+        cx.run_until_parked();
+        store_row(cx, "sentinel").await;
+
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.theme.ui_font_size = Some(17.0.into())
+                });
+            });
+        });
+        cx.run_until_parked();
+
+        assert_eq!(stored_row(cx).await.as_deref(), Some("sentinel"));
+    }
 }

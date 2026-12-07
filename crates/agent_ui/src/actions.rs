@@ -1,12 +1,8 @@
-//! The one action the agent tab still needs.
+//! The actions of the agent tab itself.
 //!
-//! This file used to carry ~30 actions, most of them for the chat UI — a thread
-//! menu, a model selector, a mode selector, mention handling, diff review. That
-//! whole surface is gone; the agent runs in a terminal and nothing about it is
-//! toggled or configured from a menu.
-//!
-//! `RenameAgent` survives because renaming the *tab* is not a chat feature: two
-//! terminal sessions of one agent still need telling apart.
+//! The agent runs in a terminal and is configured by its own CLI, so these
+//! act only on the tab: two terminal sessions of one agent still need telling
+//! apart, and a running session can be restarted without prompts.
 
 use gpui::actions;
 

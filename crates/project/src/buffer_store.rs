@@ -888,15 +888,7 @@ impl BufferStore {
             }
         };
 
-        cx.background_spawn(async move {
-            task.await.map_err(|e| {
-                if e.error_code() != ErrorCode::Internal {
-                    anyhow!(e.error_code())
-                } else {
-                    anyhow!("{e}")
-                }
-            })
-        })
+        cx.background_spawn(async move { task.await.map_err(|error| unshare_error(&error)) })
     }
 
     pub fn create_buffer(
@@ -1020,13 +1012,7 @@ impl BufferStore {
         self.loading_buffers.iter().map(|(path, task)| {
             let task = task.clone();
             (path, async move {
-                task.await.map_err(|e| {
-                    if e.error_code() != ErrorCode::Internal {
-                        anyhow!(e.error_code())
-                    } else {
-                        anyhow!("{e}")
-                    }
-                })
+                task.await.map_err(|error| unshare_error(&error))
             })
         })
     }
@@ -1798,4 +1784,16 @@ fn is_not_found_error(error: &anyhow::Error) -> bool {
         .root_cause()
         .downcast_ref::<io::Error>()
         .is_some_and(|err| err.kind() == io::ErrorKind::NotFound)
+}
+
+/// An error of a buffer load that several callers awaited, as one each of them
+/// owns. It is rebuilt from its message, except for what callers tell apart.
+fn unshare_error(error: &anyhow::Error) -> anyhow::Error {
+    if error.downcast_ref::<worktree::BinaryFileError>().is_some() {
+        anyhow::Error::new(worktree::BinaryFileError)
+    } else if error.error_code() != ErrorCode::Internal {
+        anyhow!(error.error_code())
+    } else {
+        anyhow!("{error}")
+    }
 }

@@ -1,18 +1,20 @@
-use github::{GithubError, PullRequestDetails};
-use gpui::{Context, IntoElement, Render, Window};
+use github::{Comment, GithubError, PullRequest};
+use gpui::{Context, IntoElement, Render, Window, px};
 use time::OffsetDateTime;
-use ui::{Callout, Tooltip, prelude::*};
+use ui::{Callout, design_metrics::github as metrics, prelude::*};
 
-use crate::github_view_session::session_ended_message;
-use crate::issues::{callout, composer_field, editor_field, render_target, updated_label};
-use crate::pull_requests::check_link::check_link_host;
-use crate::pull_requests::merge_modal::MergeAvailability;
-use crate::pull_requests::pr_detail_checkout::CheckoutState;
-use crate::pull_requests::pr_detail_view::{PullRequestComment, PullRequestDetailView};
-use crate::pull_requests::pr_labels::{
-    branches_label, check_label, checks_label, file_change_label, login_label,
-    review_decision_label, review_state_label, state_label,
+use crate::avatar::render_avatar;
+use crate::detail_ui::{
+    CardHeader, footer_primary_button, footer_secondary_button, render_comment_card,
+    render_composer_card, render_composer_footer,
 };
+use crate::github_view_session::session_ended_message;
+use crate::issues::{callout, editor_field, updated_label};
+use crate::pull_requests::pr_detail_checkout::CheckoutState;
+use crate::pull_requests::pr_detail_view::{
+    PullRequestComment, PullRequestDetailView, PullRequestTab,
+};
+use crate::pull_requests::pr_labels::{StateAction, login_label, short_oid};
 use crate::untrusted_text::reveal_hidden_characters;
 
 fn error_callout(error: &GithubError) -> AnyElement {
@@ -26,73 +28,17 @@ fn small(text: impl Into<SharedString>, color: Color) -> Label {
     Label::new(text).size(LabelSize::Small).color(color)
 }
 
-fn short_commit(sha: &str) -> String {
-    reveal_hidden_characters(sha.get(..12).unwrap_or(sha)).into_owned()
-}
-
-fn heading(text: &'static str) -> impl IntoElement {
-    Label::new(text).size(LabelSize::Small).color(Color::Muted)
+/// The words a comment's header carries after the time.
+fn comment_badges(comment: &Comment) -> Vec<&'static str> {
+    if comment.author_is_bot {
+        vec!["bot"]
+    } else {
+        Vec::new()
+    }
 }
 
 impl PullRequestDetailView {
-    fn render_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let checkout_blocker = self.checkout_blocker(cx);
-        let merge = self.merge_availability();
-        h_flex()
-            .gap_1()
-            .flex_wrap()
-            .child(
-                Button::new("github-pr-open", "Open on GitHub")
-                    .label_size(LabelSize::Small)
-                    .on_click(cx.listener(|this, _, _window, cx| this.open_on_github(cx))),
-            )
-            .child(
-                IconButton::new("github-pr-reload", IconName::RotateCw)
-                    .tooltip(Tooltip::text("Reload"))
-                    .on_click(cx.listener(|this, _, _window, cx| this.reload(cx))),
-            )
-            .when(self.details.is_some(), |row| match checkout_blocker {
-                None => row.child(
-                    Button::new("github-pr-checkout", "Check out")
-                        .label_size(LabelSize::Small)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.start_checkout(window, cx)),
-                        ),
-                ),
-                Some(blocker) => row.child(small(blocker.explanation(), Color::Muted)),
-            })
-            .map(|row| match merge {
-                Some(MergeAvailability::Available(_)) => row.child(
-                    Button::new("github-pr-merge", "Merge…")
-                        .style(ButtonStyle::Filled)
-                        .label_size(LabelSize::Small)
-                        .disabled(self.login.is_none() || self.session_ended(cx))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.request_merge(window, cx)),
-                        ),
-                ),
-                Some(MergeAvailability::MergeQueue) => row
-                    .child(small(
-                        "This repository merges through a merge queue.",
-                        Color::Muted,
-                    ))
-                    .child(
-                        Button::new("github-pr-merge-on-github", "Merge on GitHub")
-                            .label_size(LabelSize::Small)
-                            .on_click(cx.listener(|this, _, _window, cx| this.open_on_github(cx))),
-                    ),
-                Some(MergeAvailability::Checking) => row.child(small(
-                    "GitHub is checking whether it can merge; reload in a moment.",
-                    Color::Muted,
-                )),
-                Some(MergeAvailability::Unavailable(reason)) => {
-                    row.child(small(reason, Color::Muted))
-                }
-                None => row,
-            })
-    }
-
-    fn render_checkout(
+    pub(crate) fn render_checkout(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -167,7 +113,7 @@ impl PullRequestDetailView {
                     format!(
                         "The pull request changed since it was shown: its head is now {}. \
                          Nothing was checked out. Reload it, look again, then check out.",
-                        short_commit(&fetched)
+                        short_oid(&fetched)
                     ),
                 ))
                 .child(
@@ -184,116 +130,34 @@ impl PullRequestDetailView {
         Some(element)
     }
 
-    fn render_summary(&self, details: &PullRequestDetails) -> impl IntoElement {
-        let pull_request = &details.pull_request;
-        let (state, state_color) = state_label(pull_request);
-        v_flex()
-            .gap_1()
-            .child(
-                Headline::new(format!(
-                    "{} #{}",
-                    reveal_hidden_characters(&pull_request.title),
-                    pull_request.number
-                ))
-                .size(HeadlineSize::Small),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(Label::new(state).color(state_color))
-                    .child(small(
-                        format!("by {}", login_label(pull_request.author.as_deref())),
-                        Color::Muted,
-                    ))
-                    .child(small(branches_label(pull_request), Color::Muted))
-                    .when_some(pull_request.checks, |row, checks| {
-                        let (text, color) = checks_label(checks);
-                        row.child(small(format!("checks {text}"), color))
-                    })
-                    .when_some(pull_request.review_decision, |row, decision| {
-                        let (text, color) = review_decision_label(decision);
-                        row.child(small(text, color))
-                    }),
-            )
-    }
-
-    fn render_checks(&self, details: &PullRequestDetails, cx: &mut Context<Self>) -> AnyElement {
-        let more = details
-            .checks_total
-            .saturating_sub(details.checks.len() as u64);
-        v_flex()
-            .gap_0p5()
-            .child(heading("Checks"))
-            .children(details.checks.iter().enumerate().map(|(index, check)| {
-                let (text, color) = check_label(check.state);
-                let url = check.url.clone();
-                h_flex()
-                    .gap_2()
-                    .child(small(text, color))
-                    .child(small(
-                        reveal_hidden_characters(&check.name).into_owned(),
-                        Color::Default,
-                    ))
-                    .when_some(url, |row, url| {
-                        row.child(
-                            Button::new(("github-pr-check-link", index), "Details")
-                                .label_size(LabelSize::XSmall)
-                                .tooltip(Tooltip::text(format!("Opens {}", check_link_host(&url))))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_check_details(&url, window, cx)
-                                })),
-                        )
-                    })
-            }))
-            .when(more > 0, |column| {
-                column.child(small(format!("and {more} more on GitHub"), Color::Muted))
-            })
-            .when(details.checks.is_empty(), |column| {
-                column.child(small("No checks.", Color::Muted))
-            })
-            .into_any_element()
-    }
-
-    fn render_reviews(&self, details: &PullRequestDetails) -> AnyElement {
-        v_flex()
-            .gap_0p5()
-            .child(heading("Reviews"))
-            .children(details.reviews.iter().map(|review| {
-                let (text, color) = review_state_label(review.state);
-                h_flex()
-                    .gap_2()
-                    .child(small(login_label(review.author.as_deref()), Color::Default))
-                    .child(small(text, color))
-            }))
-            .when(details.reviews.is_empty(), |column| {
-                column.child(small("No reviews yet.", Color::Muted))
-            })
-            .into_any_element()
-    }
-
-    fn render_files(&self, details: &PullRequestDetails) -> AnyElement {
-        let more = details
-            .files_total
-            .saturating_sub(details.files.len() as u64);
-        v_flex()
-            .gap_0p5()
-            .child(heading("Changed files"))
-            .children(details.files.iter().map(|file| {
-                h_flex()
-                    .gap_2()
-                    .child(small(format!("+{}", file.additions), Color::Success))
-                    .child(small(format!("−{}", file.deletions), Color::Error))
-                    .child(small(
-                        reveal_hidden_characters(&file.path).into_owned(),
-                        Color::Default,
-                    ))
-                    .child(small(file_change_label(file.change), Color::Muted))
-            }))
-            .when(more > 0, |column| {
-                column.child(small(format!("and {more} more on GitHub"), Color::Muted))
-            })
-            .into_any_element()
+    /// The text of the pull request itself, in a card headed by who wrote it
+    /// and when.
+    fn render_description(
+        &self,
+        pull_request: &PullRequest,
+        created_at: Option<&str>,
+        avatar_url: Option<&str>,
+        now: OffsetDateTime,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let author = pull_request.author.as_deref();
+        let header = CardHeader {
+            avatar: Some(render_avatar(
+                author.unwrap_or("?"),
+                None,
+                avatar_url,
+                px(20.),
+                cx,
+            )),
+            login: login_label(author),
+            time: updated_label(created_at.unwrap_or(&pull_request.updated_at), now),
+            badges: Vec::new(),
+        };
+        let body = match &self.body {
+            Some(body) => body.clone().into_any_element(),
+            None => small("No description provided.", Color::Muted).into_any_element(),
+        };
+        render_comment_card(header, body, cx)
     }
 
     fn render_comment(
@@ -302,30 +166,61 @@ impl PullRequestDetailView {
         now: OffsetDateTime,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        v_flex()
-            .gap_1()
-            .p_2()
-            .rounded_md()
-            .border_1()
-            .border_color(cx.theme().colors().border_variant)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(small(
-                        login_label(comment.comment.author.as_deref()),
-                        Color::Default,
-                    ))
-                    .child(small(
-                        updated_label(&comment.comment.created_at, now),
-                        Color::Muted,
-                    )),
-            )
-            .child(comment.body.clone())
-            .into_any_element()
+        let author = comment.comment.author.as_deref();
+        let header = CardHeader {
+            avatar: Some(render_avatar(
+                author.unwrap_or("?"),
+                None,
+                comment.comment.author_avatar_url.as_deref(),
+                px(20.),
+                cx,
+            )),
+            login: login_label(author),
+            time: updated_label(&comment.comment.created_at, now),
+            badges: comment_badges(&comment.comment),
+        };
+        render_comment_card(header, comment.body.clone(), cx)
     }
 
     fn render_comment_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let composer = self.comment_composer(window, cx);
+        let focused = composer
+            .as_ref()
+            .is_some_and(|composer| composer.read(cx).is_editing_focused(window, cx));
+        let busy = self.changing_state || self.session_ended(cx);
+        let secondary = self
+            .details
+            .as_ref()
+            .and_then(|details| StateAction::of(&details.pull_request))
+            .map(|action| {
+                footer_secondary_button(
+                    "github-pr-state-action",
+                    action.label(),
+                    busy,
+                    cx.listener(move |this, _, _window, cx| match action {
+                        StateAction::Close => this.close_pull_request(cx),
+                        StateAction::Reopen => this.reopen_pull_request(cx),
+                    }),
+                )
+            });
+        let primary = footer_primary_button(
+            "github-pr-send-comment",
+            if self.sending_comment {
+                "Sending…"
+            } else {
+                "Comment"
+            },
+            self.sending_comment || self.session_ended(cx),
+            cx.listener(|this, _, window, cx| this.send_comment(window, cx)),
+        );
+        let card = composer.map(|composer| {
+            render_composer_card(
+                composer,
+                render_composer_footer("Markdown supported", secondary, primary, cx),
+                focused,
+                cx,
+            )
+        });
         v_flex()
             .key_context("GithubPullRequestComment")
             // Same keys as the issue tab: ⌘↩ arrives as SecondaryConfirm on
@@ -342,85 +237,40 @@ impl PullRequestDetailView {
                 }),
             )
             .gap_1()
-            .children(composer.map(|composer| composer_field("Comment", composer)))
+            .children(card)
             .when_some(self.comment_error.clone(), |column, error| {
                 column.child(callout(Severity::Error, error))
             })
-            .child(
-                h_flex().child(
-                    Button::new(
-                        "github-pr-send-comment",
-                        if self.sending_comment {
-                            "Sending…"
-                        } else {
-                            "Comment"
-                        },
-                    )
-                    .style(ButtonStyle::Filled)
-                    .disabled(self.sending_comment || self.session_ended(cx))
-                    .on_click(cx.listener(|this, _, window, cx| this.send_comment(window, cx))),
-                ),
-            )
+            .when_some(self.state_error.clone(), |column, error| {
+                column.child(callout(Severity::Error, error))
+            })
             .into_any_element()
     }
-}
 
-impl Render for PullRequestDetailView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = OffsetDateTime::now_utc();
-        let details = self.details.clone();
+    fn render_conversation(
+        &mut self,
+        details: &github::PullRequestDetails,
+        window: &mut Window,
+        now: OffsetDateTime,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let description = self.render_description(
+            &details.pull_request,
+            details.created_at.as_deref(),
+            details.author_avatar_url.as_deref(),
+            now,
+            cx,
+        );
         let comments = self
             .comments
             .iter()
             .map(|comment| self.render_comment(comment, now, cx))
             .collect::<Vec<_>>();
-        let checkout = self.render_checkout(window, cx);
-        let summary = details
-            .as_ref()
-            .map(|details| self.render_summary(details).into_any_element());
-        let sections = details.as_ref().map(|details| {
-            [
-                self.render_checks(details, cx),
-                self.render_reviews(details),
-                self.render_files(details),
-            ]
-        });
-        let comment_box = details
-            .is_some()
-            .then(|| self.render_comment_box(window, cx));
+        let comment_box = self.render_comment_box(window, cx);
         v_flex()
-            .id("github-pull-request-detail")
-            .key_context("GithubPullRequestDetail")
-            .track_focus(&self.focus_handle)
-            .size_full()
-            .overflow_y_scroll()
-            .gap_2()
-            .p_3()
-            .bg(cx.theme().colors().editor_background)
-            .when_some(self.target_line(), |column, target| {
-                column.child(
-                    div()
-                        .debug_selector(|| "github-pr-target".to_string())
-                        .child(render_target(target, self.visibility_error.clone())),
-                )
-            })
-            .when(self.session_ended(cx), |column| {
-                column.child(callout(
-                    Severity::Warning,
-                    session_ended_message("pull request"),
-                ))
-            })
-            .child(self.render_actions(cx))
-            .children(checkout)
-            .when_some(self.error.as_ref(), |column, error| {
-                column.child(error_callout(error))
-            })
-            .when(details.is_none() && self.error.is_none(), |column| {
-                column.child(Label::new("Loading the pull request…").color(Color::Muted))
-            })
-            .children(summary)
-            .when_some(self.body.clone(), |column, body| column.child(body))
-            .children(sections.into_iter().flatten())
+            .w_full()
+            .gap(px(14.))
+            .child(description)
             .children(comments)
             .when_some(self.comments_error.as_ref(), |column, error| {
                 column.child(error_callout(error))
@@ -439,6 +289,68 @@ impl Render for PullRequestDetailView {
                     .on_click(cx.listener(|this, _, _window, cx| this.load_more_comments(cx))),
                 )
             })
-            .children(comment_box)
+            .child(comment_box)
+            .into_any_element()
+    }
+}
+
+impl Render for PullRequestDetailView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = OffsetDateTime::now_utc();
+        let details = self.details.clone();
+        let mut notices = Vec::new();
+        if self.session_ended(cx) {
+            notices.push(callout(
+                Severity::Warning,
+                session_ended_message("pull request"),
+            ));
+        }
+        notices.extend(self.render_checkout(window, cx));
+        if let Some(error) = &self.error {
+            notices.push(error_callout(error));
+        }
+        if details.is_none() && self.error.is_none() {
+            notices.push(
+                Label::new("Loading the pull request…")
+                    .color(Color::Muted)
+                    .into_any_element(),
+            );
+        }
+        let header = self.render_header_zone(notices, cx);
+        let (main, sidebar) = match &details {
+            None => (None, None),
+            Some(details) => {
+                let main = match self.tab {
+                    PullRequestTab::Conversation => {
+                        self.render_conversation(details, window, now, cx)
+                    }
+                    PullRequestTab::Commits => self.render_commits_page(details, now, cx),
+                    PullRequestTab::Checks => self.render_checks_page(details, cx),
+                    PullRequestTab::Files => self.render_files_page(details, cx),
+                };
+                (Some(main), Some(self.render_sidebar(details, cx)))
+            }
+        };
+        v_flex()
+            .id("github-pull-request-detail")
+            .key_context("GithubPullRequestDetail")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .bg(cx.theme().colors().editor_background)
+            .child(header)
+            .child(
+                h_flex()
+                    .id("github-pull-request-page")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .items_start()
+                    .gap(px(metrics::PR_COLUMN_GAP))
+                    .px(px(metrics::PR_HEADER_PADDING_X))
+                    .py(px(18.))
+                    .child(div().flex_1().min_w_0().children(main))
+                    .children(sidebar),
+            )
     }
 }

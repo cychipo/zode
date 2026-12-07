@@ -13,8 +13,8 @@ Extension có thể cung cấp:
 
 - [Ngôn ngữ](./languages.md)
 - [Trình gỡ lỗi](./debugger-extensions.md)
-- [Giao diện](./themes.md)
-- [Giao diện biểu tượng](./icon-themes.md)
+- [Giao diện](./themes.md) (Zode không nạp)
+- [Giao diện biểu tượng](./icon-themes.md) (Zode không nạp)
 - [Snippet](./snippets.md)
 
 ## Phát triển extension ở máy cục bộ

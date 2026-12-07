@@ -317,3 +317,171 @@ mod drag_handle {
         minimums: "X|*|*|*|*",
     );
 }
+
+mod rendering {
+    use gpui::{AnyElement, Entity, Modifiers, MouseButton, TestAppContext, point};
+
+    use crate::{
+        ColumnWidthConfig, ResizableColumnsState, ResizeDividerVisibility, Table,
+        TableInteractionState, TableResizeBehavior, divider_fill,
+        prelude::*,
+        styles::test_support::{APPEARANCES, use_appearance},
+    };
+
+    const CELL_PADDING: f32 = 12.;
+
+    struct Harness {
+        columns: Entity<ResizableColumnsState>,
+        interaction: Entity<TableInteractionState>,
+        fill_last_column: bool,
+    }
+
+    fn cell(label: &'static str) -> AnyElement {
+        div()
+            .w_full()
+            .debug_selector(move || format!("CELL-{label}"))
+            .child(label)
+            .into_any_element()
+    }
+
+    impl Render for Harness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(600.))
+                .h(px(200.))
+                .debug_selector(|| "TABLE_BOX".to_string())
+                .child(
+                    Table::new(2)
+                        .width_config(ColumnWidthConfig::Resizable(self.columns.clone()))
+                        .interactable(&self.interaction)
+                        .when(self.fill_last_column, |table| table.fill_last_column())
+                        .header(vec!["A", "B"])
+                        .row(vec![cell("a"), cell("b")]),
+                )
+        }
+    }
+
+    fn drawn_harness(
+        fill_last_column: bool,
+        cx: &mut TestAppContext,
+    ) -> &mut gpui::VisualTestContext {
+        cx.update(|cx| use_appearance(cx, theme::Appearance::Dark));
+        let (_, cx) = cx.add_window_view(|_, cx| Harness {
+            columns: cx.new(|_| {
+                ResizableColumnsState::new(
+                    2,
+                    vec![px(100.), px(100.)],
+                    vec![TableResizeBehavior::Resizable; 2],
+                )
+            }),
+            interaction: cx.new(|cx| TableInteractionState::new(cx)),
+            fill_last_column,
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx
+    }
+
+    #[gpui::test]
+    fn the_last_column_ends_where_the_columns_end_unless_asked_to_fill(cx: &mut TestAppContext) {
+        let cx = drawn_harness(false, cx);
+        let table = cx.debug_bounds("TABLE_BOX").expect("the table is drawn");
+        let last = cx.debug_bounds("CELL-b").expect("the last cell is drawn");
+        assert_eq!(
+            last.right() + px(CELL_PADDING),
+            table.left() + px(200.),
+            "two 100px columns end 200px in"
+        );
+    }
+
+    #[gpui::test]
+    fn the_last_column_fills_the_room_the_columns_leave(cx: &mut TestAppContext) {
+        let cx = drawn_harness(true, cx);
+        let table = cx.debug_bounds("TABLE_BOX").expect("the table is drawn");
+        let first = cx.debug_bounds("CELL-a").expect("the first cell is drawn");
+        let last = cx.debug_bounds("CELL-b").expect("the last cell is drawn");
+        assert_eq!(
+            last.right() + px(CELL_PADDING),
+            table.right(),
+            "the last column reaches the container's right edge"
+        );
+        assert_eq!(
+            first.size.width,
+            px(100. - 2. * CELL_PADDING),
+            "the others keep their width"
+        );
+    }
+
+    #[gpui::test]
+    fn a_resize_handle_reaches_up_over_the_header(cx: &mut TestAppContext) {
+        let cx = drawn_harness(false, cx);
+        let table = cx.debug_bounds("TABLE_BOX").expect("the table is drawn");
+        let handle = cx
+            .debug_bounds("COLUMN_RESIZE_HANDLE-0")
+            .expect("the handle is drawn");
+        assert_eq!(handle.top(), table.top(), "the handle starts at the header");
+    }
+
+    #[gpui::test]
+    fn dragging_a_column_edge_in_the_header_resizes_the_column(cx: &mut TestAppContext) {
+        let cx = drawn_harness(false, cx);
+        let table = cx.debug_bounds("TABLE_BOX").expect("the table is drawn");
+        let on_the_edge = point(table.left() + px(101.), table.top() + px(16.));
+        cx.simulate_mouse_move(on_the_edge, None, Modifiers::default());
+        cx.simulate_mouse_down(on_the_edge, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(
+            point(on_the_edge.x + px(20.), on_the_edge.y),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            point(on_the_edge.x + px(50.), on_the_edge.y),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            point(on_the_edge.x + px(50.), on_the_edge.y),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let first = cx.debug_bounds("CELL-a").expect("the first cell is drawn");
+        assert!(
+            first.size.width > px(100. - 2. * CELL_PADDING + 40.),
+            "the first column grew with the drag, now {:?}",
+            first.size.width
+        );
+    }
+
+    #[gpui::test]
+    fn a_divider_is_drawn_on_hover_only_unless_the_table_keeps_its_lines(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                let colors = cx.theme().colors().clone();
+                assert_eq!(
+                    divider_fill(ResizeDividerVisibility::OnHover, false, cx).a,
+                    0.,
+                    "{appearance:?}: nothing to see until the pointer is on the handle"
+                );
+                assert_eq!(
+                    divider_fill(ResizeDividerVisibility::OnHover, true, cx),
+                    colors.border_focused,
+                    "{appearance:?}"
+                );
+                assert_eq!(
+                    divider_fill(ResizeDividerVisibility::Always, false, cx),
+                    colors.border.opacity(0.8),
+                    "{appearance:?}"
+                );
+                assert_eq!(
+                    divider_fill(ResizeDividerVisibility::Always, true, cx),
+                    colors.border_focused,
+                    "{appearance:?}"
+                );
+            });
+        }
+    }
+}

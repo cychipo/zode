@@ -13,7 +13,8 @@ use git::repository::Worktree as GitWorktree;
 use gpui::{AppContext as _, Entity, SharedString, TestAppContext};
 use http_client::{BlockedHttpClient, FakeHttpClient};
 use language::{
-    Buffer, FakeLspAdapter, LanguageConfig, LanguageMatcher, LanguageRegistry, LineEnding,
+    Buffer, Capability, FakeLspAdapter, LanguageConfig, LanguageMatcher, LanguageRegistry,
+    LineEnding, ReplicaId,
     language_settings::{AllLanguageSettings, LanguageSettings},
 };
 use lsp::{
@@ -763,6 +764,170 @@ async fn test_remote_lsp(cx: &mut TestAppContext, server_cx: &mut TestAppContext
     buffer.update(cx, |buffer, _| {
         assert_eq!(buffer.text(), "fn two() -> usize { 1 }")
     })
+}
+
+// The left side of a split diff shows the file's base text, a buffer that only
+// exists on the client; moving the cursor there asks for highlights and code
+// actions with an id the server has never seen.
+#[gpui::test]
+async fn test_remote_lsp_skips_buffers_the_server_does_not_know(
+    cx: &mut TestAppContext,
+    server_cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new(server_cx.executor());
+    fs.insert_tree(
+        path!("/code"),
+        json!({
+            "project1": {
+                "src": {
+                    "lib.rs": "fn one() -> usize { 1 }"
+                }
+            },
+        }),
+    )
+    .await;
+
+    let (project, headless) = init_test(&fs, cx, server_cx).await;
+    // Without a binary path the server's real rust-analyzer adapter goes
+    // looking for one to download and the fake server never starts.
+    fs.insert_tree(
+        path!("/code/project1/.zode"),
+        json!({
+            "settings.json": r#"{"lsp": {"rust-analyzer": {"binary": {"path": "~/.cargo/bin/rust-analyzer"}}}}"#
+        }),
+    )
+    .await;
+    let capabilities = lsp::ServerCapabilities {
+        document_highlight_provider: Some(lsp::OneOf::Left(true)),
+        code_action_provider: Some(lsp::CodeActionProviderCapability::Simple(true)),
+        ..lsp::ServerCapabilities::default()
+    };
+
+    cx.update_entity(&project, |project, _| {
+        project.languages().register_test_language(LanguageConfig {
+            name: "Rust".into(),
+            matcher: LanguageMatcher {
+                path_suffixes: vec!["rs".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        project.languages().register_fake_lsp_adapter(
+            "Rust",
+            FakeLspAdapter {
+                name: "rust-analyzer",
+                capabilities: capabilities.clone(),
+                ..FakeLspAdapter::default()
+            },
+        );
+    });
+    let mut fake_lsp = server_cx.update(|cx| {
+        headless.read(cx).languages.register_fake_lsp_server(
+            LanguageServerName("rust-analyzer".into()),
+            capabilities.clone(),
+            None,
+        )
+    });
+    cx.run_until_parked();
+
+    let worktree_id = project
+        .update(cx, |project, cx| {
+            project.languages().add(rust_lang());
+            project.find_or_create_worktree(path!("/code/project1"), true, cx)
+        })
+        .await
+        .expect("the worktree opens")
+        .0
+        .read_with(cx, |worktree, _| worktree.id());
+    cx.run_until_parked();
+
+    let (project_buffer, _handle) = project
+        .update(cx, |project, cx| {
+            project.open_buffer_with_lsp((worktree_id, rel_path("src/lib.rs")), cx)
+        })
+        .await
+        .expect("the file opens");
+    cx.run_until_parked();
+    let fake_lsp = fake_lsp.next().await.expect("the language server starts");
+    fake_lsp.set_request_handler::<lsp::request::DocumentHighlightRequest, _, _>(
+        |_, _| async move {
+            Ok(Some(vec![lsp::DocumentHighlight {
+                range: lsp::Range::new(lsp::Position::new(0, 3), lsp::Position::new(0, 6)),
+                kind: None,
+            }]))
+        },
+    );
+
+    let base_text_buffer =
+        cx.new(|cx| Buffer::local("fn one() -> usize { 1 }", cx).with_language(rust_lang(), cx));
+    let base_text_buffer_id = base_text_buffer.read_with(cx, |buffer, _| buffer.remote_id());
+    server_cx.read(|cx| {
+        assert!(
+            headless
+                .read(cx)
+                .buffer_store
+                .read(cx)
+                .get(base_text_buffer_id)
+                .is_none(),
+            "the server must not know the client-only buffer for this test to mean anything"
+        );
+    });
+
+    let highlights = project
+        .update(cx, |project, cx| {
+            project.document_highlights(&base_text_buffer, 3, cx)
+        })
+        .await;
+    assert!(
+        highlights
+            .as_ref()
+            .is_ok_and(|highlights| highlights.is_empty()),
+        "a buffer the server does not know has no highlights to ask for: {highlights:?}"
+    );
+
+    let code_actions = project
+        .update(cx, |project, cx| {
+            project.code_actions(&base_text_buffer, 0..0, None, cx)
+        })
+        .await;
+    assert!(
+        code_actions
+            .as_ref()
+            .is_ok_and(|actions| actions.as_ref().is_none_or(|actions| actions.is_empty())),
+        "a buffer the server does not know has no code actions to ask for: {code_actions:?}"
+    );
+
+    // A client-only buffer takes its id from its entity id, which can equal an
+    // id the host issued to a different buffer.
+    let project_buffer_id = project_buffer.read_with(cx, |buffer, _| buffer.remote_id());
+    let colliding_buffer = cx.new(|cx| {
+        Buffer::remote(
+            project_buffer_id,
+            ReplicaId::LOCAL,
+            Capability::ReadWrite,
+            "fn one() -> usize { 1 }",
+        )
+        .with_language(rust_lang(), cx)
+    });
+    let highlights = project
+        .update(cx, |project, cx| {
+            project.document_highlights(&colliding_buffer, 3, cx)
+        })
+        .await;
+    assert!(
+        highlights
+            .as_ref()
+            .is_ok_and(|highlights| highlights.is_empty()),
+        "a client-only buffer must not borrow the language server of the host buffer its id collides with: {highlights:?}"
+    );
+
+    let highlights = project
+        .update(cx, |project, cx| {
+            project.document_highlights(&project_buffer, 3, cx)
+        })
+        .await
+        .expect("the project's own buffer still reaches the language server");
+    assert_eq!(highlights.len(), 1);
 }
 
 #[gpui::test]
@@ -1565,6 +1730,7 @@ async fn test_remote_root_repo_common_dir(cx: &mut TestAppContext, server_cx: &m
             sha: "abc123".into(),
             is_main: false,
             is_bare: false,
+            is_prunable: false,
         },
     )
     .await;

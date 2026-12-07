@@ -13,9 +13,9 @@ For information on how the settings system works, see [All Settings](./reference
 
 Here's how to make Zode feel like home:
 
-1. **Pick a theme**: Press {#kb theme_selector::Toggle} to open the Theme Selector. Arrow through the list to preview themes in real time, and press Enter to apply.
+1. **Pick light or dark**: Zode has two themes, Zode Dark and Zode Light, and follows your system by default. Set `theme.mode` to `"light"` or `"dark"` to stop following it.
 
-2. **Toggle light/dark mode quickly**: Press {#kb theme::ToggleMode}. If you currently use a static `"theme": "..."` value, the first toggle converts it to dynamic mode settings with default themes.
+2. **Toggle light/dark mode quickly**: Press {#kb theme::ToggleMode}. It changes `theme.mode` in your settings file.
 
 3. **Set your font**: Open the Settings Editor with {#kb zode::OpenSettings} and search for `buffer_font_family`. Set it to your preferred coding font.
 
@@ -25,41 +25,40 @@ That's it. You now have a personalized Zode setup.
 
 ## Themes
 
-Install themes from the Extensions page ({#action zode::Extensions}), then switch between them with the Theme Selector ({#kb theme_selector::Toggle}).
-
-Zode supports separate themes for light and dark mode with automatic switching based on your system preference:
+Zode has two built-in themes, Zode Dark and Zode Light. There is no theme selector, and themes from extensions are not loaded. By default Zode switches between them with your system's appearance:
 
 ```json [settings]
 {
   "theme": {
     "mode": "system",
-    "light": "One Light",
-    "dark": "One Dark"
+    "light": "Zode Light",
+    "dark": "Zode Dark"
   }
 }
 ```
 
-You can also override specific theme attributes for fine-grained control.
+Colour overrides in `theme_overrides` no longer have any effect; only `background.appearance` and the window effects (opacity, vibrancy, background image) still apply.
 
 → [Themes documentation](./themes.md)
 
 ## Icon Themes
 
-File and folder icons in the Project Panel and tabs come from the Material Icon Theme, in colour, and cannot be changed — there is no Icon Theme Selector, and no other icon theme takes effect.
+File and folder icons in the Project Panel and tabs are the built-in Zode Icons, tinted by file type and following the theme's appearance, and cannot be changed — there is no Icon Theme Selector, and no other icon theme takes effect.
 
 → [Icon Themes documentation](./icon-themes.md)
 
 ## Fonts
 
-Zode uses three font settings for different contexts:
+Zode uses four font settings for different contexts:
 
-| Setting                | Used for                  |
-| ---------------------- | ------------------------- |
-| `buffer_font_family`   | Editor text               |
-| `ui_font_family`       | Interface elements        |
-| `terminal.font_family` | [Terminal](./terminal.md) |
+| Setting                  | Used for                                              |
+| ------------------------ | ----------------------------------------------------- |
+| `buffer_font_family`     | Editor text                                           |
+| `ui_font_family`         | Interface elements                                    |
+| `terminal.font_family`   | [Terminal](./terminal.md)                             |
+| `data_tools.font_family` | Docker and Database: table cells, Inspect, Stats, SQL |
 
-Example configuration:
+Zode's defaults are Inter for the interface at 16 pt, and JetBrains Mono for the editor (13 pt, weight 400) and the terminal (12 pt). Both ship with Zode, so they look the same on every platform. Example configuration:
 
 ```json [settings]
 {
@@ -70,6 +69,19 @@ Example configuration:
   "terminal": {
     "font_family": "JetBrains Mono",
     "font_size": 14
+  }
+}
+```
+
+`data_tools.font_family` is empty by default, which means the Docker and
+Database panels use the terminal's font, and the editor's font if the terminal
+has none set. Set it to give those panels a font of their own; it is also under
+**Appearance → Database & Docker Font** in the Settings window:
+
+```json [settings]
+{
+  "data_tools": {
+    "font_family": "Berkeley Mono"
   }
 }
 ```
@@ -90,9 +102,13 @@ To disable font ligatures:
 
 Adjust line spacing with `buffer_line_height`:
 
-- `"comfortable"` — 1.618 ratio (default)
+- `"comfortable"` — 1.618 ratio
 - `"standard"` — 1.3 ratio
-- `{ "custom": 1.5 }` — Custom ratio
+- `{ "custom": 1.75 }` — Custom ratio (Zode's default for the editor; the terminal defaults to `{ "custom": 1.6 }`)
+
+## Starting Over
+
+To discard every change you made to your settings, run `zode::ResetAllSettings` or click **Reset All Settings** in the Settings window. Zode saves a backup first. See [Configuring Zode](./configuring-zode.md#reset-all-settings).
 
 ## UI Elements
 
@@ -138,6 +154,39 @@ you have not looked at yet. Focusing the tab clears the second kind. The number
 reads **99+** above ninety-nine, and hovering the square names the exact count. Other agents (Codex, OpenCode, Copilot) and tabs Zode
 is not tracking are not counted. The dot that shows a project re-indexing after
 it wakes sits in the bottom-right corner.
+
+### Agents on the rail
+
+All agents share one **Agents** button. Clicking it opens the agent you used
+last. Right-clicking it lists every agent installed on this machine, each with
+**New Session** and, for agents that have one, **Without Permission Prompts**.
+The menu ends with **Settings**, which opens the two settings below.
+
+`rail_agents` decides what a click opens:
+
+```json [settings]
+{
+  "rail_agents": {
+    "default_agent": "codex",
+    "default_mode": "normal"
+  }
+}
+```
+
+- `default_agent` — `"last_used"` (the default), `"claude"`, `"codex"`,
+  `"antigravity"`, `"copilot"` or `"opencode"`. An agent taken off the rail
+  falls back to the one used last, or the first on the rail.
+- `default_mode` — `"normal"` (the default) keeps the agent's permission
+  prompts. `"without_permission_prompts"` starts a new session without them,
+  which lets the agent act without asking; set it only if you mean it. It
+  applies only when the click starts a session: an agent that is already open is
+  shown as it is, and an agent the click falls back to, because the one in
+  `default_agent` is off the rail, keeps its prompts. As from the menu, the
+  launch is refused when the installed agent cannot confirm its flag for this.
+
+The bottom of the rail holds only Settings and Account. **Open Project** is the
+last row of the project list, and the project list can be shown or hidden from
+the rail's right-click menu (or {#kb multi_workspace::ToggleWorkspaceSidebar}).
 
 ### Choosing the rail's buttons
 

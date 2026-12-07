@@ -15,10 +15,14 @@ use ui::IconName;
 use workspace::Workspace;
 use workspace::item::Item;
 
+use ui::design_metrics::github::CARD_BODY_TEXT_SIZE;
+
 use crate::github_markdown::{GithubMarkdown, issue_page};
 use crate::github_view::DetailKey;
 use crate::github_view_session::{SessionStamp, observe_session, replace_stale_tab};
 use crate::issues::assignee_picker::AssigneePicker;
+use crate::issues::issue_detail_render::issue_tone;
+use crate::issues::issue_row_render::state_icon;
 use crate::issues::sub_issue_section::EpicSection;
 use crate::markdown_composer::MarkdownComposer;
 use crate::untrusted_text::reveal_hidden_characters;
@@ -138,8 +142,14 @@ impl Item for IssueDetailView {
         Some(format!("{}#{}", self.key.repository, self.key.number).into())
     }
 
-    fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<ui::Icon> {
-        Some(ui::Icon::new(IconName::Github))
+    fn tab_icon(&self, _window: &Window, cx: &App) -> Option<ui::Icon> {
+        Some(match &self.issue {
+            Some(issue) => {
+                let (icon, _, _) = state_icon(issue);
+                ui::Icon::new(icon).color(ui::Color::Custom(issue_tone(issue).color(cx)))
+            }
+            None => ui::Icon::new(IconName::Github),
+        })
     }
 }
 
@@ -364,6 +374,22 @@ impl IssueDetailView {
         let backend = self.backend.clone();
         let session = self.session.clone();
         cx.new(|cx| GithubMarkdown::new(source, &repository, backend, session, cx))
+    }
+
+    /// The text of the issue or pull request itself, set a little larger than
+    /// a comment.
+    pub(crate) fn body_markdown(
+        &self,
+        source: &str,
+        cx: &mut Context<Self>,
+    ) -> Entity<GithubMarkdown> {
+        let repository = self.key.repository.clone();
+        let backend = self.backend.clone();
+        let session = self.session.clone();
+        cx.new(|cx| {
+            GithubMarkdown::new(source, &repository, backend, session, cx)
+                .with_text_size(CARD_BODY_TEXT_SIZE)
+        })
     }
 
     pub(crate) fn fetch_comments(&mut self, cursor: Option<String>, cx: &mut Context<Self>) {

@@ -105,7 +105,7 @@ impl RenderOnce for AnnouncementToast {
             .occlude()
             .relative()
             .w_full()
-            .elevation_3(cx)
+            .toast_surface(cx)
             .when_some(illustration, |this, i| this.child(i))
             .child(
                 v_flex()

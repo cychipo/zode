@@ -7,9 +7,10 @@ use remote_relay_client::{
     PairingAttempt, PairingFailure, PairingStep, RelayHost, RelaySession, sanitize_device_name,
 };
 use remote_relay_protocol::{AgentStatus, TerminalSummary};
+use ui::design_metrics::dialog;
 use ui::{
     Divider, Indicator, ListItem, ListItemSpacing, ListSubHeader, Modal, ModalFooter, ModalHeader,
-    Section, prelude::*,
+    Section, Severity, code_boxes, dialog_banner, icon_tile, prelude::*,
 };
 
 use crate::relay_devices::{RelayDevices, RelayDevicesEvent, State, display_text};
@@ -53,45 +54,75 @@ impl RelayDevices {
             if host.key_changed {
                 Button::new(SharedString::from(format!("repair-{id}")), "Pair Again")
                     .label_size(LabelSize::Small)
+                    .height(px(dialog::DEVICE_ROW_BUTTON_HEIGHT).into())
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.forget_and_pair(host.clone(), cx)),
                     )
             } else if host.paired {
                 Button::new(SharedString::from(format!("connect-{id}")), "Connect")
                     .label_size(LabelSize::Small)
+                    .height(px(dialog::DEVICE_ROW_BUTTON_HEIGHT).into())
                     .style(ButtonStyle::Filled)
                     .disabled(!host.online)
                     .on_click(cx.listener(move |this, _, _, cx| this.connect(host.clone(), cx)))
             } else {
                 Button::new(SharedString::from(format!("pair-{id}")), "Pair…")
                     .label_size(LabelSize::Small)
+                    .height(px(dialog::DEVICE_ROW_BUTTON_HEIGHT).into())
                     .disabled(!host.online || host.public_key.is_none())
                     .on_click(cx.listener(move |this, _, _, cx| this.pair(host.clone(), cx)))
             }
         };
-        ListItem::new(SharedString::from(format!("relay-host-{id}")))
-            .inset(true)
-            .spacing(ListItemSpacing::Sparse)
-            .selectable(false)
-            .start_slot(Indicator::dot().color(dot))
+        h_flex()
+            .id(SharedString::from(format!("relay-host-{id}")))
+            .debug_selector(|| "relay-host-row".into())
+            .w_full()
+            .gap(px(dialog::DEVICE_ROW_GAP))
+            .px(px(dialog::DEVICE_ROW_PADDING_X))
+            .py(px(dialog::DEVICE_ROW_PADDING_Y))
+            .items_center()
+            .rounded(px(dialog::DEVICE_ROW_RADIUS))
+            .child(icon_tile(
+                IconName::Screen,
+                px(dialog::DEVICE_ROW_TILE),
+                px(dialog::DEVICE_ROW_RADIUS),
+                dialog::DEVICE_ROW_TILE_ICON,
+                cx,
+            ))
             .child(
                 v_flex()
-                    .child(Label::new(host.name.clone()).truncate())
+                    .flex_1()
+                    .min_w_0()
                     .child(
-                        Label::new(if host.online {
-                            status.to_string()
-                        } else {
-                            format!("{status}, offline")
-                        })
-                        .size(LabelSize::Small)
-                        .color(if host.key_changed {
-                            Color::Warning
-                        } else {
-                            Color::Muted
-                        }),
+                        Label::new(host.name.clone())
+                            .weight(FontWeight::MEDIUM)
+                            .truncate(),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(5.))
+                            .items_center()
+                            .child(Indicator::dot().size(dialog::DEVICE_ROW_DOT).color(dot))
+                            .child(
+                                Label::new(if host.online {
+                                    status.to_string()
+                                } else {
+                                    format!("{status}, offline")
+                                })
+                                .size(LabelSize::Caption)
+                                .color(if host.key_changed {
+                                    Color::Warning
+                                } else {
+                                    Color::Muted
+                                }),
+                            ),
                     ),
             )
-            .end_slot(action)
+            .child(
+                div()
+                    .debug_selector(|| "relay-host-action".into())
+                    .child(action),
+            )
             .into_any_element()
     }
 
@@ -116,12 +147,12 @@ impl RelayDevices {
                      identical."
                 )))
                 .child(
-                    v_flex().w_full().py_4().gap_1p5().items_center().child(
-                        Label::new(digits)
-                            .size(LabelSize::Large)
-                            .weight(FontWeight::MEDIUM)
-                            .buffer_font(cx),
-                    ),
+                    v_flex()
+                        .w_full()
+                        .py_4()
+                        .gap_1p5()
+                        .items_center()
+                        .child(code_boxes(&digits, cx)),
                 )
                 .child(
                     h_flex()
@@ -130,18 +161,23 @@ impl RelayDevices {
                         .justify_end()
                         // `Button` has no probe of its own, so each one is wrapped
                         // for a test to find its bounds and click it.
-                        .child(div().debug_selector(|| "relay-digits-differ".into()).child(
-                            Button::new("digits-differ", "Digits Differ").on_click({
-                                let attempt = attempt.clone();
-                                move |_, _, cx| {
-                                    attempt.update(cx, |attempt, cx| attempt.digits_differ(cx))
-                                }
-                            }),
-                        ))
+                        .child(
+                            div().debug_selector(|| "relay-digits-differ".into()).child(
+                                Button::new("digits-differ", "Digits Differ")
+                                    .style(ButtonStyle::Filled)
+                                    .on_click({
+                                        let attempt = attempt.clone();
+                                        move |_, _, cx| {
+                                            attempt
+                                                .update(cx, |attempt, cx| attempt.digits_differ(cx))
+                                        }
+                                    }),
+                            ),
+                        )
                         .child(
                             div().debug_selector(|| "relay-digits-match".into()).child(
                                 Button::new("digits-match", "The Digits Match")
-                                    .style(ButtonStyle::Filled)
+                                    .style(ButtonStyle::Brand)
                                     .on_click({
                                         let attempt = attempt.clone();
                                         move |_, _, cx| {
@@ -169,7 +205,7 @@ impl RelayDevices {
                 .child(body(format!("{name} is paired.")))
                 .child(
                     Button::new("continue-after-pairing", "Continue")
-                        .style(ButtonStyle::Filled)
+                        .style(ButtonStyle::Brand)
                         .on_click({
                             let host = attempt.read(cx).host().clone();
                             cx.listener(move |this, _, _, cx| this.connect(host.clone(), cx))
@@ -255,7 +291,7 @@ impl RelayDevices {
                     .p_3()
                     .child(
                         Button::new("open-project", format!("Open a Project on {name}"))
-                            .style(ButtonStyle::Filled)
+                            .style(ButtonStyle::Brand)
                             .disabled(open_note.is_some())
                             .on_click({
                                 let options = RelayConnectionOptions {
@@ -317,16 +353,23 @@ impl RelayDevices {
                     .spacing(ListItemSpacing::Sparse)
                     .selectable(false)
                     .child(
-                        v_flex().child(Label::new(agent.label).truncate()).child(
-                            Label::new(format!(
-                                "{} · {}",
-                                agent.name,
-                                agent_status_label(agent.status)
-                            ))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .truncate(),
-                        ),
+                        // Sized by the row, not by its labels: truncating labels
+                        // measure nothing, so a column sized by them shrinks to
+                        // an ellipsis.
+                        v_flex()
+                            .w_full()
+                            .debug_selector(|| "relay-agent-text".into())
+                            .child(Label::new(agent.label).truncate())
+                            .child(
+                                Label::new(format!(
+                                    "{} · {}",
+                                    agent.name,
+                                    agent_status_label(agent.status)
+                                ))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate(),
+                            ),
                     )
                     .end_slot(
                         Button::new(SharedString::from(format!("agent-{}", agent.id)), "Open")
@@ -395,7 +438,10 @@ impl Render for RelayDevices {
                     .max_h(list_max_height())
                     .overflow_y_scroll()
                     .child(
-                        v_flex().children(hosts.iter().map(|host| self.render_host_row(host, cx))),
+                        v_flex()
+                            .px(px(dialog::DEVICE_LIST_INSET))
+                            .pb(px(dialog::DEVICE_LIST_INSET))
+                            .children(hosts.iter().map(|host| self.render_host_row(host, cx))),
                     )
                     .into_any_element()
             }
@@ -420,23 +466,49 @@ impl Render for RelayDevices {
             }
             State::Problem(message) => v_flex()
                 .p_3()
-                .child(Label::new(message.clone()).color(Color::Error))
+                .child(
+                    dialog_banner(Severity::Error, cx)
+                        .child(Label::new(message.clone()).color(Color::Error)),
+                )
                 .into_any_element(),
         };
 
+        let online_count = match &self.state {
+            State::Hosts(hosts) if !hosts.is_empty() => {
+                let online = hosts.iter().filter(|host| host.online).count();
+                Some(host_count_label(hosts.len(), online))
+            }
+            _ => None,
+        };
+
         Modal::new("relay-devices", None)
-            .header(ModalHeader::new().headline("Other Zodes"))
+            .header(
+                ModalHeader::new().child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .child(Headline::new("Other Zodes").size(HeadlineSize::Small))
+                        .children(online_count.map(|count| {
+                            div()
+                                .ml_auto()
+                                .child(Label::new(count).size(LabelSize::Small).color(Color::Muted))
+                        })),
+                ),
+            )
             .section(Section::new().padded(false).child(body))
             .footer(
-                ModalFooter::new().end_slot(Button::new("relay-back", "Back").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        if matches!(this.state, State::Hosts(_) | State::Loading) {
-                            cx.emit(RelayDevicesEvent::Back);
-                        } else {
-                            this.back_to_hosts(cx);
-                        }
-                    }),
-                )),
+                ModalFooter::new().end_slot(
+                    Button::new("relay-back", "\u{2190} Back")
+                        .style(ButtonStyle::Filled)
+                        .size(ButtonSize::Medium)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if matches!(this.state, State::Hosts(_) | State::Loading) {
+                                cx.emit(RelayDevicesEvent::Back);
+                            } else {
+                                this.back_to_hosts(cx);
+                            }
+                        })),
+                ),
             )
     }
 }
@@ -471,6 +543,12 @@ fn agent_status_label(status: AgentStatus) -> &'static str {
     }
 }
 
+/// How many Zodes the account lists and how many of them answer, for the dialog's header.
+fn host_count_label(total: usize, online: usize) -> String {
+    let noun = if total == 1 { "Zode" } else { "Zodes" };
+    format!("{total} {noun} \u{b7} {online} online")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,6 +564,14 @@ mod tests {
     use std::{cell::Cell, rc::Rc, sync::Arc};
     use terminal_view::TerminalView;
     use workspace::{AppState, Workspace};
+
+    #[test]
+    fn the_header_counts_one_zode_in_the_singular_and_the_rest_in_the_plural() {
+        assert_eq!(host_count_label(1, 1), "1 Zode \u{b7} 1 online");
+        assert_eq!(host_count_label(1, 0), "1 Zode \u{b7} 0 online");
+        assert_eq!(host_count_label(2, 1), "2 Zodes \u{b7} 1 online");
+        assert_eq!(host_count_label(12, 12), "12 Zodes \u{b7} 12 online");
+    }
 
     /// An initiator whose account directory lists `rows`, registered as the
     /// global the dialog reaches for.
@@ -661,6 +747,46 @@ mod tests {
         );
     }
 
+    /// A row of the list: a 28 square tile, 7 above and below, and a button 26
+    /// high at the far end.
+    #[gpui::test]
+    async fn a_row_of_the_list_has_a_28px_tile_and_a_26px_button(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            workspace::AppState::test(cx);
+        });
+        cx.update(|cx| {
+            use gpui::UpdateGlobal as _;
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(settings::FontSize(16.));
+                });
+            });
+        });
+        let relay = FakeRelay::new();
+        let _initiator = initiator_listing(
+            &relay,
+            serde_json::json!([
+                {"deviceId": "host-device", "kind": "ide", "name": "Studio", "publicKey": remote_relay_client::encode_public_key(&[7; 32])},
+            ]),
+            cx,
+        );
+        let (_view, cx) =
+            cx.add_window_view(|_window, cx| RelayDevices::new(WeakEntity::new_invalid(), cx));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let row = cx.debug_bounds("relay-host-row").expect("the row is drawn");
+        let action = cx
+            .debug_bounds("relay-host-action")
+            .expect("the button is drawn");
+        assert_eq!(action.size.height, gpui::px(26.));
+        assert!(
+            row.size.height >= gpui::px(28. + 2. * 7.),
+            "the tile and the padding above and below it fit in the row: {row:?}"
+        );
+    }
+
     /// Enough hosts that their rows cannot fit the dialog, so the list either
     /// scrolls inside its bound or pushes the footer out of the dialog.
     #[gpui::test]
@@ -795,6 +921,60 @@ mod tests {
             "forty terminals must fill the list's bound of {bound:?} and scroll past it, got a \
              list {:?} tall",
             list.size.height
+        );
+    }
+
+    #[gpui::test]
+    async fn an_agents_name_and_status_get_the_rows_width(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            workspace::AppState::test(cx);
+        });
+        let (host, _initiator) = relay_with_host(cx);
+        let (view, cx) =
+            cx.add_window_view(|_window, cx| RelayDevices::new(WeakEntity::new_invalid(), cx));
+        let _session = pair_and_connect(&view, &host, cx);
+
+        let session_id = host_session_id(&host, cx);
+        let terminals = vec![remote_relay_protocol::TerminalSummary {
+            id: "terminal-1".into(),
+            title: "Claude Code".into(),
+            columns: 80,
+            rows: 24,
+        }];
+        let agents = vec![remote_relay_protocol::AgentSummary {
+            id: "terminal-1".into(),
+            name: "Claude".into(),
+            status: AgentStatus::Working,
+            title: Some("Fix the build".into()),
+            session_id: None,
+            agent: Some("claude".into()),
+        }];
+        host.update(cx, |host, cx| {
+            host.send_control(session_id, &Control::TerminalList { terminals }, cx);
+            host.send_control(session_id, &Control::AgentList { agents }, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let text = cx
+            .debug_bounds("relay-agent-text")
+            .expect("the agent row must be drawn");
+        assert!(
+            text.size.width > gpui::px(100.),
+            "the agent's name and status were squeezed to {:?}, too narrow for anything \
+             but an ellipsis",
+            text.size.width
+        );
+        let list = cx
+            .debug_bounds("relay-session-items")
+            .expect("the agents and terminals must be drawn");
+        assert!(
+            list.right() - text.right() > gpui::px(30.),
+            "the name must leave the row room for its Open button, ending at {:?} in a list \
+             ending at {:?}",
+            text.right(),
+            list.right()
         );
     }
 

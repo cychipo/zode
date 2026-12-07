@@ -92,6 +92,62 @@ pub struct TerminalPanel {
     active: bool,
 }
 
+/// What the panel's "+" offers: the list a centre pane's "+" offers, with its
+/// terminal opening here, then a terminal on each paired host and the task
+/// spawner.
+fn new_menu(menu: ContextMenu, host_names: Vec<String>) -> ContextMenu {
+    let menu =
+        pane::new_item_menu_with_terminal(menu, workspace::NewTerminal::default().boxed_clone())
+            .separator();
+    host_terminal_entries(menu, host_names)
+        // We want the focus to go back to terminal panel once task modal is dismissed,
+        // hence we focus that first. Otherwise, we'd end up without a focused element, as
+        // context menu will be gone the moment we spawn the modal.
+        .action("Spawn Task", zode_actions::Spawn::modal().boxed_clone())
+}
+
+/// A "New Terminal on" entry for each paired Zode.
+pub(crate) fn host_terminal_entries(menu: ContextMenu, host_names: Vec<String>) -> ContextMenu {
+    host_names.into_iter().fold(menu, |menu, host| {
+        menu.action(
+            format!("New Terminal on {host}"),
+            zode_actions::execution_host::NewTerminalOnHost { host }.boxed_clone(),
+        )
+    })
+}
+
+/// A menu `build` fills, given the Zodes this one is paired with. They are
+/// asked for again each time a menu opens and arrive after it is drawn, so the
+/// menu is rebuilt when they do: the first one would otherwise list none.
+pub(crate) fn menu_with_paired_hosts(
+    window: &mut Window,
+    cx: &mut App,
+    build: impl Fn(ContextMenu, Vec<String>) -> ContextMenu + 'static,
+) -> Entity<ContextMenu> {
+    let hosts = execution_host::ExecutionHosts::try_global(cx);
+    let menu = ContextMenu::build_persistent(window, cx, {
+        let hosts = hosts.clone();
+        move |menu, _, cx| {
+            let host_names = hosts
+                .as_ref()
+                .map(|hosts| hosts.read(cx).paired_host_names().to_vec())
+                .unwrap_or_default();
+            build(menu.keep_open_on_confirm(false), host_names)
+        }
+    });
+    if let Some(hosts) = hosts {
+        // Ends with the menu, which owns the subscription.
+        menu.update(cx, |_, cx| {
+            cx.observe_in(&hosts, window, |menu, _, window, cx| {
+                menu.rebuild(window, cx)
+            })
+            .detach();
+        });
+        hosts.update(cx, |hosts, cx| hosts.refresh_paired_hosts(cx));
+    }
+    menu
+}
+
 impl TerminalPanel {
     pub fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let project = workspace.project();
@@ -171,43 +227,13 @@ impl TerminalPanel {
                             .with_handle(pane.new_item_context_menu_handle.clone())
                             .menu(move |window, cx| {
                                 let focus_handle = focus_handle.clone();
-                                let host_names = execution_host::ExecutionHosts::try_global(cx)
-                                    .map(|hosts| {
-                                        hosts.update(cx, |hosts, cx| {
-                                            // Read now, refreshed for the next time the menu opens.
-                                            let names = hosts.paired_host_names().to_vec();
-                                            hosts.refresh_paired_hosts(cx);
-                                            names
-                                        })
-                                    })
-                                    .unwrap_or_default();
-                                let menu = ContextMenu::build(window, cx, |menu, _, _| {
-                                    menu.context(focus_handle.clone())
-                                        .action(
-                                            "New Terminal",
-                                            workspace::NewTerminal::default().boxed_clone(),
-                                        )
-                                        .map(|menu| {
-                                            host_names.into_iter().fold(menu, |menu, host| {
-                                                menu.action(
-                                                    format!("New Terminal on {host}"),
-                                                    zode_actions::execution_host::NewTerminalOnHost {
-                                                        host,
-                                                    }
-                                                    .boxed_clone(),
-                                                )
-                                            })
-                                        })
-                                        // We want the focus to go back to terminal panel once task modal is dismissed,
-                                        // hence we focus that first. Otherwise, we'd end up without a focused element, as
-                                        // context menu will be gone the moment we spawn the modal.
-                                        .action(
-                                            "Spawn Task",
-                                            zode_actions::Spawn::modal().boxed_clone(),
-                                        )
-                                });
-
-                                Some(menu)
+                                Some(menu_with_paired_hosts(
+                                    window,
+                                    cx,
+                                    move |menu, host_names| {
+                                        new_menu(menu.context(focus_handle.clone()), host_names)
+                                    },
+                                ))
                             }),
                     )
                     .children(assistant_tab_bar_button.clone())
@@ -1956,7 +1982,7 @@ impl Render for InlineAssistTabBarButton {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::num::NonZero;
 
     use super::*;
@@ -1965,6 +1991,119 @@ mod tests {
     use project::FakeFs;
     use settings::SettingsStore;
     use workspace::MultiWorkspace;
+
+    /// The "+" lists what a centre pane's "+" lists, but its terminal opens in the
+    /// panel, then the paired hosts and the task spawner.
+    #[gpui::test]
+    async fn the_new_menu_is_the_panes_list_with_terminal_extras(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (_, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let menu = cx.update(|window, cx| {
+            ContextMenu::build(window, cx, |menu, _, _| {
+                new_menu(menu, vec!["studio".to_string()])
+            })
+        });
+
+        menu.read_with(cx, |menu, _| {
+            let labels = menu.entry_labels();
+            for expected in [
+                "New File",
+                "Search Project",
+                "New Terminal",
+                "New Terminal on studio",
+                "Spawn Task",
+            ] {
+                assert!(
+                    labels.iter().any(|label| label == expected),
+                    "{expected} in {labels:?}"
+                );
+            }
+            let terminal = menu
+                .entry_action("New Terminal")
+                .expect("the menu offers a terminal");
+            assert!(
+                terminal.partial_eq(&workspace::NewTerminal::default()),
+                "it opens in the panel, not in a centre pane"
+            );
+        });
+    }
+
+    pub(crate) struct PairedHosts(Vec<remote_relay_client::RelayHost>);
+
+    impl execution_host::HostDirectory for PairedHosts {
+        fn hosts(&self, _: &mut App) -> Task<Result<Vec<remote_relay_client::RelayHost>>> {
+            Task::ready(Ok(self.0.clone()))
+        }
+
+        fn connect(
+            &self,
+            _: remote::RelayConnectionOptions,
+            _: &mut App,
+        ) -> Task<Result<Entity<remote::RemoteClient>>> {
+            Task::ready(Err(anyhow::anyhow!("nothing to connect to in this test")))
+        }
+    }
+
+    pub(crate) fn relay_host(name: &str, paired: bool) -> remote_relay_client::RelayHost {
+        remote_relay_client::RelayHost {
+            device_id: format!("device-{name}"),
+            name: name.to_string(),
+            public_key: None,
+            online: true,
+            paired,
+            key_changed: false,
+        }
+    }
+
+    /// Lists `hosts` as the Zodes on this account.
+    pub(crate) fn set_relay_hosts(hosts: Vec<remote_relay_client::RelayHost>, cx: &mut App) {
+        execution_host::ExecutionHosts::set_global(
+            std::rc::Rc::new(PairedHosts(hosts)),
+            None,
+            Duration::from_secs(60),
+            cx,
+        );
+    }
+
+    /// The paired Zodes are only known once the relay answers, after the menu
+    /// is drawn; the first menu has to show them all the same.
+    #[gpui::test]
+    async fn the_first_menu_lists_the_paired_zodes_once_they_arrive(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            set_relay_hosts(
+                vec![relay_host("studio", true), relay_host("laptop", false)],
+                cx,
+            );
+        });
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (_, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let menu = cx.update(|window, cx| menu_with_paired_hosts(window, cx, new_menu));
+        cx.run_until_parked();
+
+        menu.read_with(cx, |menu, _| {
+            let labels = menu.entry_labels();
+            assert!(
+                labels.iter().any(|label| label == "New Terminal on studio"),
+                "the paired Zode is offered in {labels:?}"
+            );
+            assert!(
+                !labels.iter().any(|label| label == "New Terminal on laptop"),
+                "a Zode that is not paired is not offered in {labels:?}"
+            );
+        });
+    }
 
     #[test]
     fn test_prepare_empty_task() {

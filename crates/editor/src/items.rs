@@ -59,8 +59,6 @@ use zode_actions::preview::{
     markdown::OpenPreview as OpenMarkdownPreview, svg::OpenPreview as OpenSvgPreview,
 };
 
-pub const MAX_TAB_TITLE_LEN: usize = 24;
-
 impl FollowableItem for Editor {
     fn remote_id(&self) -> Option<ViewId> {
         self.remote_id
@@ -734,7 +732,7 @@ impl Item for Editor {
                 return None;
             }
 
-            Some(util::truncate_and_trailoff(description, MAX_TAB_TITLE_LEN))
+            Some(description.to_string())
         });
 
         // Whether the file was saved in the past but is now deleted.
@@ -748,22 +746,24 @@ impl Item for Editor {
         h_flex()
             .gap_2()
             .child(
-                Label::new(util::truncate_and_trailoff(
-                    &self.title(cx),
-                    MAX_TAB_TITLE_LEN,
-                ))
-                .color(label_color)
-                .when(params.preview, |this| this.italic())
-                .when(was_deleted, |this| this.strikethrough()),
+                // Cut by width where the pane draws the tab, not by character count.
+                Label::new(self.title(cx).to_string())
+                    .truncate()
+                    .color(label_color)
+                    .when(params.preview, |this| this.italic())
+                    .when(was_deleted, |this| this.strikethrough()),
             )
             .when_some(description, |this, description| {
-                this.child(Label::new(description).size(LabelSize::XSmall).color(
-                    if params.filled {
-                        Color::OnBrand
-                    } else {
-                        Color::Muted
-                    },
-                ))
+                this.child(
+                    Label::new(description)
+                        .size(LabelSize::XSmall)
+                        .truncate()
+                        .color(if params.filled {
+                            Color::OnBrand
+                        } else {
+                            Color::Muted
+                        }),
+                )
             })
             .into_any_element()
     }

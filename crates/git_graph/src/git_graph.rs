@@ -37,8 +37,8 @@ use std::{
 use time::{OffsetDateTime, UtcOffset, format_description::BorrowedFormatItem};
 use ui::{
     ButtonLike, Chip, ColumnWidthConfig, CommonAnimationExt as _, ContextMenu, DiffStat, Divider,
-    HeaderResizeInfo, HighlightedLabel, RedistributableColumnsState, ScrollableHandle, Table,
-    TableInteractionState, TableRenderContext, TableResizeBehavior, Tooltip, WithScrollbar,
+    HeaderResizeInfo, HighlightedLabel, RedistributableColumnsState, ScrollableHandle, SplitGrip,
+    Table, TableInteractionState, TableRenderContext, TableResizeBehavior, Tooltip, WithScrollbar,
     bind_redistributable_columns, prelude::*, render_redistributable_columns_resize_handles,
     render_table_header, table_row::TableRow,
 };
@@ -47,7 +47,6 @@ use workspace::{
     item::{Item, ItemEvent, TabTooltipContent},
 };
 
-const RESIZE_HANDLE_WIDTH: f32 = 8.0;
 const COPIED_STATE_DURATION: Duration = Duration::from_secs(2);
 
 struct CopiedState {
@@ -232,6 +231,11 @@ impl SplitState {
 
     pub fn right_ratio(&self) -> f32 {
         1.0 - self.visible_left_ratio
+    }
+
+    /// Whether a drag has moved the seam away from the ratio last committed.
+    fn is_dragging(&self) -> bool {
+        (self.visible_left_ratio - self.left_ratio).abs() > f32::EPSILON
     }
 
     fn on_drag_move(
@@ -1760,7 +1764,7 @@ impl GitGraph {
             move |bounds: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
                 graph_canvas_bounds.set(Some(bounds));
 
-                let accent_colors = cx.theme().accents().clone();
+                let palette = cx.theme().accents().0.to_vec();
                 let hover_bg = cx.theme().colors().element_hover.opacity(0.6);
                 let selected_bg = if is_focused {
                     cx.theme().colors().element_selected
@@ -1777,7 +1781,11 @@ impl GitGraph {
                         row_height,
                         hovered_entry_idx,
                         selected_entry_idx,
-                        accent_colors,
+                        palette,
+                        head_color: None,
+                        head_row: None,
+                        halo_color: gpui::transparent_black(),
+                        metrics: git_graph_core::LaneMetrics::graph_tab(),
                         hover_bg,
                         selected_bg,
                     },
@@ -1881,32 +1889,23 @@ impl GitGraph {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let dragging = self.commit_details_split_state.read(cx).is_dragging();
         div()
-            .id("commit-view-split-resize-container")
-            .relative()
+            .id("commit-view-split-resize-handle")
             .h_full()
             .flex_shrink_0()
-            .w(px(1.))
-            .bg(cx.theme().colors().border_variant)
-            .child(
-                div()
-                    .id("commit-view-split-resize-handle")
-                    .absolute()
-                    .left(px(-RESIZE_HANDLE_WIDTH / 2.0))
-                    .w(px(RESIZE_HANDLE_WIDTH))
-                    .h_full()
-                    .cursor_col_resize()
-                    .block_mouse_except_scroll()
-                    .on_click(cx.listener(|this, event: &ClickEvent, _window, cx| {
-                        if event.click_count() >= 2 {
-                            this.commit_details_split_state.update(cx, |state, _| {
-                                state.on_double_click();
-                            });
-                        }
-                        cx.stop_propagation();
-                    }))
-                    .on_drag(DraggedSplitHandle, |_, _, _, cx| cx.new(|_| gpui::Empty)),
-            )
+            .cursor_col_resize()
+            .block_mouse_except_scroll()
+            .on_click(cx.listener(|this, event: &ClickEvent, _window, cx| {
+                if event.click_count() >= 2 {
+                    this.commit_details_split_state.update(cx, |state, _| {
+                        state.on_double_click();
+                    });
+                }
+                cx.stop_propagation();
+            }))
+            .on_drag(DraggedSplitHandle, |_, _, _, cx| cx.new(|_| gpui::Empty))
+            .child(SplitGrip::new(gpui::Axis::Horizontal).highlighted(dragging))
             .into_any_element()
     }
 }
@@ -2450,6 +2449,19 @@ mod persistence {
 mod tests {
     use super::*;
     use anyhow::{Context, Result, bail};
+
+    #[test]
+    fn the_detail_seam_reads_as_dragged_until_the_drop_commits_it() {
+        let mut state = SplitState::new();
+        assert!(!state.is_dragging());
+
+        state.visible_left_ratio = 0.4;
+        assert!(state.is_dragging());
+
+        state.commit_ratio();
+        assert!(!state.is_dragging());
+    }
+
     use collections::{HashMap, HashSet};
     use fs::FakeFs;
     use git::Oid;

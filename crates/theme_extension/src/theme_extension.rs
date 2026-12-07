@@ -41,11 +41,11 @@ impl ExtensionThemeProxy for ThemeRegistryProxy {
         self.theme_registry.remove_user_themes(&themes);
     }
 
-    fn load_user_theme(&self, theme_path: PathBuf, fs: Arc<dyn Fs>) -> Task<Result<()>> {
-        let theme_registry = self.theme_registry.clone();
-        self.executor.spawn(async move {
-            theme_settings::load_user_theme(&theme_registry, &fs.load_bytes(&theme_path).await?)
-        })
+    /// Zode ships two fixed themes, so an extension's themes are indexed (see
+    /// [`Self::list_theme_names`]) but never loaded. The rest of the extension is
+    /// unaffected.
+    fn load_user_theme(&self, _theme_path: PathBuf, _fs: Arc<dyn Fs>) -> Task<Result<()>> {
+        Task::ready(Ok(()))
     }
 
     fn reload_current_theme(&self, cx: &mut App) {

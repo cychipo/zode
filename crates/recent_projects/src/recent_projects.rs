@@ -605,6 +605,8 @@ impl RecentProjects {
 
         let mut subscriptions = vec![cx.subscribe(&picker, |_, _, _, cx| cx.emit(DismissEvent))];
 
+        // A popover closes once focus moves elsewhere, though a click on empty
+        // space that leaves focus where it was keeps it open.
         if style == ProjectPickerStyle::Popover {
             let picker_focus = picker.focus_handle(cx);
             subscriptions.push(
@@ -900,6 +902,10 @@ impl PickerDelegate for RecentProjectsDelegate {
         "Search projects…".into()
     }
 
+    fn reserves_modal_close_button_gutter(&self) -> bool {
+        self.style == ProjectPickerStyle::Modal
+    }
+
     fn render_editor(
         &self,
         editor: &Arc<dyn ErasedEditor>,
@@ -910,6 +916,9 @@ impl PickerDelegate for RecentProjectsDelegate {
             .flex_none()
             .h_9()
             .px_2p5()
+            .when(self.reserves_modal_close_button_gutter(), |this| {
+                this.pr(rems_from_px(workspace::MODAL_CLOSE_BUTTON_GUTTER.as_f32()))
+            })
             .justify_between()
             .border_b_1()
             .border_color(cx.theme().colors().border_variant)
@@ -2160,6 +2169,8 @@ impl RecentProjectsDelegate {
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::Cell, rc::Rc};
+
     use gpui::{TestAppContext, UpdateGlobal};
 
     use serde_json::json;
@@ -2205,6 +2216,46 @@ mod tests {
                 assert!(modal.read(cx).is_showing_relay_devices());
             })
             .unwrap();
+    }
+
+    /// The other-Zodes dialog is 530 wide; every other mode of the same
+    /// window keeps its own width.
+    #[gpui::test]
+    async fn the_zodes_on_the_account_are_listed_in_a_530_wide_dialog(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/project"), json!({ "main.rs": "fn main() {}" }))
+            .await;
+        cx.update(|cx| {
+            use gpui::UpdateGlobal as _;
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(settings::FontSize(16.));
+                });
+            });
+            open_paths(
+                &[PathBuf::from(path!("/project"))],
+                app_state,
+                workspace::OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+        let multi_workspace = cx.update(|cx| cx.windows()[0].downcast::<MultiWorkspace>().unwrap());
+        cx.run_until_parked();
+        cx.dispatch_action(*multi_workspace, OpenZodeOnAccount);
+        cx.run_until_parked();
+
+        let cx = &mut gpui::VisualTestContext::from_window(*multi_workspace, cx);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let modal = cx
+            .debug_bounds("remote-servers-modal")
+            .expect("the dialog is drawn");
+        assert_eq!(modal.size.width, gpui::px(530.));
     }
 
     #[gpui::test]
@@ -2480,6 +2531,81 @@ mod tests {
             initial_window_count + 1,
             "open_local_project with create_new_window=true should open a new window"
         );
+    }
+
+    /// A window holding a popover next to somewhere else focus can go.
+    struct PopoverHost {
+        popover: Entity<RecentProjects>,
+        elsewhere: FocusHandle,
+    }
+
+    impl Render for PopoverHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .size_full()
+                .child(self.popover.clone())
+                .child(div().debug_selector(|| "empty-space".into()).size_20())
+                .child(div().track_focus(&self.elsewhere).size_20())
+        }
+    }
+
+    #[gpui::test]
+    async fn the_popover_closes_when_focus_leaves_but_not_on_a_click_in_empty_space(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let popover = RecentProjects::popover(
+                WeakEntity::new_invalid(),
+                Vec::new(),
+                false,
+                cx.focus_handle(),
+                window,
+                cx,
+            );
+            PopoverHost {
+                popover,
+                elsewhere: cx.focus_handle(),
+            }
+        });
+        let dismissed = Rc::new(Cell::new(false));
+        let popover = host.read_with(cx, |host, _| host.popover.clone());
+        let _subscription = cx.update(|window, cx| {
+            // The popover menu opens it in a window in front.
+            window.activate_window();
+            let dismissed = dismissed.clone();
+            cx.subscribe(&popover, move |_, _: &DismissEvent, _| dismissed.set(true))
+        });
+        cx.run_until_parked();
+        assert!(
+            popover.update_in(cx, |popover, window, cx| popover
+                .picker
+                .focus_handle(cx)
+                .contains_focused(window, cx)),
+            "the popover opens focused"
+        );
+        assert!(
+            !popover.read_with(cx, |popover, cx| popover
+                .picker
+                .read(cx)
+                .delegate
+                .reserves_modal_close_button_gutter()),
+            "no modal close button floats over a popover's query row"
+        );
+
+        let empty_space = cx
+            .debug_bounds("empty-space")
+            .expect("empty space is drawn");
+        cx.simulate_click(empty_space.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(
+            !dismissed.get(),
+            "a click that leaves focus in the popover keeps it open"
+        );
+
+        host.update_in(cx, |host, window, cx| window.focus(&host.elsewhere, cx));
+        cx.run_until_parked();
+        assert!(dismissed.get(), "moving focus elsewhere closes the popover");
     }
 
     fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {

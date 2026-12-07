@@ -58,3 +58,134 @@ fn insertion_index_replays_shuffled_removal_and_reinsertion_in_sorted_order() {
         }
     }
 }
+
+#[gpui::test]
+async fn the_status_bar_is_28_high(cx: &mut gpui::TestAppContext) {
+    use gpui::UpdateGlobal as _;
+
+    crate::tests::init_test(cx);
+    let fs = fs::FakeFs::new(cx.executor());
+    let project = project::Project::test(fs, [], cx).await;
+    let (_workspace, cx) =
+        cx.add_window_view(|window, cx| crate::Workspace::test_new(project, window, cx));
+    // The design's pixel sizes are written for the app's 16px UI size; the test
+    // settings store starts at 14.
+    cx.update(|_, cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(16.0.into());
+            });
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+
+    let bar = cx
+        .debug_bounds("status-bar")
+        .expect("the workspace draws its status bar");
+    assert_eq!(bar.size.height, gpui::px(28.));
+}
+
+struct FixedStatusItem(&'static str);
+
+impl Render for FixedStatusItem {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let selector = self.0;
+        div()
+            .debug_selector(move || selector.into())
+            .w(gpui::px(20.))
+            .h(gpui::px(16.))
+    }
+}
+
+impl crate::StatusItemView for FixedStatusItem {
+    fn set_active_pane_item(
+        &mut self,
+        _active_pane_item: Option<&dyn crate::ItemHandle>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
+}
+
+/// Neighbouring items sit 8 apart, in either group.
+#[gpui::test]
+async fn status_bar_items_sit_eight_apart(cx: &mut gpui::TestAppContext) {
+    use gpui::UpdateGlobal as _;
+
+    crate::tests::init_test(cx);
+    let fs = fs::FakeFs::new(cx.executor());
+    let project = project::Project::test(fs, [], cx).await;
+    let (workspace, cx) =
+        cx.add_window_view(|window, cx| crate::Workspace::test_new(project, window, cx));
+    // Pixel sizes are written for the app's 16px UI size; the test store starts at 14.
+    cx.update(|_, cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(16.0.into());
+            });
+        })
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.status_bar().update(cx, |status_bar, cx| {
+            status_bar.add_left_item(cx.new(|_| FixedStatusItem("left-one")), window, cx);
+            status_bar.add_left_item(cx.new(|_| FixedStatusItem("left-two")), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+
+    let one = cx
+        .debug_bounds("left-one")
+        .expect("the first item is drawn");
+    let two = cx
+        .debug_bounds("left-two")
+        .expect("the second item is drawn");
+    assert_eq!(two.left() - one.right(), gpui::px(8.));
+}
+
+struct StatusButtonRow;
+
+impl Render for StatusButtonRow {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let label = "Ln 1, Col 1";
+        h_flex()
+            .child(
+                div()
+                    .debug_selector(|| "status-button-slot".into())
+                    .child(crate::status_bar_button("status-button", label)),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "bare-label-slot".into())
+                    .child(Label::new(label).size(LabelSize::Caption)),
+            )
+    }
+}
+
+#[gpui::test]
+async fn a_status_bar_button_is_16_high_and_carries_no_horizontal_padding(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::px;
+
+    crate::tests::init_test(cx);
+    let (_view, cx) = cx.add_window_view(|_, _| StatusButtonRow);
+    cx.run_until_parked();
+
+    let button = cx
+        .debug_bounds("status-button-slot")
+        .expect("the button is drawn");
+    let bare = cx
+        .debug_bounds("bare-label-slot")
+        .expect("the label is drawn");
+    assert_eq!(button.size.height, px(16.));
+    assert!(
+        button.size.width <= bare.size.width + px(4.),
+        "a status bar button must not add more than a hairline of padding, got {:?} for text {:?}",
+        button.size.width,
+        bare.size.width
+    );
+}

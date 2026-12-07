@@ -736,11 +736,12 @@ fn render_remote_button(
 }
 
 mod remote_button {
-    use gpui::{Action, Anchor, AnyView, ClickEvent, FocusHandle};
+    use gpui::{Action, Anchor, AnyView, ClickEvent, FocusHandle, RenderOnce, px};
+    use theme::ActiveTheme as _;
     use ui::{
-        App, ButtonCommon, Clickable, ContextMenu, ElementId, FluentBuilder, Icon, IconName,
+        App, ButtonCommon, Clickable, Color, ContextMenu, ElementId, FluentBuilder, Icon, IconName,
         IconSize, IntoElement, Label, LabelCommon, LabelSize, LineHeightStyle, ParentElement,
-        PopoverMenu, SharedString, SplitButton, Styled, Tooltip, Window, div, h_flex, rems,
+        PopoverMenu, SharedString, SplitButton, Styled, Tooltip, Window, div, h_flex,
     };
 
     pub fn render_fetch_button(
@@ -896,12 +897,17 @@ mod remote_button {
     fn render_git_action_menu(
         id: impl Into<ElementId>,
         keybinding_target: Option<FocusHandle>,
+        primary: bool,
     ) -> impl IntoElement {
         PopoverMenu::new(id.into())
             .trigger(
                 ui::ButtonLike::new_rounded_right("split-button-right")
-                    .layer(ui::ElevationIndex::ModalSurface)
-                    .size(ui::ButtonSize::None)
+                    .style(if primary {
+                        ui::ButtonStyle::Segment
+                    } else {
+                        ui::ButtonStyle::Filled
+                    })
+                    .size(ui::ButtonSize::Compact)
                     .child(
                         div()
                             .px_1()
@@ -910,21 +916,161 @@ mod remote_button {
             )
             .menu(move |window, cx| {
                 Some(ContextMenu::build(window, cx, |context_menu, _, _| {
-                    context_menu
-                        .when_some(keybinding_target.clone(), |el, keybinding_target| {
-                            el.context(keybinding_target)
-                        })
-                        .action("Fetch", git::Fetch.boxed_clone())
-                        .action("Fetch From", git::FetchFrom.boxed_clone())
-                        .action("Pull", git::Pull.boxed_clone())
-                        .action("Pull (Rebase)", git::PullRebase.boxed_clone())
-                        .separator()
-                        .action("Push", git::Push.boxed_clone())
-                        .action("Push To", git::PushTo.boxed_clone())
-                        .action("Force Push", git::ForcePush.boxed_clone())
+                    sync_menu_entries(
+                        context_menu
+                            .when_some(keybinding_target.clone(), |el, keybinding_target| {
+                                el.context(keybinding_target)
+                            }),
+                    )
                 }))
             })
             .anchor(Anchor::TopRight)
+    }
+
+    /// The sync menu's rows: each action with the glyph for what it does to the branch.
+    fn sync_menu_entries(menu: ContextMenu) -> ContextMenu {
+        menu.min_width(px(290.).into())
+            .row_height(29.)
+            .action("Fetch", git::Fetch.boxed_clone())
+            .entry_icon(IconName::RotateCw)
+            .action("Fetch From…", git::FetchFrom.boxed_clone())
+            .entry_icon(IconName::RotateCw)
+            .separator()
+            .action("Pull", git::Pull.boxed_clone())
+            .entry_icon(IconName::ArrowDown)
+            .action("Pull (Rebase)", git::PullRebase.boxed_clone())
+            .entry_icon(IconName::ArrowDown)
+            .separator()
+            .action("Push", git::Push.boxed_clone())
+            .entry_icon(IconName::ArrowUp)
+            .action("Push To…", git::PushTo.boxed_clone())
+            .entry_icon(IconName::ArrowUp)
+            .action("Force Push", git::ForcePush.boxed_clone())
+            .entry_icon(IconName::Warning)
+            .destructive_entry()
+    }
+
+    /// How far the branch is from its remote, as the design's tag: an accent arrow and a
+    /// monospaced number on a raised chip with the strong border.
+    #[derive(IntoElement)]
+    struct SyncCount {
+        icon: IconName,
+        count: usize,
+    }
+
+    impl SyncCount {
+        fn new(icon: IconName, count: usize) -> Self {
+            Self { icon, count }
+        }
+    }
+
+    impl RenderOnce for SyncCount {
+        fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+            let colors = cx.theme().colors();
+            h_flex()
+                .gap_0p5()
+                .px(px(5.))
+                .rounded(px(ui::design_metrics::badge::KBD_RADIUS + 1.))
+                .border_1()
+                .border_color(colors.border_focused)
+                .bg(colors.element_background)
+                .child(
+                    Icon::new(self.icon)
+                        .size(IconSize::XSmall)
+                        .color(Color::Accent),
+                )
+                .child(
+                    Label::new(self.count.to_string())
+                        .size(LabelSize::XSmall)
+                        .buffer_font(cx)
+                        .color(Color::Accent)
+                        .line_height_style(LineHeightStyle::UiLabel),
+                )
+        }
+    }
+
+    /// Whether a sync button is the primary action of the row: it has commits to send or fetch, or
+    /// the branch has no remote yet (the publish arrow). Plain Fetch is the quiet secondary one.
+    fn is_primary_sync(has_counts: bool, left_icon: Option<IconName>) -> bool {
+        has_counts || left_icon == Some(IconName::ExpandUp)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[gpui::test]
+        fn the_sync_menu_names_every_action_in_the_designs_words(cx: &mut gpui::TestAppContext) {
+            let cx = cx.add_empty_window();
+            let menu = cx.update(|window, cx| {
+                ContextMenu::build(window, cx, |menu, _, _| sync_menu_entries(menu))
+            });
+
+            menu.read_with(cx, |menu, _| {
+                assert_eq!(
+                    menu.entry_labels(),
+                    [
+                        "Fetch",
+                        "Fetch From…",
+                        "Pull",
+                        "Pull (Rebase)",
+                        "Push",
+                        "Push To…",
+                        "Force Push"
+                    ]
+                );
+                assert_eq!(menu.entry_destructive("Force Push"), Some(true));
+                assert_eq!(menu.entry_destructive("Push"), Some(false));
+            });
+        }
+
+        #[gpui::test]
+        fn confirming_a_sync_entry_dispatches_its_action(cx: &mut gpui::TestAppContext) {
+            let dispatched = std::rc::Rc::new(std::cell::RefCell::new(Vec::<&'static str>::new()));
+            cx.update(|cx| {
+                cx.on_action({
+                    let dispatched = dispatched.clone();
+                    move |_: &git::Fetch, _| dispatched.borrow_mut().push("fetch")
+                });
+                cx.on_action({
+                    let dispatched = dispatched.clone();
+                    move |_: &git::ForcePush, _| dispatched.borrow_mut().push("force push")
+                });
+            });
+            let cx = cx.add_empty_window();
+            let menu = cx.update(|window, cx| {
+                ContextMenu::build(window, cx, |menu, _, _| sync_menu_entries(menu))
+            });
+
+            menu.update_in(cx, |menu, window, cx| {
+                menu.select_first(&menu::SelectFirst, window, cx);
+                menu.confirm(&menu::Confirm, window, cx);
+            });
+            assert_eq!(*dispatched.borrow(), ["fetch"]);
+
+            let menu = cx.update(|window, cx| {
+                ContextMenu::build(window, cx, |menu, _, _| sync_menu_entries(menu))
+            });
+            menu.update_in(cx, |menu, window, cx| {
+                menu.select_last(window, cx);
+                menu.confirm(&menu::Confirm, window, cx);
+            });
+            assert_eq!(*dispatched.borrow(), ["fetch", "force push"]);
+        }
+
+        #[test]
+        fn only_a_button_with_something_to_do_is_primary() {
+            assert!(
+                !is_primary_sync(false, Some(IconName::ArrowCircle)),
+                "fetch"
+            );
+            assert!(is_primary_sync(true, None), "pull or push with commits");
+            assert!(is_primary_sync(false, Some(IconName::ExpandUp)), "publish");
+            assert!(
+                !is_primary_sync(false, None),
+                "pull or push with nothing to do"
+            );
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -938,38 +1084,29 @@ mod remote_button {
         left_on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
     ) -> SplitButton {
-        fn count(count: usize) -> impl IntoElement {
-            h_flex()
-                .ml_neg_px()
-                .h(rems(0.875))
-                .items_center()
-                .overflow_hidden()
-                .px_0p5()
-                .child(
-                    Label::new(count.to_string())
-                        .size(LabelSize::XSmall)
-                        .line_height_style(LineHeightStyle::UiLabel),
-                )
-        }
-
         let should_render_counts = left_icon.is_none() && (ahead_count > 0 || behind_count > 0);
+        // The branch has something to send or fetch, or nowhere to go yet (the publish arrow): the
+        // one action this row exists for. Plain Fetch is the quiet secondary button.
+        let primary = is_primary_sync(should_render_counts, left_icon);
 
         let left = ui::ButtonLike::new_rounded_left(ElementId::Name(
             format!("split-button-left-{}", id).into(),
         ))
-        .layer(ui::ElevationIndex::ModalSurface)
+        .style(if primary {
+            ui::ButtonStyle::Brand
+        } else {
+            ui::ButtonStyle::Filled
+        })
         .size(ui::ButtonSize::Compact)
         .when(should_render_counts, |this| {
             this.child(
                 h_flex()
-                    .ml_neg_0p5()
+                    .gap_1()
                     .when(behind_count > 0, |this| {
-                        this.child(Icon::new(IconName::ArrowDown).size(IconSize::XSmall))
-                            .child(count(behind_count))
+                        this.child(SyncCount::new(IconName::ArrowDown, behind_count))
                     })
                     .when(ahead_count > 0, |this| {
-                        this.child(Icon::new(IconName::ArrowUp).size(IconSize::XSmall))
-                            .child(count(ahead_count))
+                        this.child(SyncCount::new(IconName::ArrowUp, ahead_count))
                     }),
             )
         })
@@ -982,7 +1119,11 @@ mod remote_button {
         })
         .child(
             div()
-                .child(Label::new(left_label).size(LabelSize::Small))
+                .child(
+                    Label::new(left_label)
+                        .size(LabelSize::Small)
+                        .weight(gpui::FontWeight::SEMIBOLD),
+                )
                 .mr_0p5(),
         )
         .on_click(left_on_click)
@@ -991,10 +1132,11 @@ mod remote_button {
         let right = render_git_action_menu(
             ElementId::Name(format!("split-button-right-{}", id).into()),
             keybinding_target,
+            primary,
         )
         .into_any_element();
 
-        SplitButton::new(left, right)
+        SplitButton::new(left, right).style(ui::SplitButtonStyle::Joined)
     }
 }
 

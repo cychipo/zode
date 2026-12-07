@@ -6,11 +6,14 @@
 //! does not depend on the account's UI, and this crate does not depend on the
 //! sidebar.
 
+mod account_menu_header;
 mod diff_modal;
 mod plan_badge;
 mod recovery_key_modal;
 mod sign_in_modal;
 mod sync_modal;
+#[cfg(test)]
+mod test_support;
 
 use gpui::{App, Window, actions};
 use ui::prelude::*;
@@ -18,6 +21,7 @@ use workspace::Workspace;
 use zode_account::{Account, AccountStatus, PlanSource, PlanStatus, PlanSummary, PlanTier};
 use zode_sync::{SyncSession, SyncStatus};
 
+pub use account_menu_header::{AccountHeaderText, account_header_text, account_menu_header};
 pub use diff_modal::DiffModal;
 pub use plan_badge::{PlanBadge, PlanBadgeKind, plan_badge};
 pub use recovery_key_modal::{RecoveryKeyModal, RecoveryKeyMode};
@@ -141,11 +145,18 @@ fn sync_settings(
     let session_for_task = session.clone();
 
     cx.spawn_in(window, async move |_, cx| {
-        loading.await;
-        let needs_key = session_for_task.read_with(cx, |session, _| !session.has_key());
+        let loaded = loading.await;
+        let needs_key = session_for_task.read_with(cx, |session, cx| !session.has_key(cx));
 
         _ = handle.update_in(cx, |workspace, window, cx| {
-            if needs_key {
+            if loaded.is_err() {
+                // The keychain did not answer, which is not the same as having
+                // no key: offering to create one here could strand the data
+                // under a second key. The reveal window says what went wrong.
+                workspace.toggle_modal(window, cx, |window, cx| {
+                    RecoveryKeyModal::new(session_for_task, RecoveryKeyMode::Reveal, window, cx)
+                });
+            } else if needs_key {
                 // First time on this machine. Which question to ask is the
                 // user's to answer -- creating a key on a machine that should
                 // have adopted an existing one is how synced data gets
@@ -357,6 +368,51 @@ mod tests {
             upgrade_url: "https://zodekit.com/pricing".into(),
             manage_url: "https://zodekit.com/account/billing".into(),
         }
+    }
+
+    fn user(name: Option<&str>) -> zode_account::AccountUser {
+        zode_account::AccountUser {
+            id: "1".into(),
+            email: "jane@example.com".into(),
+            name: name.map(|name| SharedString::from(name.to_string())),
+            avatar_url: None,
+        }
+    }
+
+    #[test]
+    fn the_header_names_the_account_and_its_plan() {
+        let text = account_header_text(&user(Some("jane")), Some("Plan: Pro".into()));
+        assert_eq!(text.title, "jane");
+        assert_eq!(
+            text.subtitle.as_ref().map(|line| line.as_ref()),
+            Some("Plan: Pro")
+        );
+        assert_eq!(text.initial, "J");
+    }
+
+    #[test]
+    fn the_header_falls_back_to_the_email_and_never_disappears() {
+        let unread = account_header_text(&user(Some("Jane")), None);
+        assert_eq!(unread.title, "Jane");
+        assert_eq!(
+            unread.subtitle.as_ref().map(|line| line.as_ref()),
+            Some("jane@example.com")
+        );
+
+        let nameless = account_header_text(&user(None), None);
+        assert_eq!(nameless.title, "jane@example.com");
+        assert_eq!(nameless.subtitle, None);
+        assert_eq!(nameless.initial, "J");
+
+        let blank = account_header_text(&user(Some("  ")), Some("Plan: Free".into()));
+        assert_eq!(blank.title, "jane@example.com");
+        assert_eq!(
+            blank.subtitle.as_ref().map(|line| line.as_ref()),
+            Some("Plan: Free")
+        );
+
+        let symbols = account_header_text(&user(Some("…")), None);
+        assert_eq!(symbols.initial, "?");
     }
 
     #[test]

@@ -355,7 +355,11 @@ impl CommitDataSource {
                 let mut results = Vec::with_capacity(shas.len());
                 for sha in shas {
                     let result = reader.read(sha).await.map_err(|error| {
-                        log::error!("failed to read commit data for {sha}: {error:?}");
+                        if error.is::<git::repository::MissingObject>() {
+                            log::debug!("no commit data for {sha}: {error}");
+                        } else {
+                            log::error!("failed to read commit data for {sha}: {error:?}");
+                        }
                         CommitDataError::Unreadable(error.to_string().into())
                     });
                     results.push((sha, result));
@@ -2315,10 +2319,7 @@ impl GitStore {
             })
             .await??;
 
-        Ok(proto::RemoteMessageResponse {
-            stdout: remote_output.stdout,
-            stderr: remote_output.stderr,
-        })
+        Ok(remote_message_response(remote_output))
     }
 
     async fn handle_push(
@@ -2363,10 +2364,7 @@ impl GitStore {
                 )
             })
             .await??;
-        Ok(proto::RemoteMessageResponse {
-            stdout: remote_output.stdout,
-            stderr: remote_output.stderr,
-        })
+        Ok(remote_message_response(remote_output))
     }
 
     async fn handle_pull(
@@ -2395,10 +2393,7 @@ impl GitStore {
             })
             .await??;
 
-        Ok(proto::RemoteMessageResponse {
-            stdout: remote_message.stdout,
-            stderr: remote_message.stderr,
-        })
+        Ok(remote_message_response(remote_message))
     }
 
     async fn handle_stage(
@@ -4032,6 +4027,25 @@ impl BufferGitState {
             Ok(())
         }));
     }
+}
+
+fn remote_message_response(output: RemoteCommandOutput) -> proto::RemoteMessageResponse {
+    let (exit_status, duration_ms) = output.run_to_proto();
+    proto::RemoteMessageResponse {
+        stdout: output.stdout,
+        stderr: output.stderr,
+        exit_status,
+        duration_ms,
+    }
+}
+
+fn remote_command_output(response: proto::RemoteMessageResponse) -> RemoteCommandOutput {
+    RemoteCommandOutput::from_proto(
+        response.stdout,
+        response.stderr,
+        response.exit_status,
+        response.duration_ms,
+    )
 }
 
 fn make_remote_delegate(
@@ -6065,10 +6079,7 @@ impl Repository {
                         })
                         .await?;
 
-                    Ok(RemoteCommandOutput {
-                        stdout: response.stdout,
-                        stderr: response.stderr,
-                    })
+                    Ok(remote_command_output(response))
                 }
             }
         })
@@ -6166,10 +6177,7 @@ impl Repository {
                             })
                             .await?;
 
-                        Ok(RemoteCommandOutput {
-                            stdout: response.stdout,
-                            stderr: response.stderr,
-                        })
+                        Ok(remote_command_output(response))
                     }
                 }
             },
@@ -6232,10 +6240,7 @@ impl Repository {
                         })
                         .await?;
 
-                    Ok(RemoteCommandOutput {
-                        stdout: response.stdout,
-                        stderr: response.stderr,
-                    })
+                    Ok(remote_command_output(response))
                 }
             }
         })
@@ -6515,7 +6520,11 @@ impl Repository {
         worktree_directory_setting: &str,
     ) -> Result<PathBuf> {
         let original_repo = self.original_repo_abs_path.clone();
-        let directory = worktrees_directory_for_repo(&original_repo, worktree_directory_setting)?;
+        let directory = worktrees_directory_for_repo(
+            &original_repo,
+            worktree_directory_setting,
+            self.path_style,
+        )?;
         self.path_for_new_linked_worktree_in(&directory, branch_name)
     }
 
@@ -6532,11 +6541,12 @@ impl Repository {
         directory: &Path,
         branch_name: &str,
     ) -> Result<PathBuf> {
-        let project_name = self
-            .original_repo_abs_path
-            .file_name()
-            .ok_or_else(|| anyhow!("git repo must have a directory name"))?;
-        Ok(directory.join(branch_name).join(project_name))
+        linked_worktree_path(
+            directory,
+            branch_name,
+            &self.original_repo_abs_path,
+            self.path_style,
+        )
     }
 
     pub fn worktrees(&mut self) -> oneshot::Receiver<Result<Vec<GitWorktree>>> {
@@ -6855,7 +6865,12 @@ impl Repository {
 
                         let managed_worktree_base = cx.update(|cx| {
                             let setting = &ProjectSettings::get_global(cx).git.worktree_directory;
-                            worktrees_directory_for_repo(&original_repo_abs_path, setting).log_err()
+                            worktrees_directory_for_repo(
+                                &original_repo_abs_path,
+                                setting,
+                                PathStyle::local(),
+                            )
+                            .log_err()
                         });
 
                         if let Some(managed_worktree_base) = managed_worktree_base {
@@ -7945,15 +7960,20 @@ pub async fn resolve_git_worktree_to_main_repo(fs: &dyn Fs, path: &Path) -> Opti
 pub fn worktrees_directory_for_repo(
     original_repo_abs_path: &Path,
     worktree_directory_setting: &str,
+    path_style: PathStyle,
 ) -> Result<PathBuf> {
     // Check the original setting before trimming, since a path like "///"
     // is absolute but becomes "" after stripping trailing separators.
     // Also check for leading `/` or `\` explicitly, because on Windows
     // `Path::is_absolute()` requires a drive letter — so `/tmp/worktrees`
     // would slip through even though it's clearly not a relative path.
+    // A Windows name with a colon is drive-relative (`C:foo`) or no name at
+    // all, and text joined after the repository would keep it as a name.
     if Path::new(worktree_directory_setting).is_absolute()
+        || path_style.is_absolute(worktree_directory_setting)
         || worktree_directory_setting.starts_with('/')
         || worktree_directory_setting.starts_with('\\')
+        || (path_style == PathStyle::Windows && worktree_directory_setting.contains(':'))
     {
         anyhow::bail!(
             "git.worktree_directory must be a relative path, got: {worktree_directory_setting:?}"
@@ -7969,7 +7989,30 @@ pub fn worktrees_directory_for_repo(
         anyhow::bail!("git.worktree_directory must not be \"..\" (use \"../some-name\" instead)");
     }
 
-    let joined = original_repo_abs_path.join(trimmed);
+    // `std::path` parses with this machine's rules, so a POSIX repository seen
+    // from a Windows client would come back as `\home\...`, which the remote
+    // reads as one relative file name and creates inside the repository.
+    if path_style != PathStyle::local() {
+        let original_repo = original_repo_abs_path.to_str().with_context(|| {
+            format!("repository path is not valid UTF-8: {original_repo_abs_path:?}")
+        })?;
+        return worktrees_directory_in_path_style(original_repo, trimmed, path_style)
+            .map(PathBuf::from);
+    }
+
+    // A bare drive such as `C:` has no root, and joining onto it gives the
+    // drive-relative `C:name` rather than a name at the top of the drive.
+    let joined = if !original_repo_abs_path.has_root()
+        && matches!(
+            original_repo_abs_path.components().next(),
+            Some(std::path::Component::Prefix(_))
+        ) {
+        original_repo_abs_path
+            .join(std::path::MAIN_SEPARATOR_STR)
+            .join(trimmed)
+    } else {
+        original_repo_abs_path.join(trimmed)
+    };
     let resolved = util::normalize_path(&joined);
     let resolved = if resolved.starts_with(original_repo_abs_path) {
         resolved
@@ -7984,14 +8027,136 @@ pub fn worktrees_directory_for_repo(
         .unwrap_or(original_repo_abs_path);
 
     if !resolved.starts_with(parent) {
-        anyhow::bail!(
-            "git.worktree_directory resolved to {resolved:?}, which is outside \
-             the project root and its parent directory. It must resolve to a \
-             subdirectory of {original_repo_abs_path:?} or a sibling of it."
-        );
+        return Err(worktree_directory_outside_error(
+            &resolved,
+            &original_repo_abs_path,
+        ));
     }
 
     Ok(resolved)
+}
+
+fn worktree_directory_outside_error(
+    resolved: &dyn std::fmt::Debug,
+    original_repo_abs_path: &dyn std::fmt::Debug,
+) -> anyhow::Error {
+    anyhow!(
+        "git.worktree_directory resolved to {resolved:?}, which is outside \
+         the project root and its parent directory. It must resolve to a \
+         subdirectory of {original_repo_abs_path:?} or a sibling of it."
+    )
+}
+
+/// [`worktrees_directory_for_repo`] done on text, for a repository whose path
+/// follows another host's rules. `relative_setting` is already validated.
+fn worktrees_directory_in_path_style(
+    original_repo_abs_path: &str,
+    relative_setting: &str,
+    path_style: PathStyle,
+) -> Result<String> {
+    let (root, repo_components) = split_path_in_style(original_repo_abs_path, path_style);
+    let mut resolved = repo_components.clone();
+    // The setting is shared by every host, so either separator splits it.
+    for component in relative_setting.split(['/', '\\']) {
+        match component {
+            "" | "." => {}
+            ".." => {
+                resolved.pop();
+            }
+            name => resolved.push(name),
+        }
+    }
+    if !resolved.starts_with(&repo_components)
+        && let Some(repo_dir_name) = repo_components.last()
+    {
+        resolved.push(*repo_dir_name);
+    }
+
+    let separator = path_style.primary_separator();
+    let mut resolved_path = root;
+    // `\\server\share` and `C:` end without one.
+    if !resolved_path.is_empty() && !resolved_path.ends_with(separator) && !resolved.is_empty() {
+        resolved_path.push_str(separator);
+    }
+    resolved_path.push_str(&resolved.join(separator));
+    let parent = repo_components
+        .split_last()
+        .map_or(repo_components.as_slice(), |(_, parent)| parent);
+    if !resolved.starts_with(parent) {
+        return Err(worktree_directory_outside_error(
+            &resolved_path,
+            &original_repo_abs_path,
+        ));
+    }
+    Ok(resolved_path)
+}
+
+/// An absolute path split into the root `..` cannot climb above, written with
+/// the style's own separator, and the names after it.
+fn split_path_in_style(path: &str, path_style: PathStyle) -> (String, Vec<&str>) {
+    let root_length = match path_style {
+        PathStyle::Posix => usize::from(path.starts_with('/')),
+        PathStyle::Windows => windows_root_length(path),
+    };
+    let (root, rest) = path.split_at(root_length);
+    let root = root.replace(path_style.separators_ch(), path_style.primary_separator());
+    let components = rest
+        .split(path_style.separators_ch())
+        .filter(|component| !component.is_empty())
+        .collect();
+    (root, components)
+}
+
+/// `C:\`, `\\server\share\`, `\\?\C:\` or a bare `\`: the bytes before the
+/// first name that belongs to the path rather than to its volume.
+fn windows_root_length(path: &str) -> usize {
+    let bytes = path.as_bytes();
+    let is_separator = |byte: Option<&u8>| matches!(byte, Some(b'\\' | b'/'));
+    if bytes.first().is_some_and(u8::is_ascii_alphabetic) && bytes.get(1) == Some(&b':') {
+        return if is_separator(bytes.get(2)) { 3 } else { 2 };
+    }
+    if is_separator(bytes.first()) && is_separator(bytes.get(1)) {
+        // A UNC share or a verbatim prefix: its first two names are the volume.
+        let mut separators_seen = 0;
+        for (index, byte) in bytes.iter().enumerate().skip(2) {
+            if is_separator(Some(byte)) {
+                separators_seen += 1;
+                if separators_seen == 2 {
+                    return index + 1;
+                }
+            }
+        }
+        return path.len();
+    }
+    usize::from(is_separator(bytes.first()))
+}
+
+/// `<directory>/<branch>/<project>`, where a new linked worktree is made.
+pub fn linked_worktree_path(
+    directory: &Path,
+    branch_name: &str,
+    original_repo_abs_path: &Path,
+    path_style: PathStyle,
+) -> Result<PathBuf> {
+    if path_style == PathStyle::local() {
+        let project_name = original_repo_abs_path
+            .file_name()
+            .ok_or_else(|| anyhow!("git repo must have a directory name"))?;
+        return Ok(directory.join(branch_name).join(project_name));
+    }
+
+    let original_repo = original_repo_abs_path.to_str().with_context(|| {
+        format!("repository path is not valid UTF-8: {original_repo_abs_path:?}")
+    })?;
+    let (_, repo_components) = split_path_in_style(original_repo, path_style);
+    let project_name = repo_components
+        .last()
+        .ok_or_else(|| anyhow!("git repo must have a directory name"))?;
+    path_style
+        .join(directory, branch_name)
+        .and_then(|branch_directory| path_style.join(branch_directory, project_name))
+        .map(PathBuf::from)
+        .with_context(|| format!("cannot build a worktree path under {directory:?}"))
 }
 
 async fn remove_empty_managed_worktree_ancestors(fs: &dyn Fs, child_path: &Path, base_path: &Path) {
@@ -8248,6 +8413,7 @@ fn worktree_to_proto(worktree: &git::repository::Worktree) -> proto::Worktree {
         sha: worktree.sha.to_string(),
         is_main: worktree.is_main,
         is_bare: worktree.is_bare,
+        is_prunable: worktree.is_prunable,
     }
 }
 
@@ -8262,6 +8428,7 @@ fn proto_to_worktree(proto: &proto::Worktree) -> git::repository::Worktree {
         sha: proto.sha.clone().into(),
         is_main: proto.is_main,
         is_bare: proto.is_bare,
+        is_prunable: proto.is_prunable,
     }
 }
 
@@ -8616,5 +8783,166 @@ fn tracked_status_to_proto(code: StatusCode) -> i32 {
         StatusCode::TypeChanged => proto::GitStatus::TypeChanged as _,
         StatusCode::Copied => proto::GitStatus::Copied as _,
         StatusCode::Unmodified => proto::GitStatus::Unmodified as _,
+    }
+}
+
+#[cfg(test)]
+mod worktree_wire_tests {
+    use super::*;
+
+    fn worktree(is_prunable: bool) -> git::repository::Worktree {
+        git::repository::Worktree {
+            path: PathBuf::from("/repo-wt"),
+            ref_name: Some("refs/heads/feature".into()),
+            sha: "abc123".into(),
+            is_main: false,
+            is_bare: false,
+            is_prunable,
+        }
+    }
+
+    #[test]
+    fn a_prunable_worktree_survives_the_trip_over_rpc() {
+        for is_prunable in [true, false] {
+            let original = worktree(is_prunable);
+            let back = proto_to_worktree(&worktree_to_proto(&original));
+            assert_eq!(back.is_prunable, is_prunable);
+            assert_eq!(back.path, original.path);
+            assert_eq!(back.ref_name, original.ref_name);
+        }
+    }
+
+    #[test]
+    fn a_worktree_from_a_peer_without_the_field_is_not_prunable() {
+        let proto = proto::Worktree {
+            path: "/repo-wt".into(),
+            ref_name: String::new(),
+            sha: "abc123".into(),
+            is_main: false,
+            is_bare: false,
+            ..Default::default()
+        };
+        assert!(!proto_to_worktree(&proto).is_prunable);
+    }
+}
+
+#[cfg(test)]
+mod worktree_directory_path_style_tests {
+    use super::*;
+
+    /// A Windows client on a WSL remote: the repository path is POSIX, and
+    /// must stay POSIX whatever the host's own `std::path` would make of it.
+    #[test]
+    fn a_posix_remote_keeps_forward_slashes() {
+        let directory = worktrees_directory_in_path_style(
+            "/home/dev/devs/proj",
+            "../worktrees",
+            PathStyle::Posix,
+        )
+        .expect("a sibling directory is allowed");
+        assert_eq!(directory, "/home/dev/devs/worktrees/proj");
+
+        let inside = worktrees_directory_in_path_style(
+            "/home/dev/devs/proj",
+            ".git/zode-worktrees",
+            PathStyle::Posix,
+        )
+        .expect("a directory inside the repository is allowed");
+        assert_eq!(inside, "/home/dev/devs/proj/.git/zode-worktrees");
+
+        let error = worktrees_directory_in_path_style(
+            "/home/dev/devs/proj",
+            "../../elsewhere/wt",
+            PathStyle::Posix,
+        )
+        .expect_err("escaping the parent is refused");
+        assert!(error.to_string().contains("outside"), "{error}");
+    }
+
+    #[test]
+    fn a_windows_repository_resolves_with_backslashes() {
+        let directory = worktrees_directory_for_repo(
+            Path::new(r"C:\Users\dev\proj"),
+            "../worktrees",
+            PathStyle::Windows,
+        )
+        .expect("a sibling directory is allowed");
+        assert_eq!(directory, PathBuf::from(r"C:\Users\dev\worktrees\proj"));
+
+        let error = worktrees_directory_for_repo(
+            Path::new(r"C:\Users\dev\proj"),
+            "../../elsewhere",
+            PathStyle::Windows,
+        )
+        .expect_err("escaping the parent is refused");
+        assert!(error.to_string().contains("outside"), "{error}");
+    }
+
+    #[test]
+    fn a_windows_root_without_a_trailing_separator_is_kept_apart_from_the_next_name() {
+        let on_a_share = worktrees_directory_for_repo(
+            Path::new(r"\\server\share"),
+            "worktrees",
+            PathStyle::Windows,
+        )
+        .expect("a directory inside the repository is allowed");
+        assert_eq!(on_a_share, PathBuf::from(r"\\server\share\worktrees"));
+
+        let on_a_drive =
+            worktrees_directory_for_repo(Path::new("C:"), ".git/wt", PathStyle::Windows)
+                .expect("a directory inside the repository is allowed");
+        assert_eq!(on_a_drive, PathBuf::from(r"C:\.git\wt"));
+
+        let on_a_rooted_drive =
+            worktrees_directory_for_repo(Path::new(r"C:\"), "wt", PathStyle::Windows)
+                .expect("a directory inside the repository is allowed");
+        assert_eq!(on_a_rooted_drive, PathBuf::from(r"C:\wt"));
+    }
+
+    /// `C:foo` is relative to the current folder of drive C, not to the
+    /// repository, so it is no more a relative setting than `C:\foo`.
+    #[test]
+    fn a_windows_setting_with_a_drive_in_it_is_refused() {
+        for setting in ["C:foo", "../C:foo", "wt/C:"] {
+            let error = worktrees_directory_for_repo(
+                Path::new(r"C:\Users\dev\proj"),
+                setting,
+                PathStyle::Windows,
+            )
+            .expect_err("a drive in the setting is refused");
+            assert!(
+                error.to_string().contains("relative path"),
+                "{setting}: {error}"
+            );
+        }
+
+        let directory =
+            worktrees_directory_for_repo(Path::new("/home/dev/proj"), "../wt:1", PathStyle::Posix)
+                .expect("a colon is an ordinary character in a POSIX name");
+        assert_eq!(directory, PathBuf::from("/home/dev/wt:1/proj"));
+    }
+
+    #[test]
+    fn the_new_worktree_path_uses_the_repository_path_style() {
+        assert_eq!(
+            linked_worktree_path(
+                Path::new("/home/dev/devs/worktrees/proj"),
+                "worktree-1",
+                Path::new("/home/dev/devs/proj"),
+                PathStyle::Posix,
+            )
+            .expect("valid names"),
+            PathBuf::from("/home/dev/devs/worktrees/proj/worktree-1/proj")
+        );
+        assert_eq!(
+            linked_worktree_path(
+                Path::new(r"C:\Users\dev\worktrees\proj"),
+                "worktree-1",
+                Path::new(r"C:\Users\dev\proj"),
+                PathStyle::Windows,
+            )
+            .expect("valid names"),
+            PathBuf::from(r"C:\Users\dev\worktrees\proj\worktree-1\proj")
+        );
     }
 }

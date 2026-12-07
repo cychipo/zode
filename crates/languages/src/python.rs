@@ -773,9 +773,11 @@ impl LspInstaller for PyrightLspAdapter {
         let latest_version = latest_version.to_string();
 
         self.node
-            .npm_install_packages(
+            .npm_install_package_providing(
                 &container_dir,
-                &[(Self::SERVER_NAME.as_ref(), latest_version.as_str())],
+                Self::SERVER_NAME.as_ref(),
+                &latest_version,
+                &server_path,
             )
             .await?;
 
@@ -2203,9 +2205,11 @@ impl LspInstaller for BasedPyrightLspAdapter {
         let latest_version = latest_version.to_string();
 
         self.node
-            .npm_install_packages(
+            .npm_install_package_providing(
                 &container_dir,
-                &[(Self::SERVER_NAME.as_ref(), latest_version.as_str())],
+                Self::SERVER_NAME.as_ref(),
+                &latest_version,
+                &server_path,
             )
             .await?;
 

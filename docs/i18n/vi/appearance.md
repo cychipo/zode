@@ -13,9 +13,9 @@ Về cách hệ thống cài đặt hoạt động, xem [All Settings](./referen
 
 Cách biến Zode thành nơi quen thuộc:
 
-1. **Chọn giao diện (theme)**: Nhấn {#kb theme_selector::Toggle} để mở Theme Selector. Dùng phím mũi tên duyệt danh sách để xem trước giao diện ngay lập tức, rồi nhấn Enter để áp dụng.
+1. **Chọn sáng hay tối**: Zode có hai giao diện (theme), Zode Dark và Zode Light, và mặc định theo hệ thống của bạn. Đặt `theme.mode` là `"light"` hoặc `"dark"` để không theo hệ thống nữa.
 
-2. **Đổi nhanh chế độ sáng/tối**: Nhấn {#kb theme::ToggleMode}. Nếu bạn đang dùng giá trị tĩnh `"theme": "..."`, lần đổi đầu tiên sẽ chuyển nó sang cài đặt chế độ động với các giao diện mặc định.
+2. **Đổi nhanh chế độ sáng/tối**: Nhấn {#kb theme::ToggleMode}. Phím này đổi `theme.mode` trong file cài đặt của bạn.
 
 3. **Đặt font**: Mở Settings Editor bằng {#kb zode::OpenSettings} và tìm `buffer_font_family`. Đặt thành font lập trình bạn thích.
 
@@ -25,41 +25,40 @@ Xong rồi. Giờ bạn đã có một Zode mang dấu ấn riêng.
 
 ## Giao diện (Themes)
 
-Cài giao diện từ trang Extensions ({#action zode::Extensions}), rồi chuyển qua lại bằng Theme Selector ({#kb theme_selector::Toggle}).
-
-Zode hỗ trợ giao diện riêng cho chế độ sáng và tối, tự chuyển theo thiết lập hệ thống của bạn:
+Zode có hai giao diện dựng sẵn, Zode Dark và Zode Light. Không có bộ chọn giao diện, và giao diện từ extension không được nạp. Mặc định Zode chuyển giữa hai giao diện theo chế độ sáng/tối của hệ thống:
 
 ```json [settings]
 {
   "theme": {
     "mode": "system",
-    "light": "One Light",
-    "dark": "One Dark"
+    "light": "Zode Light",
+    "dark": "Zode Dark"
   }
 }
 ```
 
-Bạn cũng có thể ghi đè từng thuộc tính của giao diện để điều khiển chi tiết.
+Phần ghi đè màu trong `theme_overrides` không còn tác dụng; chỉ `background.appearance` và các hiệu ứng cửa sổ (độ trong suốt, vibrancy, ảnh nền) vẫn áp dụng.
 
 → [Tài liệu về Themes](./themes.md)
 
 ## Icon Themes
 
-Biểu tượng file và thư mục trong Project Panel và các tab lấy từ Material Icon Theme, có màu, và không đổi được — không có Icon Theme Selector, và icon theme nào khác cũng không có hiệu lực.
+Biểu tượng file và thư mục trong Project Panel và các tab là bộ Zode Icons có sẵn, tô màu theo loại file, đổi theo giao diện sáng/tối, và không đổi được — không có Icon Theme Selector, và icon theme nào khác cũng không có hiệu lực.
 
 → [Tài liệu về Icon Themes](./icon-themes.md)
 
 ## Font
 
-Zode dùng ba setting font cho các ngữ cảnh khác nhau:
+Zode dùng bốn setting font cho các ngữ cảnh khác nhau:
 
-| Setting                | Dùng cho                  |
-| ---------------------- | ------------------------- |
-| `buffer_font_family`   | Chữ trong trình soạn thảo |
-| `ui_font_family`       | Thành phần giao diện      |
-| `terminal.font_family` | [Terminal](./terminal.md) |
+| Setting                  | Dùng cho                                          |
+| ------------------------ | ------------------------------------------------- |
+| `buffer_font_family`     | Chữ trong trình soạn thảo                         |
+| `ui_font_family`         | Thành phần giao diện                              |
+| `terminal.font_family`   | [Terminal](./terminal.md)                         |
+| `data_tools.font_family` | Docker và Database: ô bảng, Inspect, Stats, ô SQL |
 
-Ví dụ cấu hình:
+Mặc định là Inter cho giao diện, cỡ 16 pt, và JetBrains Mono cho trình soạn thảo (13 pt, độ đậm 400) và terminal (12 pt). Cả hai đi kèm Zode nên trông giống nhau trên mọi nền tảng. Ví dụ cấu hình:
 
 ```json [settings]
 {
@@ -70,6 +69,19 @@ Ví dụ cấu hình:
   "terminal": {
     "font_family": "JetBrains Mono",
     "font_size": 14
+  }
+}
+```
+
+`data_tools.font_family` mặc định để trống, nghĩa là bảng Docker và Database
+dùng font của terminal, và font của trình soạn thảo nếu terminal không đặt font.
+Đặt giá trị này để hai bảng đó có font riêng; setting cũng nằm ở
+**Appearance → Database & Docker Font** trong cửa sổ Settings:
+
+```json [settings]
+{
+  "data_tools": {
+    "font_family": "Berkeley Mono"
   }
 }
 ```
@@ -90,9 +102,13 @@ Ví dụ cấu hình:
 
 Chỉnh khoảng cách dòng bằng `buffer_line_height`:
 
-- `"comfortable"` — tỉ lệ 1.618 (mặc định)
+- `"comfortable"` — tỉ lệ 1.618
 - `"standard"` — tỉ lệ 1.3
-- `{ "custom": 1.5 }` — tỉ lệ tuỳ chọn
+- `{ "custom": 1.75 }` — tỉ lệ tuỳ chọn (mặc định của Zode cho trình soạn thảo; terminal mặc định là `{ "custom": 1.6 }`)
+
+## Làm lại từ đầu
+
+Để bỏ mọi thay đổi bạn đã làm trong cài đặt, chạy `zode::ResetAllSettings` hoặc bấm **Reset All Settings** trong cửa sổ Settings. Zode sao lưu trước. Xem [Cấu hình Zode](./configuring-zode.md#reset-all-settings).
 
 ## Thành phần giao diện
 
@@ -138,6 +154,39 @@ mà bạn chưa xem. Focus vào tab sẽ xoá loại thứ hai. Con số
 hiện **99+** khi trên chín mươi chín, và rê chuột lên ô sẽ nêu số chính xác. Các agent khác (Codex, OpenCode, Copilot) và các tab Zode
 không theo dõi thì không được đếm. Chấm báo dự án đang đánh chỉ mục lại sau
 khi thức dậy nằm ở góc dưới bên phải.
+
+### Agent trên rail
+
+Mọi agent dùng chung một nút **Agents**. Bấm vào là mở agent bạn dùng gần nhất.
+Chuột phải vào nút để thấy mọi agent đã cài trên máy, mỗi agent có **New Session**
+và, nếu agent có chế độ đó, **Without Permission Prompts**.
+Cuối menu là **Settings**, mở thẳng tới hai cài đặt dưới đây.
+
+`rail_agents` quyết định cú bấm mở gì:
+
+```json [settings]
+{
+  "rail_agents": {
+    "default_agent": "codex",
+    "default_mode": "normal"
+  }
+}
+```
+
+- `default_agent` — `"last_used"` (mặc định), `"claude"`, `"codex"`,
+  `"antigravity"`, `"copilot"` hoặc `"opencode"`. Agent đã bị gỡ khỏi rail thì
+  quay về agent dùng gần nhất, hoặc agent đầu tiên trên rail.
+- `default_mode` — `"normal"` (mặc định) giữ các lời hỏi quyền của agent.
+  `"without_permission_prompts"` mở phiên mới không hỏi quyền, tức agent tự làm
+  mà không hỏi; chỉ bật khi bạn thật sự muốn vậy. Cài đặt này chỉ áp dụng khi cú
+  bấm mở phiên mới: agent đang mở thì vẫn hiện như cũ, còn agent được mở thay vì
+  agent trong `default_agent` đã bị gỡ khỏi rail thì vẫn hỏi quyền. Giống như
+  từ menu, Zode từ chối mở nếu bản agent đã cài không xác nhận được cờ cho chế
+  độ này.
+
+Chân rail chỉ còn Settings và Account. **Open Project** là hàng cuối của danh
+sách project, còn danh sách project thì ẩn/hiện từ menu chuột phải của rail (hoặc
+{#kb multi_workspace::ToggleWorkspaceSidebar}).
 
 ### Chọn nút hiện trên rail
 

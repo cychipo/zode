@@ -215,6 +215,9 @@ pub struct DatabasePanel {
     /// drag can move a region by the distance travelled rather than by where in
     /// the window the pointer happens to be.
     pub(crate) split_drag: Option<(Split, Pixels)>,
+    /// The text style last given to the SQL box, so a changed data font is
+    /// applied once rather than on every frame.
+    pub(crate) sql_editor_style: Option<gpui::TextStyleRefinement>,
     /// The "Team" group: its header, and what it says when it lists nothing.
     pub(crate) team_group: crate::team_connections::TeamGroup,
     _settings_observer: gpui::Subscription,
@@ -268,6 +271,9 @@ impl DatabasePanel {
         let sql_editor = cx.new(|cx| {
             let mut editor = Editor::multi_line(window, cx);
             editor.set_placeholder_text("SELECT …", window, cx);
+            // Line numbers, as in the design: a statement error names a line.
+            editor.set_show_gutter(true, cx);
+            editor.set_show_line_numbers(true, cx);
             editor
         });
         Self::apply_sql_language(&sql_editor, languages, cx);
@@ -343,6 +349,7 @@ impl DatabasePanel {
             sql_height: panel_layout::DEFAULT_SQL_HEIGHT,
             tree_width: panel_layout::DEFAULT_TREE_WIDTH,
             split_drag: None,
+            sql_editor_style: None,
             team_group: Default::default(),
             _settings_observer: settings_observer,
             _tree_filter_edited: tree_filter_edited,

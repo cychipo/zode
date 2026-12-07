@@ -1,6 +1,7 @@
 use devices::{Device, DeviceKey, DeviceKind, DeviceState};
 use gpui::{AnyElement, Context};
-use ui::{Indicator, Tooltip, prelude::*};
+use ui::design_metrics::panel;
+use ui::{Indicator, Tooltip, brand_warning_chip_border, prelude::*};
 
 use crate::device_actions::{offers, offers_delete};
 use crate::device_operations::OperationKind;
@@ -49,121 +50,148 @@ impl DevicesPanel {
             .join(" · ");
         let error = self.device_errors.get(&device.key).cloned();
         let has_stray = self.stray_emulators.contains_key(&device.key);
+        let tag_border = brand_warning_chip_border(cx);
         let name_row = h_flex()
-            .gap_1()
+            .gap(px(4.))
             .child(Label::new(device.name.clone()).truncate())
             .when(device.experimental, |row| {
                 row.child(
-                    Label::new("Experimental")
-                        .size(LabelSize::XSmall)
-                        .color(Color::Warning),
+                    div()
+                        .px(px(4.))
+                        .rounded(px(panel::TAG_RADIUS))
+                        .border_1()
+                        .border_color(tag_border)
+                        .child(
+                            Label::new("Experimental")
+                                .size(LabelSize::Custom(rems_from_px(10.)))
+                                .color(Color::Warning),
+                        ),
                 )
             });
-        v_flex()
-            .id(SharedString::from(id.clone()))
-            .debug_selector({
-                let id = id.clone();
-                move || id
-            })
+        let hover = cx.theme().colors().ghost_element_hover;
+        div()
             .w_full()
-            .px_3()
-            .py_1()
+            .px(rems_from_px(panel::DEVICE_LIST_INSET))
             .child(
-                h_flex()
+                v_flex()
+                    .id(SharedString::from(id.clone()))
+                    .debug_selector({
+                        let id = id.clone();
+                        move || id
+                    })
                     .w_full()
-                    .gap_2()
-                    .child(Indicator::dot().color(dot))
-                    .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
-                    .child(v_flex().flex_1().min_w_0().child(name_row).when(
-                        !detail.is_empty(),
-                        |column| {
-                            column.child(
-                                Label::new(detail)
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted),
+                    .px(rems_from_px(panel::DEVICE_ROW_PADDING_X))
+                    .py(rems_from_px(panel::DEVICE_ROW_PADDING_Y))
+                    .rounded(px(panel::DEVICE_ROW_RADIUS))
+                    .hover(move |style| style.bg(hover))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(rems_from_px(panel::DEVICE_ROW_GAP))
+                            .child(Indicator::dot().color(dot))
+                            .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .line_height(relative(panel::DEVICE_TEXT_LINE_HEIGHT))
+                                    .child(name_row)
+                                    .when(!detail.is_empty(), |column| {
+                                        column.child(
+                                            Label::new(detail)
+                                                .size(LabelSize::XSmall)
+                                                .color(Color::Muted),
+                                        )
+                                    }),
+                            )
+                            .child(self.render_actions(device, &id, cx)),
+                    )
+                    .when_some(guidance_line(device, &id), |row, guidance| {
+                        row.child(guidance)
+                    })
+                    .when_some(
+                        self.window_status(&device.key, cx),
+                        |row, (text, problem)| {
+                            row.child(
+                                div()
+                                    .id(SharedString::from(format!("{id}-window")))
+                                    .debug_selector({
+                                        let id = id.clone();
+                                        move || format!("{id}-window")
+                                    })
+                                    .child(Label::new(text).size(LabelSize::XSmall).color(
+                                        if problem {
+                                            Color::Warning
+                                        } else {
+                                            Color::Muted
+                                        },
+                                    )),
                             )
                         },
-                    ))
-                    .child(self.render_actions(device, &id, cx)),
-            )
-            .when_some(guidance_line(device, &id), |row, guidance| {
-                row.child(guidance)
-            })
-            .when_some(
-                self.window_status(&device.key, cx),
-                |row, (text, problem)| {
-                    row.child(
-                        div()
-                            .id(SharedString::from(format!("{id}-window")))
-                            .debug_selector({
-                                let id = id.clone();
-                                move || format!("{id}-window")
-                            })
-                            .child(Label::new(text).size(LabelSize::XSmall).color(if problem {
-                                Color::Warning
-                            } else {
-                                Color::Muted
-                            })),
                     )
-                },
-            )
-            .when_some(self.render_app_choice(device, &id, cx), |row, choice| {
-                row.child(choice)
-            })
-            .when_some(error, |row, error| {
-                row.child(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("{id}-error")))
-                                .debug_selector({
-                                    let id = id.clone();
-                                    move || format!("{id}-error")
-                                })
-                                .flex_1()
-                                .min_w_0()
+                    .when_some(self.render_app_choice(device, &id, cx), |row, choice| {
+                        row.child(choice)
+                    })
+                    .when_some(error, |row, error| {
+                        row.child(
+                            h_flex()
+                                .w_full()
+                                .gap_2()
                                 .child(
-                                    Label::new(error.message.clone())
-                                        .size(LabelSize::Small)
-                                        .color(Color::Error),
-                                ),
-                        )
-                        .when_some(error.log_file, |line, log_file| {
-                            line.child(
-                                Button::new(SharedString::from(format!("{id}-log")), "Open log")
-                                    .label_size(LabelSize::Small)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_log(log_file.clone(), window, cx)
-                                    })),
-                            )
-                        })
-                        .when(has_stray, |line| {
-                            let key = device.key.clone();
-                            let element_id = format!("{id}-stop-process");
-                            line.child(
-                                div()
-                                    .debug_selector({
-                                        let element_id = element_id.clone();
-                                        move || element_id
-                                    })
-                                    .child(
+                                    div()
+                                        .id(SharedString::from(format!("{id}-error")))
+                                        .debug_selector({
+                                            let id = id.clone();
+                                            move || format!("{id}-error")
+                                        })
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            Label::new(error.message.clone())
+                                                .size(LabelSize::Small)
+                                                .color(Color::Error),
+                                        ),
+                                )
+                                .when_some(error.log_file, |line, log_file| {
+                                    line.child(
                                         Button::new(
-                                            SharedString::from(element_id),
-                                            "Stop emulator",
+                                            SharedString::from(format!("{id}-log")),
+                                            "Open log",
                                         )
                                         .label_size(LabelSize::Small)
                                         .on_click(
-                                            cx.listener(move |this, _, _window, cx| {
-                                                this.stop_stray_emulator(&key, cx)
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.open_log(log_file.clone(), window, cx)
                                             }),
                                         ),
-                                    ),
-                            )
-                        }),
-                )
-            })
+                                    )
+                                })
+                                .when(has_stray, |line| {
+                                    let key = device.key.clone();
+                                    let element_id = format!("{id}-stop-process");
+                                    line.child(
+                                        div()
+                                            .debug_selector({
+                                                let element_id = element_id.clone();
+                                                move || element_id
+                                            })
+                                            .child(
+                                                Button::new(
+                                                    SharedString::from(element_id),
+                                                    "Stop emulator",
+                                                )
+                                                .label_size(LabelSize::Small)
+                                                .on_click(cx.listener(
+                                                    move |this, _, _window, cx| {
+                                                        this.stop_stray_emulator(&key, cx)
+                                                    },
+                                                )),
+                                            ),
+                                    )
+                                }),
+                        )
+                    }),
+            )
             .into_any_element()
     }
 
@@ -261,7 +289,7 @@ pub(crate) fn missing_tool(
 ) -> AnyElement {
     v_flex()
         .id(SharedString::from(format!("devices-missing-{group}")))
-        .px_3()
+        .px(rems_from_px(panel::SECTION_PADDING_X))
         .pb_1()
         .gap_1()
         .child(Label::new(format!("{tool} is not set up")).size(LabelSize::Small))

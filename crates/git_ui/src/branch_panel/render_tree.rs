@@ -12,11 +12,8 @@ use crate::branch_panel::tree::{RowKey, TreeRow};
 mod agent;
 mod worktree_card;
 
-/// The mark a checkout carries once agents in it stop asking before they act.
-///
-/// `IconName::Warning` in `Color::Error` and not `LockOutlined`, which reads as
-/// "locked" -- the opposite of what is true here. There is no shield-off glyph
-/// in `crates/icons`, and this is not the change that adds one.
+/// The mark a checkout carries once agents in it stop asking before they act:
+/// the same glyph an agent's tab carries for the same fact.
 ///
 /// Lives here rather than in `worktree_card` only because that file was already
 /// within fifteen lines of the 200-line guidance.
@@ -24,11 +21,7 @@ pub(super) fn bypass_mark(enabled: bool) -> Option<impl IntoElement> {
     enabled.then(|| {
         div()
             .id("agent-permission-bypass")
-            .child(
-                Icon::new(IconName::Warning)
-                    .size(IconSize::XSmall)
-                    .color(Color::Error),
-            )
+            .child(ui::permission_bypass_icon())
             .tooltip(Tooltip::text(
                 "Agents run in this checkout without permission prompts",
             ))
@@ -107,7 +100,13 @@ impl BranchPanel {
                     .size(IconSize::Small)
                     .color(Color::Muted),
             )
-            .child(div().flex_1().min_w_0().child(Label::new(name).truncate()))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Label::new(name)
+                        .weight(gpui::FontWeight::SEMIBOLD)
+                        .truncate(),
+                ),
+            )
             // Shown on hover, except while a menu is up: the menu opens under the
             // pointer, and a button that vanished with the hover would take the
             // thing that opened the menu away from under it.

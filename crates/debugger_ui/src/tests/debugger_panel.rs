@@ -2555,3 +2555,61 @@ async fn test_restart_request_is_not_sent_more_than_once_until_response(
         "A second restart should be allowed after the first one completes"
     );
 }
+
+#[gpui::test]
+async fn the_empty_debugger_has_a_300_wide_breakpoints_pane_with_the_design_padding(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    use gpui::{UpdateGlobal as _, px};
+
+    init_test(cx);
+    cx.update(|cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(16.0.into());
+            });
+        })
+    });
+    let fs = FakeFs::new(executor.clone());
+    fs.insert_tree(path!("/project"), json!({ "main.rs": "" }))
+        .await;
+    let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+    let workspace = init_test_workspace(&project, cx).await;
+    let cx = &mut VisualTestContext::from_window(*workspace, cx);
+
+    let panel = workspace
+        .update(cx, |multi, _, cx| {
+            multi
+                .workspace()
+                .update(cx, |workspace, cx| workspace.panel::<DebugPanel>(cx))
+        })
+        .unwrap()
+        .expect("the panel is added");
+    let docked_to_bottom = panel.update_in(cx, |panel, window, cx| {
+        panel.position(window, cx) == workspace::dock::DockPosition::Bottom
+    });
+    assert!(docked_to_bottom, "the design draws the panel at the bottom");
+    workspace
+        .update(cx, |multi, window, cx| {
+            multi.workspace().update(cx, |workspace, cx| {
+                workspace.focus_panel::<DebugPanel>(window, cx);
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+
+    let pane = cx
+        .debug_bounds("debug-breakpoints-pane")
+        .expect("the empty state lists breakpoints");
+    assert_eq!(pane.size.width, px(300.));
+    let header = cx
+        .debug_bounds("debug-breakpoints-header")
+        .expect("under a header");
+    let title = cx
+        .debug_bounds("debug-breakpoints-title")
+        .expect("with a title");
+    assert_eq!(title.origin.x - header.origin.x, px(14.));
+}

@@ -48,9 +48,9 @@ pub use projects::{
     ProjectView, ProjectViewLayout,
 };
 pub use pull_requests::{
-    ChangedFile, CheckState, ChecksState, FileChange, HeadBranch, MergeMethod, MergeSettings,
-    MergeStateStatus, Mergeable, PullRequestCheck, PullRequestDetails, PullRequestReview,
-    ReviewDecision, ReviewState,
+    ChangedFile, CheckState, ChecksState, FileChange, HeadBranch, LinkedIssue, MergeMethod,
+    MergeSettings, MergeStateStatus, Mergeable, PullRequestCheck, PullRequestCommit,
+    PullRequestDetails, PullRequestReview, ReviewDecision, ReviewState,
 };
 pub use repo_detection::{
     DetectedRepository, RemoteName, RepositoryRemotes, detect_repositories, parse_github_remote,

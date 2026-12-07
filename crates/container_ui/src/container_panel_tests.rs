@@ -288,25 +288,52 @@ async fn two_tabs_do_not_share_state(cx: &mut TestAppContext) {
     assert_ne!(first.entity_id(), second.entity_id());
 
     cx.run_until_parked();
-    let second_before = second.read_with(cx, |panel, _| panel.measured_width);
-
-    // Read back without parking in between, deliberately: a tab's own canvas
-    // measures the real pane on the next frame and would overwrite this value.
-    first.update(cx, |panel, cx| {
-        panel.note_measured_width(gpui::px(300.), cx);
-        assert!(
-            !panel.shows_every_column(),
-            "measured narrow, a tab must drop the columns that need room"
-        );
+    let first_widths = first.update(cx, |panel, cx| {
+        panel.column_widths(ResourceKind::Container, 6, cx)
     });
-
-    second.read_with(cx, |panel, _| {
-        assert_eq!(
-            panel.measured_width, second_before,
-            "a width measured in one tab must not reach the other -- each view \
-             has its own, which is why they are separate views at all"
-        );
+    let second_widths = second.update(cx, |panel, cx| {
+        panel.column_widths(ResourceKind::Container, 6, cx)
     });
+    assert_ne!(
+        first_widths.entity_id(),
+        second_widths.entity_id(),
+        "a column dragged in one tab must not move in the other -- each view \
+         has its own widths, which is why they are separate views at all"
+    );
+}
+
+/// A pane narrower than the columns keeps every column and scrolls sideways
+/// to them, rather than dropping the status and the ports.
+#[gpui::test]
+async fn a_narrow_list_keeps_every_column_and_is_wider_than_the_pane(cx: &mut TestAppContext) {
+    init_test(cx);
+    let container = container::Resource {
+        kind: ResourceKind::Container,
+        id: "c0ffee".into(),
+        name: "web".into(),
+        state: container::RunState::Running,
+        detail: vec![
+            ("Image", "postgres:16".into()),
+            ("Status", "Up 2 minutes (healthy)".into()),
+            ("Ports", "0.0.0.0:5432->5432/tcp".into()),
+        ],
+        parent: None,
+        compose: None,
+    };
+    let backend = Arc::new(FakeBackend::docker().holding(vec![container]));
+    let (_panel, cx) = panel_over(backend, cx);
+    let pane_width = gpui::px(400.);
+    cx.simulate_resize(gpui::size(pane_width, gpui::px(600.)));
+    cx.run_until_parked();
+
+    let row = cx
+        .debug_bounds("container-row:c0ffee")
+        .expect("the row is drawn");
+    assert!(
+        row.size.width > pane_width,
+        "the row is {:?} wide in a {pane_width:?} pane: the columns were squeezed or dropped",
+        row.size.width
+    );
 }
 
 mod engines {
@@ -1676,99 +1703,151 @@ mod detail {
         });
     }
 
-    /// Opening a row shows it, and a panel with no workspace says why there are
-    /// no logs rather than showing an empty box.
+    /// The logs need no workspace: they are read from the engine directly, so
+    /// a floating window shows them too, cut into their columns.
     #[gpui::test]
-    async fn a_panel_with_no_workspace_says_why_the_logs_are_missing(cx: &mut TestAppContext) {
+    async fn the_logs_follow_without_a_workspace_in_columns(cx: &mut TestAppContext) {
         init_test(cx);
-        let backend: Arc<dyn ContainerBackend> = Arc::new(FakeBackend::docker());
+        let backend: Arc<dyn ContainerBackend> = Arc::new(
+            FakeBackend::docker().with_log_lines(&["2024-05-01T08:21:48.210Z INFO [App] ready"]),
+        );
         let (panel, cx) =
             cx.add_window_view(|_window, cx| ContainerPanel::with_backend(backend, cx));
         cx.run_until_parked();
 
         panel.update_in(cx, |panel, window, cx| {
             panel.open_detail(a_container("c0ffee", RunState::Running), window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
+        cx.run_until_parked();
+
+        panel.read_with(cx, |panel, cx| {
             let detail = panel.detail.as_ref().expect("the row is open");
-            assert_eq!(detail.resource.id, "c0ffee");
-            assert!(
-                detail.logs.is_none(),
-                "no workspace means no project to build a terminal from"
-            );
-            assert!(
-                detail.trouble.is_some(),
-                "and it must say so -- a blank pane where logs were asked for is \
-                 the failure this field exists to prevent"
+            assert!(detail.trouble.is_none(), "{:?}", detail.trouble);
+            let view = detail.logs.as_ref().expect("the log view is there");
+            let lines = view.read(cx).lines();
+            assert_eq!(lines.len(), 1);
+            assert_eq!(
+                lines[0].level,
+                Some(crate::log_line::LogLevel::Info),
+                "the line is cut into its columns"
             );
         });
+        assert!(cx.debug_bounds("container-log-view").is_some());
     }
 
-    /// A tab reaches its project, and the command it hands the terminal is the
-    /// backend's own.
-    ///
-    /// Deliberately stops one step short of a running terminal. The fake's
-    /// program is not a real binary, so the spawn fails -- and that failure is
-    /// what proves both halves: the panel got far enough to *attempt* a spawn
-    /// (so the workspace and project were reached), and what it tried to run is
-    /// `fake logs c0ffee`, word for word what `logs_command` returned.
-    ///
-    /// Letting it succeed would mean a real PTY child process inside the test
-    /// suite, which is the class of nondeterminism this crate has already had to
-    /// remove once.
+    /// Going back drops the log view, and with it the process following the
+    /// log. Keeping it would leave one per row anybody ever opened.
     #[gpui::test]
-    async fn a_tab_reaches_its_project_and_runs_the_backends_own_command(cx: &mut TestAppContext) {
+    async fn going_back_ends_the_log_stream(cx: &mut TestAppContext) {
         init_test(cx);
-        let fs = fs::FakeFs::new(cx.executor());
-        let project = project::Project::test(fs, [], cx).await;
-        let (multi_workspace, cx) = cx
-            .add_window_view(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
-        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
-        let panel = tab_in_workspace(&workspace, vec![Arc::new(FakeBackend::docker())], cx);
+        let fake = Arc::new(FakeBackend::docker().with_log_lines(&["one"]));
+        let backend: Arc<dyn ContainerBackend> = fake.clone();
+        let (panel, cx) =
+            cx.add_window_view(|_window, cx| ContainerPanel::with_backend(backend, cx));
         cx.run_until_parked();
 
         panel.update_in(cx, |panel, window, cx| {
             panel.open_detail(a_container("c0ffee", RunState::Running), window, cx);
         });
         cx.run_until_parked();
+        assert_eq!(fake.open_log_streams(), 1, "the log is being followed");
 
+        panel.update(cx, |panel, cx| panel.close_detail(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            fake.open_log_streams(),
+            0,
+            "back to the list ends the follow"
+        );
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.open_detail(a_container("c0ffee", RunState::Running), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fake.open_log_streams(), 1);
+        panel.update(cx, |panel, cx| panel.choose_kind(ResourceKind::Image, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            fake.open_log_streams(),
+            0,
+            "leaving the kind closes the row and ends it too"
+        );
+    }
+
+    /// A follow that ended looks like a quiet one unless it says so; Start then
+    /// brings the stream back instead of leaving the old view reading nothing.
+    #[gpui::test]
+    async fn an_ended_log_says_so_and_follows_again_when_the_container_starts(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::log_view::LogState;
+
+        init_test(cx);
+        let fake = Arc::new(
+            FakeBackend::docker()
+                .with_log_lines(&["one"])
+                .with_ending_logs(),
+        );
+        let backend: Arc<dyn ContainerBackend> = fake.clone();
+        let (panel, cx) =
+            cx.add_window_view(|_window, cx| ContainerPanel::with_backend(backend, cx));
+        cx.run_until_parked();
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.open_detail(a_container("c0ffee", RunState::Stopped), window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
+        cx.run_until_parked();
+        let first = panel.read_with(cx, |panel, cx| {
+            let view = panel.detail.as_ref().and_then(|detail| detail.logs.clone());
+            let view = view.expect("the log view is there");
+            assert_eq!(view.read(cx).state(), LogState::Ended);
+            view.entity_id()
+        });
+        assert_eq!(fake.log_streams_opened(), 1);
+        assert!(
+            cx.debug_bounds("container-log-ended").is_some(),
+            "an ended log with lines carries its footer"
+        );
+
+        // A list that still shows it stopped changes nothing.
+        panel.update_in(cx, |panel, _window, cx| {
+            panel.refresh_detail(&[a_container("c0ffee", RunState::Stopped)], cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fake.log_streams_opened(), 1);
+
+        panel.update_in(cx, |panel, _window, cx| {
+            panel.refresh_detail(&[a_container("c0ffee", RunState::Running)], cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            fake.log_streams_opened(),
+            2,
+            "starting the container opens a new stream"
+        );
         panel.read_with(cx, |panel, _| {
-            let detail = panel.detail.as_ref().expect("the row is open");
-            let trouble = detail
-                .trouble
-                .as_deref()
-                .expect("the fake's program does not exist, so the spawn must fail");
-            assert!(
-                trouble.contains("fake logs c0ffee"),
-                "the terminal must be given the backend's own command, not one \
-                 assembled in the view. Got: {trouble}"
-            );
-            assert!(
-                !trouble.contains("workspace"),
-                "reaching the project is the half this test is here to prove -- \
-                 a no-workspace message would mean it never got that far. \
-                 Got: {trouble}"
-            );
+            let view = panel
+                .detail
+                .as_ref()
+                .and_then(|detail| detail.logs.as_ref());
+            assert_ne!(view.map(|view| view.entity_id()), Some(first));
         });
-    }
 
-    /// Going back drops the terminal, which is what stops `logs -f`.
-    #[gpui::test]
-    async fn going_back_drops_the_terminal(cx: &mut TestAppContext) {
-        init_test(cx);
-        let backend: Arc<dyn ContainerBackend> = Arc::new(FakeBackend::docker());
-        let (panel, cx) =
-            cx.add_window_view(|_window, cx| ContainerPanel::with_backend(backend, cx));
+        // Already running: the next list is not a start, so no stream per list.
+        panel.update_in(cx, |panel, _window, cx| {
+            panel.refresh_detail(&[a_container("c0ffee", RunState::Running)], cx);
+        });
         cx.run_until_parked();
+        assert_eq!(fake.log_streams_opened(), 2);
 
-        panel.update_in(cx, |panel, window, cx| {
-            panel.open_detail(a_container("c0ffee", RunState::Running), window, cx);
-            assert!(panel.detail.is_some());
-            panel.close_detail(cx);
-            assert!(panel.detail.is_none(), "back returns to the list");
-            assert!(
-                panel.logs_build.is_none(),
-                "and the task building the terminal goes with it"
-            );
-        });
+        // And the footer's button asks for one on demand.
+        panel.update(cx, |panel, cx| panel.follow_logs_again(cx));
+        cx.run_until_parked();
+        assert_eq!(fake.log_streams_opened(), 3);
     }
 
     /// Switching kind closes the open row. A container's logs shown under an
@@ -1805,14 +1884,14 @@ mod detail {
         panel.update_in(cx, |panel, window, cx| {
             panel.open_detail(a_container("c0ffee", RunState::Running), window, cx);
             // The row is still there, but stopped since it was opened.
-            panel.refresh_detail(&[a_container("c0ffee", RunState::Stopped)]);
+            panel.refresh_detail(&[a_container("c0ffee", RunState::Stopped)], cx);
             assert_eq!(
                 panel.detail.as_ref().map(|detail| detail.resource.state),
                 Some(RunState::Stopped),
                 "the header must not still say Running after Stop worked"
             );
             // And now it is gone entirely.
-            panel.refresh_detail(&[]);
+            panel.refresh_detail(&[], cx);
             assert!(
                 panel.detail.is_none(),
                 "a removed container has no logs left to follow"
@@ -1848,11 +1927,19 @@ mod chrome {
     use super::*;
     use container::{Resource, RunState};
 
-    /// A header is one tab bar tall in every panel, so opening a row must not
-    /// make the bar above it change height.
+    /// The open row's header is the design's 48px bar, at the design's 16px UI
+    /// size, in every state of the row.
     #[gpui::test]
-    async fn the_open_rows_header_is_as_tall_as_the_tab_bar(cx: &mut TestAppContext) {
+    async fn the_open_rows_header_is_48_tall(cx: &mut TestAppContext) {
         init_test(cx);
+        cx.update(|cx| {
+            use gpui::UpdateGlobal as _;
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(settings::FontSize(16.));
+                });
+            });
+        });
         let (panel, cx) = panel_over(Arc::new(FakeBackend::docker()), cx);
         panel.update_in(cx, |panel, window, cx| {
             panel.open_detail(
@@ -1875,8 +1962,7 @@ mod chrome {
         let header = cx
             .debug_bounds("container-detail-header")
             .expect("the open row's header was not drawn");
-        let expected = cx.update(|_, cx| ui::Tab::container_height(cx));
-        assert_eq!(header.size.height, expected);
+        assert_eq!(header.size.height, gpui::px(48.));
     }
 }
 

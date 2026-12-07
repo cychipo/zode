@@ -12,8 +12,8 @@ Zode cho phép bạn thêm chức năng mới bằng các extension do người 
 - [Phát triển extension](./extensions/developing-extensions.md)
   - [Phát triển extension ngôn ngữ](./extensions/languages.md)
   - [Phát triển extension trình gỡ lỗi](./extensions/debugger-extensions.md)
-  - [Phát triển giao diện (theme)](./extensions/themes.md)
-  - [Phát triển bộ biểu tượng](./extensions/icon-themes.md)
+  - [Giao diện (theme) (không được nạp)](./extensions/themes.md)
+  - [Bộ biểu tượng (không được nạp)](./extensions/icon-themes.md)
   - [Phát triển snippet](./extensions/snippets.md)
 
 ## Extension agent-server không được hỗ trợ

@@ -5,7 +5,8 @@ use crate::query::{QueryState, TableBrowse, WRITE_PAGE_NOTE, cell_text};
 use database::protocol::Cell;
 use gpui::{ClickEvent, Context, MouseButton, Stateful, WeakEntity, Window};
 use std::rc::Rc;
-use ui::{ColumnWidthConfig, Tab, Table, Tooltip, prelude::*};
+use ui::design_metrics::database as metrics;
+use ui::{ColumnWidthConfig, Table, Tooltip, prelude::*};
 
 impl DatabasePanel {
     /// The grid, under the filter bar when the table on screen has one.
@@ -117,6 +118,17 @@ impl DatabasePanel {
                 let selected_background = cx.theme().colors().element_selected;
                 let panel = cx.entity().downgrade();
                 let edit_view = self.edit_view();
+                let key_columns: Rc<Vec<bool>> = Rc::new(
+                    result
+                        .columns
+                        .iter()
+                        .map(|column| {
+                            page.browse
+                                .as_ref()
+                                .is_some_and(|browse| browse.key_columns.contains(&column.name))
+                        })
+                        .collect(),
+                );
                 let colors = Rc::new(CellColors::of(cx));
                 // Offered only for a table opened from the tree: a statement
                 // somebody typed is not rewritten to sort it.
@@ -139,7 +151,9 @@ impl DatabasePanel {
                             },
                         )
                         .striped()
-                        .header_background(cx.theme().colors().tab_bar_background)
+                        .cell_borders()
+                        .flush_cells()
+                        .row_height(ui::design_metrics::table::GRID_ROW_HEIGHT)
                         .header(
                             result
                                 .columns
@@ -178,6 +192,10 @@ impl DatabasePanel {
                                                     &colors,
                                                     CellAddress { row: index, column },
                                                     cell,
+                                                    key_columns
+                                                        .get(column)
+                                                        .copied()
+                                                        .unwrap_or(false),
                                                     window,
                                                     cx,
                                                 )
@@ -317,12 +335,12 @@ impl DatabasePanel {
             h_flex()
                 .flex_none()
                 .w_full()
-                .h(Tab::container_height(cx))
-                .px_2()
+                .h(rems_from_px(metrics::STATUS_BAR_HEIGHT))
+                .px(rems_from_px(metrics::STATUS_BAR_PADDING_X))
                 .justify_between()
-                .bg(cx.theme().colors().tab_bar_background)
+                .bg(cx.theme().colors().panel_background)
                 .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
+                .border_color(cx.theme().colors().border)
                 .child(
                     // Gives way to the buttons on a narrow view: the page
                     // controls are what is used, the counts only read.
@@ -453,17 +471,24 @@ impl DatabasePanel {
 /// A small rounded figure in the status bar: what a page holds, and how long
 /// it took. Chips rather than loose grey text, so the two read as two facts.
 fn status_chip(icon: Option<IconName>, text: SharedString, cx: &App) -> impl IntoElement {
+    let colors = cx.theme().colors();
     h_flex()
         .flex_none()
         .gap_1()
-        .px_1p5()
+        .px(rems_from_px(metrics::STATUS_CHIP_PADDING_X))
         .py_px()
-        .rounded_md()
-        .bg(cx.theme().colors().element_background)
+        .rounded(px(ui::design_metrics::badge::CHIP_RADIUS))
+        .bg(colors.element_background)
+        .border_1()
+        .border_color(colors.border_selected)
         .when_some(icon, |chip, icon| {
             chip.child(Icon::new(icon).size(IconSize::XSmall).color(Color::Muted))
         })
-        .child(Label::new(text).size(LabelSize::XSmall).color(Color::Muted))
+        .child(
+            Label::new(text)
+                .size(LabelSize::Caption)
+                .color(Color::Custom(ui::brand_text_secondary(cx))),
+        )
 }
 
 /// A column's name over its type, with a key for the column a table is keyed
@@ -554,6 +579,7 @@ pub(crate) fn cell_target(
         .debug_selector(move || selector.to_string())
         .w_full()
         .min_w_0()
+        .px(rems_from_px(ui::design_metrics::table::CELL_PADDING_X))
         .overflow_hidden()
         .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
             pressed
@@ -576,19 +602,31 @@ pub(crate) fn cell_target(
 /// Every cell is one line. The rows of a `uniform_list` all take the height of
 /// the first, so a text value holding a newline would make every row as tall as
 /// the first row's longest cell and clip the rest.
-pub(crate) fn render_cell(cell: &Cell) -> AnyElement {
-    let text = one_line(&cell_text(cell));
+pub(crate) fn render_cell(cell: &Cell, key: bool, cx: &App) -> AnyElement {
+    let (colour, italic) = cell_look(cell, key);
+    let label = Label::new(one_line(&cell_text(cell)))
+        .size(LabelSize::Small)
+        .data_font(cx)
+        .color(colour)
+        .truncate();
+    if italic {
+        label.italic().into_any_element()
+    } else {
+        label.into_any_element()
+    }
+}
+
+/// A value's colour is its kind, the way an editor colours a literal: a null
+/// recedes, a number takes the number colour of the syntax theme, the rest
+/// reads as text. A primary key's value is muted whatever it holds: it names
+/// the row rather than being what was asked for.
+fn cell_look(cell: &Cell, key: bool) -> (Color, bool) {
     match cell {
-        Cell::Null => Label::new(text)
-            .size(LabelSize::Small)
-            .color(Color::Muted)
-            .italic()
-            .truncate()
-            .into_any_element(),
-        _ => Label::new(text)
-            .size(LabelSize::Small)
-            .truncate()
-            .into_any_element(),
+        Cell::Null => (Color::Disabled, true),
+        // A key reads as the row's label, not its data, so it steps back.
+        _ if key => (Color::Muted, false),
+        Cell::Number { .. } => (Color::Warning, false),
+        _ => (Color::Default, false),
     }
 }
 
@@ -628,5 +666,40 @@ mod tests {
         assert_eq!(one_line("plain text"), "plain text");
         assert_eq!(one_line(""), "");
         assert_eq!(one_line("tab\tseparated"), "tab\tseparated");
+    }
+
+    #[test]
+    fn a_null_recedes_in_italics_a_number_takes_the_number_colour_and_text_reads_as_text() {
+        assert_eq!(cell_look(&Cell::Null, false), (Color::Disabled, true));
+        assert_eq!(
+            cell_look(&Cell::Number { value: "42".into() }, false),
+            (Color::Warning, false)
+        );
+        assert_eq!(
+            cell_look(
+                &Cell::Text {
+                    value: "ada".into()
+                },
+                false
+            ),
+            (Color::Default, false)
+        );
+        assert_eq!(
+            cell_look(&Cell::Bool { value: true }, false),
+            (Color::Default, false)
+        );
+    }
+
+    #[test]
+    fn a_primary_key_value_is_muted_and_its_null_still_recedes() {
+        let uuid = Cell::Text {
+            value: "8f0c".into(),
+        };
+        assert_eq!(cell_look(&uuid, true), (Color::Muted, false));
+        assert_eq!(
+            cell_look(&Cell::Number { value: "7".into() }, true),
+            (Color::Muted, false)
+        );
+        assert_eq!(cell_look(&Cell::Null, true), (Color::Disabled, true));
     }
 }

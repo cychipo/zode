@@ -1368,6 +1368,12 @@ impl App {
         self.platform.write_to_clipboard(item)
     }
 
+    /// Writes data to the platform clipboard, returning the platform's error
+    /// when the write fails. Use this where the user is told the copy worked.
+    pub fn try_write_to_clipboard(&self, item: ClipboardItem) -> Result<()> {
+        self.platform.try_write_to_clipboard(item)
+    }
+
     /// Reads data from the primary selection buffer.
     /// Only available on Linux.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -1420,6 +1426,27 @@ impl App {
     /// Deletes credentials from the platform keychain.
     pub fn delete_credentials(&self, url: &str) -> Task<Result<()>> {
         self.platform.delete_credentials(url)
+    }
+
+    /// Reads the secret stored for `url` under `username` alone.
+    ///
+    /// Only available on Linux, where the keyring can hold an item per url and
+    /// username.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn read_credentials_for_user(
+        &self,
+        url: &str,
+        username: &str,
+    ) -> Task<Result<Option<Vec<u8>>>> {
+        self.platform.read_credentials_for_user(url, username)
+    }
+
+    /// Deletes the item stored for `url` under `username`, and no other.
+    ///
+    /// Only available on Linux, as above.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn delete_credentials_for_user(&self, url: &str, username: &str) -> Task<Result<()>> {
+        self.platform.delete_credentials_for_user(url, username)
     }
 
     /// Directs the platform's default browser to open the given URL.
@@ -2259,6 +2286,11 @@ impl App {
     /// Sets the right click menu for the app icon in the dock
     pub fn set_dock_menu(&self, menus: Vec<MenuItem>) {
         self.platform.set_dock_menu(menus, &self.keymap.borrow())
+    }
+
+    /// Shows the PNG `image` as the app's Dock icon, replacing the one the system picked.
+    pub fn set_dock_icon(&self, image: &[u8]) {
+        self.platform.set_dock_icon(image)
     }
 
     /// Shows `icon` in the system tray, replaces it, or removes it with `None`.

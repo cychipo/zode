@@ -305,12 +305,16 @@ impl TaskTemplate {
                 show_command: self.show_command,
                 show_rerun: true,
                 save: self.save,
-                executor: self
-                    .executor
-                    .clone()
-                    .filter(|name| !name.is_empty() && name != "local"),
+                executor: self.executor_host(),
             },
         })
+    }
+
+    /// The machine `executor` names, or `None` for this one.
+    pub fn executor_host(&self) -> Option<String> {
+        self.executor
+            .clone()
+            .filter(|name| !name.is_empty() && name != "local")
     }
 
     /// Validates that all `$ZODE_*` variables used in this template are known

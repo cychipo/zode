@@ -13,13 +13,15 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, Window, prelude::*,
+    DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Render, Window,
+    prelude::*,
 };
 use project::git_store::RepositoryId;
 use settings::Settings as _;
 use ui::{
-    Chip, KeyBinding, Modal, ModalFooter, ModalHeader, Section, SwitchField, ToggleButtonGroup,
-    ToggleButtonWithIcon, ToggleState, Tooltip, prelude::*,
+    FieldColors, KeyBinding, Modal, ModalFooter, ModalHeader, Section, SwitchField,
+    ToggleButtonGroup, ToggleButtonWithIcon, ToggleState, Tooltip, brand_text_secondary,
+    design_metrics::input as input_metrics, prelude::*,
 };
 use ui_input::{ErasedEditorEvent, InputField};
 use workspace::{ModalView, Workspace};
@@ -128,8 +130,12 @@ pub(crate) fn chosen_worktree_name(
 /// what a folder picker replaces it with. A setting the resolver rejects falls
 /// back to the repository itself rather than leaving the form empty -- the
 /// reader can see where it would go and pick elsewhere.
-pub(crate) fn default_location(repo_path: &Path, setting: &str) -> PathBuf {
-    match project::git_store::worktrees_directory_for_repo(repo_path, setting) {
+pub(crate) fn default_location(
+    repo_path: &Path,
+    setting: &str,
+    path_style: util::paths::PathStyle,
+) -> PathBuf {
+    match project::git_store::worktrees_directory_for_repo(repo_path, setting, path_style) {
         Ok(directory) => directory,
         Err(error) => {
             log::warn!("git.worktree_directory is not usable ({error}); offering the repository");
@@ -167,7 +173,11 @@ pub(crate) struct CreateWorktreeModal {
 }
 
 impl EventEmitter<DismissEvent> for CreateWorktreeModal {}
-impl ModalView for CreateWorktreeModal {}
+impl ModalView for CreateWorktreeModal {
+    fn has_own_close_button(&self) -> bool {
+        true
+    }
+}
 
 /// The name field, so that the form opens ready to be typed into: it is the
 /// one thing in it that takes text.
@@ -194,24 +204,7 @@ impl CreateWorktreeModal {
                 .label("Worktree name")
                 .label_size(LabelSize::Small)
         });
-        // Whether Create is enabled, the collision warning, the branch matches
-        // and the name check all read what is typed, so each keystroke redraws
-        // the form.
-        let subscriptions = [&name_input, &worktree_name_input]
-            .into_iter()
-            .map(|input| {
-                let this = cx.entity().downgrade();
-                input.read(cx).editor().clone().subscribe(
-                    Box::new(move |event, _window, cx| {
-                        if event == ErasedEditorEvent::BufferEdited {
-                            this.update(cx, |_, cx| cx.notify()).ok();
-                        }
-                    }),
-                    window,
-                    cx,
-                )
-            })
-            .collect();
+        let subscriptions = Self::redraw_on_edit(&name_input, &worktree_name_input, window, cx);
 
         Self {
             focus_handle: cx.focus_handle(),
@@ -229,6 +222,73 @@ impl CreateWorktreeModal {
             create_more: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The same form, shown again after the remote folder chooser took its
+    /// place, holding everything that was filled in and the folder picked.
+    fn reopened(
+        previous: &Entity<Self>,
+        chosen_location: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let previous = previous.read(cx);
+        let name_input = previous.name_input.clone();
+        let worktree_name_input = previous.worktree_name_input.clone();
+        let workspace = previous.workspace.clone();
+        let project_name = previous.project_name.clone();
+        let run_on = previous.run_on.clone();
+        let run_on_path = previous.run_on_path.clone();
+        let location = chosen_location.unwrap_or_else(|| previous.location.clone());
+        let mode = previous.mode;
+        let branches = previous.branches.clone();
+        let selected_branch = previous.selected_branch.clone();
+        let agent = previous.agent;
+        let create_more = previous.create_more;
+        let subscriptions = Self::redraw_on_edit(&name_input, &worktree_name_input, window, cx);
+
+        Self {
+            focus_handle: cx.focus_handle(),
+            workspace,
+            project_name,
+            run_on,
+            run_on_path,
+            location,
+            mode,
+            name_input,
+            worktree_name_input,
+            branches,
+            selected_branch,
+            agent,
+            create_more,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Whether Create is enabled, the collision warning, the branch matches
+    /// and the name check all read what is typed, so each keystroke redraws
+    /// the form.
+    fn redraw_on_edit(
+        name_input: &Entity<InputField>,
+        worktree_name_input: &Entity<InputField>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::Subscription> {
+        [name_input, worktree_name_input]
+            .into_iter()
+            .map(|input| {
+                let this = cx.entity().downgrade();
+                input.read(cx).editor().clone().subscribe(
+                    Box::new(move |event, _window, cx| {
+                        if event == ErasedEditorEvent::BufferEdited {
+                            this.update(cx, |_, cx| cx.notify()).ok();
+                        }
+                    }),
+                    window,
+                    cx,
+                )
+            })
+            .collect()
     }
 
     /// What the Create button will do, or `None` when it cannot do anything
@@ -251,19 +311,30 @@ impl CreateWorktreeModal {
         ))
     }
 
-    /// Opens the system's folder chooser and takes what it returns.
+    /// Opens a folder chooser on the host the repository lives on and takes
+    /// what it returns.
     ///
     /// Cancelling leaves the current location alone -- the form always holds a
     /// real directory, so there is no empty state to fall into.
     fn choose_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+        let options = gpui::PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
             show_hidden: false,
             prompt: Some("Choose".into()),
-        });
+        };
+        let remote_project = self
+            .workspace
+            .upgrade()
+            .map(|workspace| workspace.read(cx).project().clone())
+            .filter(|project| !project.read(cx).is_local());
+        if let Some(project) = remote_project {
+            self.choose_remote_location(project, options, window, cx);
+            return;
+        }
 
+        let chosen = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |modal, cx| {
             if let Ok(Ok(Some(mut paths))) = chosen.await
                 && let Some(directory) = paths.pop()
@@ -277,6 +348,57 @@ impl CreateWorktreeModal {
             }
         })
         .detach();
+    }
+
+    /// The system chooser lists this machine's folders, which mean nothing to
+    /// a repository on a WSL or SSH host, so a remote one is browsed through
+    /// the project's own file system instead.
+    fn choose_remote_location(
+        &mut self,
+        project: Entity<project::Project>,
+        options: gpui::PathPromptOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.workspace.clone();
+        let form = cx.entity();
+        cx.spawn_in(window, async move |_, cx| {
+            // Asked from this task rather than inside the click: the remote
+            // chooser is itself a modal, and showing it dismisses this form,
+            // which must not be in the middle of an update when that happens.
+            let chosen = workspace.update_in(cx, |workspace, window, cx| {
+                workspace.prompt_for_open_path(
+                    options,
+                    project::DirectoryLister::Project(project),
+                    window,
+                    cx,
+                )
+            })?;
+            let chosen_location = chosen
+                .await
+                .ok()
+                .flatten()
+                .and_then(|mut paths| paths.pop());
+
+            workspace.update_in(cx, |workspace, window, cx| {
+                let still_open = workspace
+                    .active_modal::<CreateWorktreeModal>(cx)
+                    .is_some_and(|active| active == form);
+                if still_open {
+                    if let Some(location) = chosen_location {
+                        form.update(cx, |form, cx| {
+                            form.location = location;
+                            cx.notify();
+                        });
+                    }
+                    return;
+                }
+                workspace.toggle_modal(window, cx, |window, cx| {
+                    CreateWorktreeModal::reopened(&form, chosen_location, window, cx)
+                });
+            })
+        })
+        .detach_and_log_err(cx);
     }
 
     fn set_mode(&mut self, mode: NameMode, window: &mut Window, cx: &mut Context<Self>) {
@@ -389,14 +511,16 @@ impl Render for CreateWorktreeModal {
             .elevation_3(cx)
             .occlude()
             .debug_selector(|| "create-worktree-modal".into())
-            .w(rems(40.))
-            .max_h(rems(44.))
+            .w(rems_from_px(FORM_WIDTH))
+            // Tall enough for the design's 36px fields and 28px segments at the
+            // fullest the Branch tab gets.
+            .max_h(rems(48.))
             .child(
                 Modal::new("create-worktree", None)
                     .header(
                         ModalHeader::new()
                             .show_dismiss_button(true)
-                            .child(Headline::new("Create Worktree").size(HeadlineSize::Small)),
+                            .child(Headline::new("Create Worktree").size(HeadlineSize::Medium)),
                     )
                     .section(
                         Section::new().child(
@@ -449,7 +573,7 @@ impl Render for CreateWorktreeModal {
                                     )
                                     .child(
                                         Button::new("create", "Create Worktree")
-                                            .style(ButtonStyle::Filled)
+                                            .style(ButtonStyle::Brand)
                                             .disabled(!can_create)
                                             .key_binding(
                                                 KeyBinding::for_action_in(
@@ -469,6 +593,43 @@ impl Render for CreateWorktreeModal {
     }
 }
 
+const FORM_WIDTH: f32 = 600.;
+const CHIP_HEIGHT: f32 = 28.;
+const CHIP_RADIUS: f32 = 8.;
+const CHIP_PADDING_X: f32 = 12.;
+const MATCH_LIST_RADIUS: f32 = 10.;
+const MATCH_ROW_RADIUS: f32 = 7.;
+
+/// A field's name above it: 12px, medium, muted.
+fn field_label(text: &'static str) -> Label {
+    Label::new(text)
+        .size(LabelSize::Small)
+        .weight(FontWeight::MEDIUM)
+        .color(Color::Muted)
+}
+
+/// A line of small print under a field.
+fn field_hint(text: impl Into<SharedString>) -> Label {
+    Label::new(text)
+        .size(LabelSize::Custom(rems_from_px(11.5)))
+        .color(Color::Muted)
+}
+
+/// The shell of a field that is not an editor: the standard input's height,
+/// radius and padding, in the chrome fill with a plain border.
+fn field_box(cx: &App) -> Div {
+    let colors = FieldColors::resolve(false, cx);
+    h_flex()
+        .w_full()
+        .h(rems_from_px(input_metrics::HEIGHT))
+        .px(rems_from_px(input_metrics::PADDING_X))
+        .gap_2()
+        .rounded(px(input_metrics::RADIUS))
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.background)
+}
+
 impl CreateWorktreeModal {
     /// A field that reports rather than asks.
     ///
@@ -483,33 +644,22 @@ impl CreateWorktreeModal {
         detail: Option<SharedString>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        v_flex()
-            .w_full()
-            .gap_1()
-            .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_h_8()
-                    .px_2()
-                    .py_1p5()
-                    .gap_1p5()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .bg(cx.theme().colors().editor_background)
-                    .child(Label::new(value.clone()).size(LabelSize::Small))
-                    .when_some(detail, |this, detail| {
-                        this.child(
-                            div().flex_1().min_w_0().child(
-                                Label::new(detail)
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted)
-                                    .truncate(),
-                            ),
-                        )
-                    }),
-            )
+        v_flex().w_full().gap_1p5().child(field_label(label)).child(
+            field_box(cx)
+                .debug_selector(move || format!("create-worktree-field-{label}"))
+                .child(Label::new(value.clone()).weight(FontWeight::MEDIUM))
+                .when_some(detail, |this, detail| {
+                    this.child(
+                        div().flex_1().min_w_0().child(
+                            Label::new(detail)
+                                .size(LabelSize::Small)
+                                .buffer_font(cx)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
+                    )
+                }),
+        )
     }
 
     /// The Location field: where it goes, and a button to change it.
@@ -520,47 +670,39 @@ impl CreateWorktreeModal {
     fn render_location_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .w_full()
-            .gap_1()
-            .child(
-                Label::new("Location")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
+            .gap_1p5()
+            .child(field_label("Location"))
             .child(
                 h_flex()
                     .w_full()
-                    .min_h_8()
-                    .px_2()
-                    .py_1p5()
                     .gap_1p5()
-                    .justify_between()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .bg(cx.theme().colors().editor_background)
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Label::new(self.location.display().to_string())
-                                .size(LabelSize::Small)
-                                .truncate(),
-                        ),
+                        field_box(cx)
+                            .debug_selector(|| "create-worktree-field-Location".into())
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Label::new(self.location.display().to_string())
+                                        .size(LabelSize::Small)
+                                        .buffer_font(cx)
+                                        .truncate(),
+                                ),
+                            ),
                     )
                     .child(
                         Button::new("choose-location", "Choose\u{2026}")
-                            .style(ButtonStyle::Subtle)
+                            .style(ButtonStyle::Outlined)
+                            .size(ButtonSize::Large)
                             .on_click(cx.listener(|modal, _, window, cx| {
                                 modal.choose_location(window, cx)
                             })),
                     ),
             )
-            .child(
-                Label::new(format!(
-                    "The checkout lands in a folder named after the branch, inside {}",
-                    self.location.display()
-                ))
-                .size(LabelSize::XSmall)
-                .color(Color::Muted),
-            )
+            .child(field_hint(format!(
+                "The checkout lands in a folder named after the branch, inside {}",
+                self.location.display()
+            )))
     }
 
     fn render_name_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -569,12 +711,8 @@ impl CreateWorktreeModal {
 
         v_flex()
             .w_full()
-            .gap_1()
-            .child(
-                Label::new("Name or 'Create From'")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
+            .gap_1p5()
+            .child(field_label("Name or 'Create From'"))
             .child(
                 div().debug_selector(|| "name-mode".into()).child(
                     ToggleButtonGroup::single_row(
@@ -661,31 +799,46 @@ impl CreateWorktreeModal {
         matches: Vec<SharedString>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let colors = cx.theme().colors().clone();
+        let field = FieldColors::resolve(false, cx);
         v_flex()
             .id("branch-matches")
             .w_full()
-            .max_h(rems(10.5))
+            .max_h(rems(8.75))
             .overflow_y_scroll()
+            .p_1()
+            .rounded(px(MATCH_LIST_RADIUS))
+            .border_1()
+            .border_color(field.border)
+            .bg(field.background)
             .children(matches.into_iter().map(|name| {
                 let selected = self.selected_branch.as_ref() == Some(&name);
                 let chosen = name.clone();
                 h_flex()
                     .id(SharedString::from(format!("branch-{name}")))
                     .w_full()
-                    .gap_1p5()
+                    .gap_2()
                     .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .when(selected, |this| {
-                        this.bg(cx.theme().colors().element_selected)
+                    .py_1p5()
+                    .rounded(px(MATCH_ROW_RADIUS))
+                    .border_1()
+                    .border_color(if selected {
+                        colors.border_selected
+                    } else {
+                        gpui::transparent_black()
                     })
-                    .hover(|style| style.bg(cx.theme().colors().element_hover))
+                    .when(selected, |this| this.bg(colors.element_background))
+                    .hover(|style| style.bg(colors.element_hover))
                     .child(
                         Icon::new(IconName::GitBranch)
                             .size(IconSize::XSmall)
                             .color(Color::Muted),
                     )
-                    .child(Label::new(name).size(LabelSize::Small))
+                    .child(Label::new(name).color(if selected {
+                        Color::Default
+                    } else {
+                        Color::Custom(brand_text_secondary(cx))
+                    }))
                     .on_click(cx.listener(move |modal, _, _, cx| {
                         modal.selected_branch = Some(chosen.clone());
                         cx.notify();
@@ -694,14 +847,12 @@ impl CreateWorktreeModal {
     }
 
     fn render_agent_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors().clone();
+        let secondary = brand_text_secondary(cx);
         v_flex()
             .w_full()
-            .gap_1()
-            .child(
-                Label::new("Agent")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
+            .gap_1p5()
+            .child(field_label("Agent"))
             .child(
                 h_flex()
                     .w_full()
@@ -709,19 +860,39 @@ impl CreateWorktreeModal {
                     .flex_wrap()
                     .children(agent_ui::agent_marks().map(|(id, icon, label)| {
                         let selected = self.agent == Some(id);
-                        div()
+                        h_flex()
                             .id(SharedString::from(label))
+                            .debug_selector(move || format!("create-worktree-agent-{label}"))
+                            .h(rems_from_px(CHIP_HEIGHT))
+                            .px(rems_from_px(CHIP_PADDING_X))
+                            .gap_1p5()
+                            .rounded(px(CHIP_RADIUS))
+                            .border_1()
+                            .cursor_pointer()
+                            .border_color(if selected {
+                                colors.border_focused
+                            } else {
+                                colors.border
+                            })
+                            .bg(if selected {
+                                colors.element_selected
+                            } else {
+                                colors.editor_background
+                            })
+                            .hover(|style| style.border_color(colors.border_focused))
                             .child(
-                                Chip::new(label)
-                                    .icon(icon)
-                                    .icon_color(Color::Custom(agent_ui::agent_color(id)))
-                                    .label_color(if selected {
+                                Icon::new(icon)
+                                    .size(IconSize::Small)
+                                    .color(Color::Custom(agent_ui::agent_color(id))),
+                            )
+                            .child(
+                                Label::new(label)
+                                    .size(LabelSize::Small)
+                                    .when(selected, |label| label.weight(FontWeight::MEDIUM))
+                                    .color(if selected {
                                         Color::Default
                                     } else {
-                                        Color::Muted
-                                    })
-                                    .when(selected, |chip| {
-                                        chip.border_color(cx.theme().colors().border_focused)
+                                        Color::Custom(secondary)
                                     }),
                             )
                             // Choosing the same agent twice clears it: the
@@ -756,11 +927,15 @@ impl BranchPanel {
         let run_on_path: SharedString = repo.path.display().to_string().into();
         // The setting is the starting point, not a floor: the field is free to
         // be changed, and what it is changed to applies to this creation only.
+        // The repository may live on a remote host whose separators differ
+        // from this machine's.
+        let path_style = workspace.read(cx).project().read(cx).path_style(cx);
         let location = default_location(
             &repo_path,
             &project::project_settings::ProjectSettings::get_global(cx)
                 .git
                 .worktree_directory,
+            path_style,
         );
         // Read from the project rather than offered as a choice, because
         // `handle_create_worktree` reads it from the project too.
@@ -980,13 +1155,14 @@ mod tests {
 mod location {
     use super::default_location;
     use std::path::Path;
+    use util::paths::PathStyle;
 
     const REPO: &str = "/home/dev/zode";
 
     #[test]
     fn the_form_opens_where_the_setting_points() {
         assert_eq!(
-            default_location(Path::new(REPO), "../worktrees"),
+            default_location(Path::new(REPO), "../worktrees", PathStyle::Posix),
             Path::new("/home/dev/worktrees/zode").to_path_buf(),
             "the repo's own name is appended once the path leaves the repo, \
              so two projects sharing a worktrees folder do not collide"
@@ -996,7 +1172,7 @@ mod location {
     #[test]
     fn a_directory_inside_the_repository_resolves_too() {
         assert_eq!(
-            default_location(Path::new(REPO), ".git/zode-worktrees"),
+            default_location(Path::new(REPO), ".git/zode-worktrees", PathStyle::Posix),
             Path::new("/home/dev/zode/.git/zode-worktrees").to_path_buf()
         );
     }
@@ -1007,7 +1183,7 @@ mod location {
     fn an_unusable_setting_falls_back_to_the_repository() {
         for unusable in ["/tmp/worktrees", "", "..", "../../elsewhere"] {
             assert_eq!(
-                default_location(Path::new(REPO), unusable),
+                default_location(Path::new(REPO), unusable, PathStyle::Posix),
                 Path::new(REPO).to_path_buf(),
                 "{unusable:?} is refused by the setting's own validator"
             );
@@ -1023,7 +1199,7 @@ mod location {
 #[cfg(test)]
 mod form {
     use super::*;
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, TestAppContext, UpdateGlobal as _, VisualTestContext};
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -1221,6 +1397,110 @@ mod form {
             "the footer ends at {:?} but the form ends at {:?}",
             actions.bottom(),
             shell.bottom()
+        );
+    }
+
+    /// The design's sizes: the fields are 36 high, the dialog 600 wide and an
+    /// agent chip 28 high.
+    #[gpui::test]
+    async fn the_fields_chips_and_shell_have_the_design_sizes(cx: &mut TestAppContext) {
+        init(cx);
+        cx.update(|cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(settings::FontSize(16.));
+                });
+            });
+        });
+        let (_modal, cx) = open_with(vec!["develop".into()], cx);
+
+        let shell = cx
+            .debug_bounds("create-worktree-modal")
+            .expect("the form was not drawn");
+        assert_eq!(shell.size.width, gpui::px(600.));
+        for field in [
+            "create-worktree-field-Project",
+            "create-worktree-field-Run on",
+            "create-worktree-field-Location",
+        ] {
+            let bounds = cx.debug_bounds(field).expect("the field was not drawn");
+            assert_eq!(bounds.size.height, gpui::px(36.), "{field}");
+        }
+        let chip = cx
+            .debug_bounds("create-worktree-agent-Claude Code")
+            .expect("the agent chip was not drawn");
+        assert_eq!(chip.size.height, gpui::px(28.));
+    }
+
+    /// A repository on a remote host takes its folder from that host. The
+    /// system chooser would offer this machine's folders, and the test
+    /// platform's chooser panics if it is reached at all.
+    #[gpui::test]
+    async fn a_remote_repository_picks_its_location_on_the_remote_host(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        init(cx);
+        let fs = project::FakeFs::new(cx.executor());
+        let (project, _server) = project::Project::test_remote(fs, cx, server_cx).await;
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+
+        let remote_prompts = Rc::new(Cell::new(0));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let remote_prompts = remote_prompts.clone();
+            workspace.set_prompt_for_open_path(Box::new(move |workspace, lister, window, cx| {
+                assert!(!lister.is_local(cx), "the chooser lists the remote host");
+                remote_prompts.set(remote_prompts.get() + 1);
+                // The real remote chooser is a modal, so it takes the form's place.
+                workspace.hide_modal(window, cx);
+                let (sender, receiver) = futures::channel::oneshot::channel();
+                sender
+                    .send(Some(vec![PathBuf::from("/home/dev/elsewhere")]))
+                    .ok();
+                receiver
+            }));
+            let weak_workspace = workspace.weak_handle();
+            workspace.toggle_modal(window, cx, |window, cx| {
+                CreateWorktreeModal::new(
+                    weak_workspace,
+                    "zode".into(),
+                    "Remote".into(),
+                    "/home/dev/zode".into(),
+                    PathBuf::from("/home/dev/worktrees/zode"),
+                    vec!["develop".into()],
+                    window,
+                    cx,
+                )
+            });
+        });
+        let modal = workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<CreateWorktreeModal>(cx)
+            })
+            .expect("the form is open");
+        type_name(&modal, "feat.parser", cx);
+
+        modal.update_in(cx, |modal, window, cx| modal.choose_location(window, cx));
+        cx.run_until_parked();
+
+        assert_eq!(remote_prompts.get(), 1, "the remote chooser was asked once");
+        let modal = workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<CreateWorktreeModal>(cx)
+            })
+            .expect("the form comes back once a folder is picked");
+        assert_eq!(
+            modal.read_with(cx, |modal, _| modal.location.clone()),
+            PathBuf::from("/home/dev/elsewhere")
+        );
+        assert_eq!(
+            typed(&modal, cx),
+            "feat.parser",
+            "what was typed survives the trip"
         );
     }
 }

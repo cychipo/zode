@@ -482,7 +482,7 @@ mod tests {
 
     use crate::{
         Capability,
-        editor_tests::{init_test, update_test_language_settings},
+        editor_tests::{init_test, theme_with_syntax_color, update_test_language_settings},
         test::{build_editor_with_project, editor_lsp_test_context::EditorLspTestContext},
     };
 
@@ -1650,10 +1650,9 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_theme_override_changes_restyle_semantic_tokens(cx: &mut TestAppContext) {
-        use collections::IndexMap;
-        use gpui::{Hsla, Rgba, UpdateGlobal as _};
-        use theme_settings::{HighlightStyleContent, ThemeStyleContent};
+    async fn test_theme_change_restyles_semantic_tokens(cx: &mut TestAppContext) {
+        use gpui::{Hsla, Rgba};
+        use theme::GlobalTheme;
 
         init_test(cx, |_| {});
 
@@ -1713,8 +1712,9 @@ mod tests {
         assert_eq!(initial_styles.len(), 1, "Should have one highlight style");
         let initial_color = initial_styles[0].color;
 
-        // Changing experimental_theme_overrides triggers GlobalTheme reload,
-        // which fires theme_changed → refresh_semantic_token_highlights.
+        // Installing a theme updates GlobalTheme, which fires
+        // theme_changed → refresh_semantic_token_highlights.
+        let original_theme = cx.update(|_, cx| cx.theme().clone());
         let red_color: Hsla = Rgba {
             r: 1.0,
             g: 0.0,
@@ -1723,40 +1723,28 @@ mod tests {
         }
         .into();
         cx.update(|_, cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.theme.experimental_theme_overrides = Some(ThemeStyleContent {
-                        syntax: IndexMap::from_iter([(
-                            "function".to_string(),
-                            HighlightStyleContent {
-                                color: Some("#ff0000".to_string()),
-                                background_color: None,
-                                font_style: None,
-                                font_weight: None,
-                            },
-                        )]),
-                        ..ThemeStyleContent::default()
-                    });
-                });
-            });
+            GlobalTheme::update_theme(
+                cx,
+                theme_with_syntax_color(&original_theme, "function", red_color),
+            );
         });
 
         cx.executor().advance_clock(Duration::from_millis(200));
         cx.run_until_parked();
 
-        let styles_after_override = extract_semantic_highlight_styles(&cx.editor, &cx);
-        assert_eq!(styles_after_override.len(), 1);
+        let styles_after_theme_change = extract_semantic_highlight_styles(&cx.editor, &cx);
+        assert_eq!(styles_after_theme_change.len(), 1);
         assert_eq!(
-            styles_after_override[0].color,
+            styles_after_theme_change[0].color,
             Some(red_color),
-            "Highlight should have red color from theme override"
+            "Highlight should have the red color of the new theme"
         );
         assert_ne!(
-            styles_after_override[0].color, initial_color,
+            styles_after_theme_change[0].color, initial_color,
             "Color should have changed from initial"
         );
 
-        // Changing the override to a different color also restyles.
+        // Another theme with a different color restyles again.
         let blue_color: Hsla = Rgba {
             r: 0.0,
             g: 0.0,
@@ -1765,59 +1753,41 @@ mod tests {
         }
         .into();
         cx.update(|_, cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.theme.experimental_theme_overrides = Some(ThemeStyleContent {
-                        syntax: IndexMap::from_iter([(
-                            "function".to_string(),
-                            HighlightStyleContent {
-                                color: Some("#0000ff".to_string()),
-                                background_color: None,
-                                font_style: None,
-                                font_weight: None,
-                            },
-                        )]),
-                        ..ThemeStyleContent::default()
-                    });
-                });
-            });
+            GlobalTheme::update_theme(
+                cx,
+                theme_with_syntax_color(&original_theme, "function", blue_color),
+            );
         });
 
         cx.executor().advance_clock(Duration::from_millis(200));
         cx.run_until_parked();
 
-        let styles_after_second_override = extract_semantic_highlight_styles(&cx.editor, &cx);
-        assert_eq!(styles_after_second_override.len(), 1);
+        let styles_after_second_theme = extract_semantic_highlight_styles(&cx.editor, &cx);
+        assert_eq!(styles_after_second_theme.len(), 1);
         assert_eq!(
-            styles_after_second_override[0].color,
+            styles_after_second_theme[0].color,
             Some(blue_color),
-            "Highlight should have blue color from updated theme override"
+            "Highlight should have the blue color of the second theme"
         );
 
-        // Removing overrides reverts to the original theme color.
-        cx.update(|_, cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.theme.experimental_theme_overrides = None;
-                });
-            });
-        });
+        // Going back to the original theme reverts to its color.
+        cx.update(|_, cx| GlobalTheme::update_theme(cx, original_theme.clone()));
 
         cx.executor().advance_clock(Duration::from_millis(200));
         cx.run_until_parked();
 
-        let styles_after_clear = extract_semantic_highlight_styles(&cx.editor, &cx);
-        assert_eq!(styles_after_clear.len(), 1);
+        let styles_after_revert = extract_semantic_highlight_styles(&cx.editor, &cx);
+        assert_eq!(styles_after_revert.len(), 1);
         assert_eq!(
-            styles_after_clear[0].color, initial_color,
-            "Highlight should revert to initial color after clearing overrides"
+            styles_after_revert[0].color, initial_color,
+            "Highlight should revert to initial color with the original theme"
         );
     }
 
     #[gpui::test]
-    async fn test_per_theme_overrides_restyle_semantic_tokens(cx: &mut TestAppContext) {
+    async fn test_theme_overrides_do_not_restyle_semantic_tokens(cx: &mut TestAppContext) {
         use collections::IndexMap;
-        use gpui::{Hsla, Rgba, UpdateGlobal as _};
+        use gpui::UpdateGlobal as _;
         use theme_settings::{HighlightStyleContent, ThemeStyleContent};
         use ui::ActiveTheme as _;
 
@@ -1879,34 +1849,27 @@ mod tests {
         assert_eq!(initial_styles.len(), 1, "Should have one highlight style");
         let initial_color = initial_styles[0].color;
 
-        // Per-theme overrides (theme_overrides keyed by theme name) also go through
-        // GlobalTheme reload → theme_changed → refresh_semantic_token_highlights.
+        // Zode ships two fixed themes: neither the experimental override nor the
+        // per-theme ones change a colour, so the highlight stays as the theme has it.
         let theme_name = cx.update(|_, cx| cx.theme().name.to_string());
-        let green_color: Hsla = Rgba {
-            r: 0.0,
-            g: 1.0,
-            b: 0.0,
-            a: 1.0,
-        }
-        .into();
+        let override_style = || ThemeStyleContent {
+            syntax: IndexMap::from_iter([(
+                "function".to_string(),
+                HighlightStyleContent {
+                    color: Some("#00ff00".to_string()),
+                    background_color: None,
+                    font_style: None,
+                    font_weight: None,
+                },
+            )]),
+            ..ThemeStyleContent::default()
+        };
         cx.update(|_, cx| {
             SettingsStore::update_global(cx, |store, cx| {
                 store.update_user_settings(cx, |settings| {
-                    settings.theme.theme_overrides = collections::HashMap::from_iter([(
-                        theme_name.clone(),
-                        ThemeStyleContent {
-                            syntax: IndexMap::from_iter([(
-                                "function".to_string(),
-                                HighlightStyleContent {
-                                    color: Some("#00ff00".to_string()),
-                                    background_color: None,
-                                    font_style: None,
-                                    font_weight: None,
-                                },
-                            )]),
-                            ..ThemeStyleContent::default()
-                        },
-                    )]);
+                    settings.theme.experimental_theme_overrides = Some(override_style());
+                    settings.theme.theme_overrides =
+                        collections::HashMap::from_iter([(theme_name.clone(), override_style())]);
                 });
             });
         });
@@ -1917,13 +1880,8 @@ mod tests {
         let styles_after_override = extract_semantic_highlight_styles(&cx.editor, &cx);
         assert_eq!(styles_after_override.len(), 1);
         assert_eq!(
-            styles_after_override[0].color,
-            Some(green_color),
-            "Highlight should have green color from per-theme override"
-        );
-        assert_ne!(
             styles_after_override[0].color, initial_color,
-            "Color should have changed from initial"
+            "Theme overrides must not change the highlight color"
         );
     }
 

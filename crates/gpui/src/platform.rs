@@ -190,6 +190,9 @@ pub trait Platform: 'static {
 
     fn set_dock_menu(&self, menu: Vec<MenuItem>, keymap: &Keymap);
     fn perform_dock_menu_action(&self, _action: usize) {}
+    /// Shows the PNG `image` as the app's Dock icon, replacing the one the system
+    /// picked. Honored on macOS.
+    fn set_dock_icon(&self, _image: &[u8]) {}
     /// Shows `icon` in the system tray (the macOS menu bar), replaces the one shown, or
     /// removes it with `None`.
     fn set_tray_icon(&self, _icon: Option<TrayIcon>) {}
@@ -310,6 +313,13 @@ pub trait Platform: 'static {
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem>;
     fn write_to_clipboard(&self, item: ClipboardItem);
+    /// Writes to the clipboard and says whether that worked. A platform whose
+    /// write can fail overrides this; the default reports success, because the
+    /// platform behind it has no failure it could report.
+    fn try_write_to_clipboard(&self, item: ClipboardItem) -> Result<()> {
+        self.write_to_clipboard(item);
+        Ok(())
+    }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     fn read_from_primary(&self) -> Option<ClipboardItem>;
@@ -324,6 +334,15 @@ pub trait Platform: 'static {
     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>>;
     fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>>;
     fn delete_credentials(&self, url: &str) -> Task<Result<()>>;
+    /// The secret stored for `url` under `username`. The secret service keeps
+    /// an item per url and username, and `read_credentials` returns whichever
+    /// item for the url comes first.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn read_credentials_for_user(&self, url: &str, username: &str)
+    -> Task<Result<Option<Vec<u8>>>>;
+    /// Deletes the item stored for `url` under `username`, and no other.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn delete_credentials_for_user(&self, url: &str, username: &str) -> Task<Result<()>>;
 
     fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout>;
     fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper>;

@@ -45,7 +45,6 @@ use std::{
     time::Instant,
 };
 use theme::{ActiveTheme, GlobalTheme, ThemeRegistry};
-use theme_settings::load_user_theme;
 use util::ResultExt;
 use uuid::Uuid;
 use workspace::{
@@ -58,7 +57,7 @@ use zode::{
     initialize_workspace, open_paths_with_positions,
 };
 
-use crate::zode::{OpenRequestKind, eager_load_active_theme_and_icon_theme};
+use crate::zode::OpenRequestKind;
 
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
@@ -274,6 +273,19 @@ fn main() {
     }
     ztracing::init();
 
+    // Started from the CLI, by opening a file, or by the updater's restart, the
+    // process has no AppUserModelID, and Windows refuses its toasts. Claim the
+    // one the installer gave the Start menu shortcut.
+    #[cfg(target_os = "windows")]
+    if std::option_env!("ZODE_BUNDLE").is_some() {
+        let id = windows::core::HSTRING::from(release_channel::app_user_model_id());
+        if let Err(error) =
+            unsafe { windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(&id) }
+        {
+            log::warn!("could not set the app's notification identity: {error}");
+        }
+    }
+
     let version = option_env!("ZODE_BUILD_ID");
     let app_commit_sha =
         option_env!("ZODE_COMMIT_SHA").map(|commit_sha| AppCommitSha::new(commit_sha.to_string()));
@@ -428,6 +440,11 @@ fn main() {
         zode_actions::init();
 
         release_channel::init(app_version, cx);
+        // Only a bundle has an icon of its own; a binary run straight from
+        // `target/` gets the generic one in the Dock.
+        if cfg!(target_os = "macos") && !zode::is_app_bundle_build(option_env!("ZODE_BUNDLE")) {
+            cx.set_dock_icon(zode::app_icon_png(*release_channel::RELEASE_CHANNEL));
+        }
         gpui_tokio::init(cx);
         if let Some(app_commit_sha) = app_commit_sha {
             AppCommitSha::set_global(app_commit_sha, cx);
@@ -588,7 +605,6 @@ fn main() {
         );
 
         theme_settings::init(theme::LoadThemes::All(Box::new(Assets)), cx);
-        eager_load_active_theme_and_icon_theme(fs.clone(), cx);
         theme_extension::init(
             extension_host_proxy,
             ThemeRegistry::global(cx),
@@ -614,6 +630,8 @@ fn main() {
         // and a zero version would make every release look newer than what is installed.
         auto_update::init(cx.http_client(), cx);
         auto_update_ui::init(cx);
+        // After the UI is listening, so a release found at launch reaches it as an offer.
+        auto_update::check_on_launch(cx);
         workspace::init(app_state.clone(), cx);
         // Used to be reached via `collab_ui::init`; that crate is gone, so the
         // title bar has to be initialized directly or no workspace ever gets
@@ -647,7 +665,6 @@ fn main() {
         language_selector::init(cx);
         line_ending_selector::init(cx);
         toolchain_selector::init(cx);
-        theme_selector::init(cx);
         settings_profile_selector::init(cx);
         language_tools::init(cx);
         git_ui::init(cx);
@@ -725,11 +742,8 @@ fn main() {
             value = BaseKeymap::get_global(cx).to_string()
         );
 
-        let fs = app_state.fs.clone();
-        load_user_themes_in_background(fs.clone(), cx);
-        watch_themes(fs.clone(), cx);
         #[cfg(debug_assertions)]
-        watch_languages(fs.clone(), app_state.languages.clone(), cx);
+        watch_languages(app_state.fs.clone(), app_state.languages.clone(), cx);
 
         let menus = app_menus(cx);
         cx.set_menus(menus);
@@ -1514,77 +1528,6 @@ fn load_embedded_fonts(cx: &App) {
     cx.text_system()
         .add_fonts(embedded_fonts.into_inner())
         .unwrap();
-}
-
-/// Spawns a background task to load the user themes from the themes directory.
-fn load_user_themes_in_background(fs: Arc<dyn fs::Fs>, cx: &mut App) {
-    cx.spawn({
-        let fs = fs.clone();
-        async move |cx| {
-            let theme_registry = cx.update(|cx| ThemeRegistry::global(cx));
-            let themes_dir = paths::themes_dir().as_ref();
-            match fs
-                .metadata(themes_dir)
-                .await
-                .ok()
-                .flatten()
-                .map(|m| m.is_dir)
-            {
-                Some(is_dir) => {
-                    anyhow::ensure!(is_dir, "Themes dir path {themes_dir:?} is not a directory")
-                }
-                None => {
-                    fs.create_dir(themes_dir).await.with_context(|| {
-                        format!("Failed to create themes dir at path {themes_dir:?}")
-                    })?;
-                }
-            }
-
-            let mut theme_paths = fs
-                .read_dir(themes_dir)
-                .await
-                .with_context(|| format!("reading themes from {themes_dir:?}"))?;
-
-            while let Some(theme_path) = theme_paths.next().await {
-                let Some(theme_path) = theme_path.log_err() else {
-                    continue;
-                };
-                let Some(bytes) = fs.load_bytes(&theme_path).await.log_err() else {
-                    continue;
-                };
-
-                load_user_theme(&theme_registry, &bytes).log_err();
-            }
-
-            cx.update(theme_settings::reload_theme);
-            anyhow::Ok(())
-        }
-    })
-    .detach_and_log_err(cx);
-}
-
-/// Spawns a background task to watch the themes directory for changes.
-fn watch_themes(fs: Arc<dyn fs::Fs>, cx: &mut App) {
-    use std::time::Duration;
-    cx.spawn(async move |cx| {
-        let (mut events, _) = fs
-            .watch(paths::themes_dir(), Duration::from_millis(100))
-            .await;
-
-        while let Some(paths) = events.next().await {
-            for event in paths {
-                if fs.metadata(&event.path).await.ok().flatten().is_some() {
-                    let theme_registry = cx.update(|cx| ThemeRegistry::global(cx));
-                    if let Some(bytes) = fs.load_bytes(&event.path).await.log_err()
-                        && load_user_theme(&theme_registry, &bytes).log_err().is_some()
-                    {
-                        cx.update(theme_settings::reload_theme);
-                    }
-                }
-            }
-        }
-    })
-    .detach()
 }
 
 #[cfg(debug_assertions)]

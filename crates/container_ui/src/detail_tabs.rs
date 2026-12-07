@@ -6,9 +6,11 @@
 
 use container::{ContainerBackend, Op, ResourceKind};
 use gpui::{AnyElement, Window};
-use ui::{Tab, TabBar, TabPosition, prelude::*};
+use ui::design_metrics::container as metrics;
+use ui::prelude::*;
 
 use crate::container_panel::ContainerPanel;
+use crate::segments::{Segment, segmented_control};
 
 /// One tab of the open row.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -26,15 +28,6 @@ impl DetailTab {
             DetailTab::Inspect => "Inspect",
             DetailTab::Stats => "Stats",
             DetailTab::History => "History",
-        }
-    }
-
-    fn icon(self) -> IconName {
-        match self {
-            DetailTab::Logs => IconName::Terminal,
-            DetailTab::Inspect => IconName::Info,
-            DetailTab::Stats => IconName::Server,
-            DetailTab::History => IconName::Clock,
         }
     }
 }
@@ -149,36 +142,33 @@ impl ContainerPanel {
         if tabs.len() < 2 {
             return None;
         }
-        let last = tabs.len() - 1;
-        let selected = tabs.iter().position(|tab| *tab == active);
-        let bar = TabBar::new("container-detail-tabs").children(
-            tabs.iter().copied().enumerate().map(|(index, tab)| {
-                let is_active = tab == active;
-                let position = if index == 0 {
-                    TabPosition::First
-                } else if index == last {
-                    TabPosition::Last
-                } else {
-                    TabPosition::Middle(
-                        selected
-                            .map_or(std::cmp::Ordering::Greater, |selected| index.cmp(&selected)),
-                    )
-                };
-                let colour = if is_active {
-                    Color::OnBrand
-                } else {
-                    Color::Muted
-                };
-                Tab::new(("container-detail-tab", tab as usize))
-                    .position(position)
-                    .toggle_state(is_active)
-                    .start_slot(Icon::new(tab.icon()).size(IconSize::XSmall).color(colour))
-                    .child(Label::new(tab.label()).size(LabelSize::Small).color(colour))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_detail_tab(tab, window, cx)
-                    }))
-            }),
-        );
-        Some(bar.into_any_element())
+        let segments = tabs
+            .iter()
+            .copied()
+            .map(|tab| Segment {
+                id: ("container-detail-tab", tab as usize).into(),
+                label: tab.label().into(),
+                selected: tab == active,
+                disabled: false,
+                on_click: Box::new(
+                    cx.listener(move |this, _, window, cx| this.select_detail_tab(tab, window, cx)),
+                ),
+            })
+            .collect();
+        Some(
+            h_flex()
+                .id("container-detail-tabs")
+                .flex_none()
+                .h(rems_from_px(metrics::DETAIL_HEADER_HEIGHT))
+                .px(rems_from_px(metrics::HEADER_PADDING_X))
+                .border_b_1()
+                .border_color(cx.theme().colors().border)
+                .child(segmented_control(
+                    segments,
+                    metrics::DETAIL_SEGMENT_HEIGHT,
+                    cx,
+                ))
+                .into_any_element(),
+        )
     }
 }

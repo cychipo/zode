@@ -30,6 +30,7 @@ use std::{
     future,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 use sum_tree::MapSeekTarget;
 use thiserror::Error;
@@ -274,6 +275,8 @@ pub struct Worktree {
     pub sha: SharedString,
     pub is_main: bool,
     pub is_bare: bool,
+    /// The checkout directory is gone, so `git worktree prune` would drop the entry.
+    pub is_prunable: bool,
 }
 
 /// Describes how a new worktree should choose or create its checked-out HEAD.
@@ -369,6 +372,7 @@ pub fn parse_worktrees_from_str<T: AsRef<str>>(raw_worktrees: T) -> Vec<Worktree
         let mut ref_name = None;
 
         let mut is_bare = false;
+        let mut is_prunable = false;
 
         for line in entry.lines() {
             let line = line.trim();
@@ -383,8 +387,10 @@ pub fn parse_worktrees_from_str<T: AsRef<str>>(raw_worktrees: T) -> Vec<Worktree
                 ref_name = Some(rest.to_string());
             } else if line == "bare" {
                 is_bare = true;
+            } else if line == "prunable" || line.starts_with("prunable ") {
+                is_prunable = true;
             }
-            // Ignore other lines: detached, locked, prunable, etc.
+            // Ignore other lines: detached, locked, etc.
         }
 
         if let (Some(path), Some(sha)) = (path, sha) {
@@ -394,6 +400,7 @@ pub fn parse_worktrees_from_str<T: AsRef<str>>(raw_worktrees: T) -> Vec<Worktree
                 sha: sha.into(),
                 is_main: is_first,
                 is_bare,
+                is_prunable,
             });
             is_first = false;
         }
@@ -464,15 +471,44 @@ impl UpstreamTracking {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemoteCommandOutput {
     pub stdout: String,
     pub stderr: String,
+    /// `None` when the command was killed by a signal, or when the peer that ran it predates the
+    /// field.
+    pub exit_status: Option<i32>,
+    /// How long the command ran. `None` when the peer that ran it predates the field.
+    pub duration: Option<Duration>,
 }
 
 impl RemoteCommandOutput {
     pub fn is_empty(&self) -> bool {
         self.stdout.is_empty() && self.stderr.is_empty()
+    }
+
+    /// The run's exit status and duration in the shape the remote protocol carries them.
+    pub fn run_to_proto(&self) -> (Option<i32>, Option<u64>) {
+        let duration_ms = self
+            .duration
+            .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
+        (self.exit_status, duration_ms)
+    }
+
+    /// Rebuilds an output from a protocol response. Fields an older peer did not send stay
+    /// `None`.
+    pub fn from_proto(
+        stdout: String,
+        stderr: String,
+        exit_status: Option<i32>,
+        duration_ms: Option<u64>,
+    ) -> Self {
+        Self {
+            stdout,
+            stderr,
+            exit_status,
+            duration: duration_ms.map(Duration::from_millis),
+        }
     }
 }
 
@@ -3587,22 +3623,32 @@ async fn read_single_commit_response<R: smol::io::AsyncBufRead + Unpin>(
     let header_line = String::from_utf8_lossy(&header_bytes);
 
     let parts: Vec<&str> = header_line.trim().split(' ').collect();
+    // `<sha> missing` is two words with no body after it, so it has to be
+    // recognized before the length check that a full header must pass.
+    if parts.get(1) == Some(&"missing") {
+        return Err(MissingObject { sha: *sha }.into());
+    }
     if parts.len() < 3 {
         bail!("invalid cat-file header: {header_line}");
     }
 
     let object_type = parts[1];
-    if object_type == "missing" {
-        bail!("object not found: {}", sha);
-    }
-
-    if object_type != "commit" {
-        bail!("expected commit object, got {object_type}");
-    }
-
     let size: usize = parts[2]
         .parse()
         .with_context(|| format!("invalid object size: {}", parts[2]))?;
+
+    // The body still has to be consumed: bailing before it leaves it in the
+    // pipe and every later reply in the batch is misread. A blob can be large,
+    // so it is drained rather than buffered.
+    if object_type != "commit" {
+        let body_and_newline = size as u64 + 1;
+        let drained =
+            smol::io::copy((&mut *stdout).take(body_and_newline), smol::io::sink()).await?;
+        if drained != body_and_newline {
+            bail!("cat-file reply for {sha} ended inside its {object_type} body");
+        }
+        bail!("expected commit object, got {object_type}");
+    }
 
     let mut content = vec![0u8; size];
     stdout.read_exact(&mut content).await?;
@@ -3863,6 +3909,15 @@ impl GitBinary {
     }
 }
 
+/// `git cat-file --batch` has no object by this name: a shallow or partial
+/// clone, or a commit that was garbage-collected. Expected, not a failure of
+/// the reader.
+#[derive(Error, Debug, Clone, Copy, PartialEq, Eq)]
+#[error("object {sha} is missing from the repository")]
+pub struct MissingObject {
+    pub sha: Oid,
+}
+
 #[derive(Error, Debug)]
 #[error("Git command failed:\n{stdout}{stderr}\n")]
 struct GitBinaryCommandError {
@@ -3877,6 +3932,7 @@ async fn run_git_command(
     mut command: util::command::Command,
     executor: BackgroundExecutor,
 ) -> Result<RemoteCommandOutput> {
+    let started = Instant::now();
     if env.contains_key("GIT_ASKPASS") {
         let git_process = command.spawn()?;
         let output = git_process.output().await?;
@@ -3888,6 +3944,8 @@ async fn run_git_command(
         Ok(RemoteCommandOutput {
             stdout: String::from_utf8_lossy(&output.stdout).to_string(),
             stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+            exit_status: output.status.code(),
+            duration: Some(started.elapsed()),
         })
     } else {
         let ask_pass = AskPassSession::new(executor, ask_pass).await?;
@@ -3897,13 +3955,14 @@ async fn run_git_command(
             .env("SSH_ASKPASS_REQUIRE", "force");
         let git_process = command.spawn()?;
 
-        run_askpass_command(ask_pass, git_process).await
+        run_askpass_command(ask_pass, git_process, started).await
     }
 }
 
 async fn run_askpass_command(
     mut ask_pass: AskPassSession,
     git_process: util::command::Child,
+    started: Instant,
 ) -> anyhow::Result<RemoteCommandOutput> {
     select_biased! {
         result = ask_pass.run().fuse() => {
@@ -3926,6 +3985,8 @@ async fn run_askpass_command(
             Ok(RemoteCommandOutput {
                 stdout: String::from_utf8_lossy(&output.stdout).to_string(),
                 stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+                exit_status: output.status.code(),
+                duration: Some(started.elapsed()),
             })
         }
     }
@@ -4187,6 +4248,132 @@ mod tests {
 
     use super::*;
     use gpui::TestAppContext;
+
+    /// `git cat-file --batch` answers an absent object with the two-word line
+    /// `<sha> missing` and nothing after it, so the reader has to report that
+    /// object as missing and go straight on to the next header.
+    #[test]
+    fn a_missing_object_is_reported_as_missing_and_the_stream_stays_aligned() {
+        let missing = Oid::from_bytes(&[1; 20]).expect("20 bytes");
+        let present = Oid::from_bytes(&[2; 20]).expect("20 bytes");
+        let content = "tree 0000000000000000000000000000000000000000\n\
+                       author Dev <dev@example.com> 1700000000 +0000\n\
+                       \n\
+                       The subject\n";
+        let stream = format!(
+            "{missing} missing\n{present} commit {}\n{content}\n",
+            content.len()
+        );
+        let mut stdout = smol::io::BufReader::new(stream.as_bytes());
+
+        smol::block_on(async {
+            let error = read_single_commit_response(&mut stdout, &missing)
+                .await
+                .expect_err("a missing object has no commit data");
+            assert_eq!(
+                error.downcast_ref::<MissingObject>(),
+                Some(&MissingObject { sha: missing }),
+                "got {error:?}"
+            );
+
+            let commit = read_single_commit_response(&mut stdout, &present)
+                .await
+                .expect("the next response is still read from its own header");
+            assert_eq!(commit.sha, present);
+            assert_eq!(commit.subject.as_ref(), "The subject");
+            assert_eq!(commit.author_email.as_ref(), "dev@example.com");
+        });
+    }
+
+    /// A sha that names a tree or blob still gets its full body back from
+    /// `git cat-file --batch`; the reader must consume it before failing, or the
+    /// next reply in the batch is parsed from the middle of that body.
+    #[test]
+    fn a_non_commit_object_is_rejected_and_the_stream_stays_aligned() {
+        let tree = Oid::from_bytes(&[3; 20]).expect("20 bytes");
+        let blob = Oid::from_bytes(&[4; 20]).expect("20 bytes");
+        let present = Oid::from_bytes(&[5; 20]).expect("20 bytes");
+        let tree_body = "100644 a.txt\0aaaaaaaaaaaaaaaaaaaa";
+        let blob_body = "line one\nline two\n";
+        let content = "tree 0000000000000000000000000000000000000000\n\
+                       author Dev <dev@example.com> 1700000000 +0000\n\
+                       \n\
+                       The subject\n";
+        let stream = format!(
+            "{tree} tree {}\n{tree_body}\n{blob} blob {}\n{blob_body}\n{present} commit {}\n{content}\n",
+            tree_body.len(),
+            blob_body.len(),
+            content.len()
+        );
+        let mut stdout = smol::io::BufReader::new(stream.as_bytes());
+
+        smol::block_on(async {
+            let error = read_single_commit_response(&mut stdout, &tree)
+                .await
+                .expect_err("a tree has no commit data");
+            assert!(
+                error
+                    .to_string()
+                    .contains("expected commit object, got tree"),
+                "got {error:?}"
+            );
+
+            let error = read_single_commit_response(&mut stdout, &blob)
+                .await
+                .expect_err("a blob has no commit data");
+            assert!(
+                error
+                    .to_string()
+                    .contains("expected commit object, got blob"),
+                "got {error:?}"
+            );
+
+            let commit = read_single_commit_response(&mut stdout, &present)
+                .await
+                .expect("the commit after them is still read from its own header");
+            assert_eq!(commit.sha, present);
+            assert_eq!(commit.subject.as_ref(), "The subject");
+        });
+    }
+
+    #[test]
+    fn a_command_run_survives_the_trip_through_the_protocol_fields() {
+        let output = RemoteCommandOutput {
+            stdout: "out".into(),
+            stderr: "err".into(),
+            exit_status: Some(0),
+            duration: Some(Duration::from_millis(1_800)),
+        };
+
+        let (exit_status, duration_ms) = output.run_to_proto();
+        let rebuilt = RemoteCommandOutput::from_proto(
+            output.stdout.clone(),
+            output.stderr.clone(),
+            exit_status,
+            duration_ms,
+        );
+
+        assert_eq!(rebuilt, output);
+    }
+
+    #[test]
+    fn a_response_from_an_older_peer_carries_no_run_details() {
+        let output = RemoteCommandOutput::from_proto("out".into(), "err".into(), None, None);
+
+        assert_eq!(output.exit_status, None);
+        assert_eq!(output.duration, None);
+        assert_eq!(output.run_to_proto(), (None, None));
+    }
+
+    #[test]
+    fn an_endless_duration_saturates_instead_of_wrapping() {
+        let output = RemoteCommandOutput {
+            duration: Some(Duration::MAX),
+            ..Default::default()
+        };
+
+        assert_eq!(output.run_to_proto().1, Some(u64::MAX));
+    }
 
     /// A tag list is read newest-first, like a release page. Sorting by name
     /// would put v10 before v9 and bury the latest release in the middle.
@@ -5374,6 +5561,16 @@ mod tests {
             Some("refs/heads/prunable-branch".into())
         );
         assert!(!result[2].is_main);
+        assert!(!result[0].is_prunable);
+        assert!(!result[1].is_prunable);
+        assert!(result[2].is_prunable);
+
+        // Newer git appends the reason to the `prunable` line.
+        let input = "worktree /home/user/gone\nHEAD 789aaa\nbranch refs/heads/gone\n\
+                     prunable gitdir file points to non-existent location\n\n";
+        let result = parse_worktrees_from_str(input);
+        assert_eq!(result.len(), 1);
+        assert!(result[0].is_prunable);
 
         // Leading/trailing whitespace on lines should be tolerated
         let input =

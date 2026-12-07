@@ -743,7 +743,7 @@ impl Render for RunContainer {
                 .into_any_element(),
             Preview::Command(line) => Label::new(line.clone())
                 .size(LabelSize::Small)
-                .buffer_font(cx)
+                .data_font(cx)
                 .into_any_element(),
             Preview::Refused(detail) => error_line(detail.clone()).into_any_element(),
         };

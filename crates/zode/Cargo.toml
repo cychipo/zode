@@ -2,7 +2,7 @@
 description = "A privacy-first fork of the Zed code editor, with auth, cloud, AI and telemetry removed."
 edition.workspace = true
 name = "zode"
-version = "0.1.11"
+version = "0.2.0"
 publish.workspace = true
 license = "GPL-3.0-or-later"
 authors = ["Zode contributors"]
@@ -159,7 +159,6 @@ terminal_view.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
 theme_extension.workspace = true
-theme_selector.workspace = true
 time.workspace = true
 title_bar.workspace = true
 ztracing.workspace = true

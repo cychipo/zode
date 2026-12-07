@@ -4,9 +4,10 @@ use gpui::{
     App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, PathPromptOptions,
     PromptLevel, Subscription, WeakEntity, Window,
 };
+use ui::design_metrics::dialog;
 use ui::{
-    CommonAnimationExt, ListItem, ListSeparator, Modal, ModalFooter, ModalHeader, Section, Tooltip,
-    prelude::*,
+    CommonAnimationExt, ListItem, ListSeparator, Modal, ModalFooter, ModalHeader, Section,
+    Severity, Tooltip, dialog_banner, prelude::*,
 };
 use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt as _;
@@ -154,7 +155,7 @@ impl VaultModal {
             async move |_this, cx| {
                 unlock.await;
                 _ = session.update(cx, |session, cx| {
-                    if session.is_unlocked() {
+                    if session.is_unlocked(cx) {
                         session.load_vault(cx);
                     }
                 });
@@ -594,7 +595,7 @@ impl Render for VaultModal {
         let read_only = shows_read_only_banner(plan);
         let grandfathered = grandfather_note(plan);
         let session = self.session.read(cx);
-        let unlocked = session.is_unlocked();
+        let unlocked = session.is_unlocked(cx);
         let working = matches!(session.status(), EnvStatus::Working);
         let plan_limited = matches!(session.status(), EnvStatus::PlanLimited(_));
         let manifest = session.manifest();
@@ -895,7 +896,7 @@ impl Render for VaultModal {
             .track_focus(&self.focus_handle)
             .elevation_3(cx)
             .occlude()
-            .w(rems(40.))
+            .w(rems_from_px(dialog::OTHER_ZODES_WIDTH))
             .max_h(rems(40.))
             .debug_selector(|| "env-vault-modal".into())
             .on_action(cx.listener(|this, _: &menu::Cancel, _window, cx| {
@@ -994,53 +995,65 @@ impl Render for VaultModal {
                                     )
                                 })
                                 .when_some(status, |this, (message, color)| {
-                                    this.child(ListSeparator).child(
-                                        h_flex()
-                                            .w_full()
-                                            .p_2()
-                                            .gap_1p5()
-                                            .items_center()
-                                            .when(working, |this| {
-                                                this.child(
-                                                    Icon::new(IconName::LoadCircle)
-                                                        .size(IconSize::Small)
-                                                        .color(Color::Muted)
-                                                        .with_rotate_animation(2),
-                                                )
-                                            })
-                                            .when(!working && color != Color::Muted, |this| {
-                                                this.child(
-                                                    Icon::new(if color == Color::Error {
-                                                        IconName::XCircle
-                                                    } else {
-                                                        IconName::Warning
-                                                    })
-                                                    .size(IconSize::XSmall)
-                                                    .color(color),
-                                                )
-                                            })
-                                            .child(
-                                                Label::new(message)
-                                                    .size(LabelSize::Small)
-                                                    .color(color),
+                                    let severity = match color {
+                                        Color::Error => Some(Severity::Error),
+                                        Color::Muted => None,
+                                        _ => Some(Severity::Warning),
+                                    }
+                                    .filter(|_| !working);
+                                    let content = h_flex()
+                                        .w_full()
+                                        .gap_1p5()
+                                        .items_center()
+                                        .when(working, |this| {
+                                            this.child(
+                                                Icon::new(IconName::LoadCircle)
+                                                    .size(IconSize::Small)
+                                                    .color(Color::Muted)
+                                                    .with_rotate_animation(2),
                                             )
-                                            .when(plan_limited, |this| {
-                                                this.child(div().flex_1())
-                                                    .child(upgrade_button("env-vault-upgrade"))
-                                                    .child(
-                                                        Button::new(
-                                                            "env-vault-manage-plan",
-                                                            "Manage Plan\u{2026}",
-                                                        )
-                                                        .tooltip(Tooltip::text(
-                                                            "Opens your billing page in your browser",
-                                                        ))
-                                                        .on_click(|_, _window, cx| {
-                                                            cx.open_url(
-                                                                &zode_account::billing_url(),
-                                                            )
-                                                        }),
+                                        })
+                                        .when_some(severity, |this, severity| {
+                                            this.child(
+                                                Icon::new(if severity == Severity::Error {
+                                                    IconName::XCircle
+                                                } else {
+                                                    IconName::Warning
+                                                })
+                                                .size(IconSize::XSmall)
+                                                .color(color),
+                                            )
+                                        })
+                                        .child(
+                                            Label::new(message).size(LabelSize::Small).color(color),
+                                        )
+                                        .when(plan_limited, |this| {
+                                            this.child(div().flex_1())
+                                                .child(upgrade_button("env-vault-upgrade"))
+                                                .child(
+                                                    Button::new(
+                                                        "env-vault-manage-plan",
+                                                        "Manage Plan\u{2026}",
                                                     )
+                                                    .tooltip(Tooltip::text(
+                                                        "Opens your billing page in your browser",
+                                                    ))
+                                                    .on_click(|_, _window, cx| {
+                                                        cx.open_url(&zode_account::billing_url())
+                                                    }),
+                                                )
+                                        });
+                                    this.child(ListSeparator).child(
+                                        v_flex()
+                                            .w_full()
+                                            .px(px(dialog::MODAL_BODY_X))
+                                            .py_2()
+                                            .child(match severity {
+                                                Some(severity) => dialog_banner(severity, cx)
+                                                    .items_center()
+                                                    .child(content)
+                                                    .into_any_element(),
+                                                None => content.into_any_element(),
                                             }),
                                     )
                                 }),
@@ -1073,7 +1086,9 @@ impl Render for VaultModal {
                             )
                             .end_slot(
                                 h_flex().gap_1().child(
-                                    Button::new("env-vault-close", "Close").on_click(
+                                    Button::new("env-vault-close", "Close")
+                                        .style(ButtonStyle::Filled)
+                                        .on_click(
                                         cx.listener(|_this, _, _window, cx| cx.emit(DismissEvent)),
                                     ),
                                 ),
@@ -1297,8 +1312,16 @@ mod tests {
 
     /// A window of lists is the medium tier of modal widths.
     #[gpui::test]
-    fn the_window_is_the_medium_width(cx: &mut TestAppContext) {
+    fn the_window_is_530_wide(cx: &mut TestAppContext) {
         init_theme(cx);
+        cx.update(|cx| {
+            use gpui::UpdateGlobal as _;
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(settings::FontSize(16.));
+                });
+            });
+        });
         let session = session(Some(populated()), cx);
         let (_modal, cx) = cx.add_window_view(|window, cx| {
             VaultModal::new(session, WeakEntity::new_invalid(), window, cx)
@@ -1310,8 +1333,7 @@ mod tests {
         let bounds = cx
             .debug_bounds("env-vault-modal")
             .expect("the modal must be drawn");
-        let medium = cx.update(|window, _| rems(40.).to_pixels(window.rem_size()));
-        assert_eq!(bounds.size.width, medium);
+        assert_eq!(bounds.size.width, gpui::px(530.));
     }
 
     /// The Add button's enabled state is read from the name field when the
@@ -1374,7 +1396,7 @@ mod tests {
 
         modal.update(cx, |modal, cx| {
             assert!(
-                !modal.session.read(cx).is_unlocked(),
+                !modal.session.read(cx).is_unlocked(cx),
                 "the fixture account has no env key, which is the case under test",
             );
         });

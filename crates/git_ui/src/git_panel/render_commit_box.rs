@@ -31,7 +31,13 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         self.active_repository.as_ref()?;
-        let panel_editor_style = panel_editor_style(true, window, cx);
+        let focused = self
+            .commit_editor
+            .focus_handle(cx)
+            .contains_focused(window, cx);
+        let field = FieldColors::resolve(focused, cx);
+        let mut panel_editor_style = panel_editor_style(true, window, cx);
+        panel_editor_style.background = field.background;
         let expand_tooltip_focus_handle = self.commit_editor.focus_handle(cx);
 
         Some(
@@ -39,51 +45,75 @@ impl GitPanel {
                 .w_full()
                 .flex_none()
                 .child(
-                    panel_editor_container(window, cx)
-                        .id("commit-editor-container")
-                        .relative()
-                        .cursor_text()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            window.focus(&this.commit_editor.focus_handle(cx), cx);
-                        }))
+                    v_flex()
+                        .w_full()
+                        .gap(px(commit_box::GAP))
+                        .p(px(commit_box::PADDING_X))
                         .child(
                             div()
-                                // Room for the expand button parked in the top right corner.
-                                .pr_5()
-                                .on_action(|&zode_actions::editor::MoveUp, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .on_action(|&zode_actions::editor::MoveDown, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .child(EditorElement::new(&self.commit_editor, panel_editor_style)),
-                        )
-                        .child(
-                            h_flex()
-                                .absolute()
-                                .top_1()
-                                .right_1()
-                                .opacity(0.5)
-                                .hover(|this| this.opacity(1.0))
+                                .id("commit-editor-container")
+                                .debug_selector(|| "commit-editor-container".into())
+                                .relative()
+                                .w_full()
+                                .min_h(px(commit_box::EDITOR_MIN_HEIGHT))
+                                .px(px(commit_box::PADDING_X))
+                                .py_2()
+                                .rounded(px(commit_box::RADIUS))
+                                .border_1()
+                                .border_color(field.border)
+                                .bg(field.background)
+                                .shadow(field.ring_shadow())
+                                .cursor_text()
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    window.focus(&this.commit_editor.focus_handle(cx), cx);
+                                }))
                                 .child(
-                                    panel_icon_button("expand-commit-editor", IconName::Maximize)
-                                        .icon_size(IconSize::Small)
-                                        .tooltip(move |_window, cx| {
-                                            Tooltip::for_action_in(
-                                                "Open Commit Modal",
-                                                &git::ExpandCommitEditor,
-                                                &expand_tooltip_focus_handle,
-                                                cx,
-                                            )
+                                    div()
+                                        // Room for the expand button parked in the top right corner.
+                                        .pr_5()
+                                        .on_action(|&zode_actions::editor::MoveUp, _, cx| {
+                                            cx.stop_propagation();
                                         })
-                                        .on_click(cx.listener({
-                                            move |_, _, window, cx| {
-                                                window.dispatch_action(
-                                                    git::ExpandCommitEditor.boxed_clone(),
+                                        .on_action(|&zode_actions::editor::MoveDown, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .child(EditorElement::new(
+                                            &self.commit_editor,
+                                            panel_editor_style,
+                                        )),
+                                )
+                                .child(
+                                    h_flex()
+                                        .absolute()
+                                        .top_1()
+                                        .right_1()
+                                        .opacity(0.5)
+                                        .hover(|this| this.opacity(1.0))
+                                        .child(
+                                            panel_icon_button(
+                                                "expand-commit-editor",
+                                                IconName::Maximize,
+                                            )
+                                            .icon_size(IconSize::Small)
+                                            .tooltip(move |_window, cx| {
+                                                Tooltip::for_action_in(
+                                                    "Open Commit Modal",
+                                                    &git::ExpandCommitEditor,
+                                                    &expand_tooltip_focus_handle,
                                                     cx,
                                                 )
-                                            }
-                                        })),
+                                            })
+                                            .on_click(
+                                                cx.listener({
+                                                    move |_, _, window, cx| {
+                                                        window.dispatch_action(
+                                                            git::ExpandCommitEditor.boxed_clone(),
+                                                            cx,
+                                                        )
+                                                    }
+                                                }),
+                                            ),
+                                        ),
                                 ),
                         )
                         .child(self.render_commit_button(cx)),
@@ -124,7 +154,7 @@ impl GitPanel {
                     .line_clamp(1)
                     .hover(|s| s.bg(cx.theme().colors().element_hover))
                     .child(
-                        Label::new(commit.subject.clone())
+                        Label::new(format!("Last: {}", commit.subject))
                             .size(LabelSize::Small)
                             .color(Color::Muted)
                             .truncate(),
@@ -182,66 +212,81 @@ impl GitPanel {
                     *hovered && !this.has_staged_changes() && !this.has_unstaged_conflicts();
                 cx.notify()
             }))
-            .child(SplitButton::new(
-                ButtonLike::new_rounded_left(ElementId::Name(
-                    format!("split-button-left-{}", title).into(),
-                ))
-                .style(ButtonStyle::Tinted(ui::TintColor::Accent))
-                .full_width()
-                .size(ButtonSize::Default)
-                .child(
-                    Label::new(title)
-                        .size(LabelSize::Small)
-                        .color(label_color)
-                        .mr_0p5(),
-                )
-                .on_click({
-                    let git_panel = cx.weak_entity();
-                    move |_, window, cx| {
-                        telemetry::event!("Git Committed", source = "Git Panel");
-                        git_panel
-                            .update(cx, |git_panel, cx| {
-                                git_panel.commit_changes(
-                                    CommitOptions {
-                                        amend,
-                                        signoff,
-                                        allow_empty: false,
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            })
-                            .ok();
-                    }
-                })
-                .disabled(!can_commit || self.modal_open)
-                .tooltip({
-                    let handle = commit_tooltip_focus_handle.clone();
-                    move |_window, cx| {
-                        if can_commit {
-                            Tooltip::with_meta_in(
-                                tooltip,
-                                Some(if amend { &git::Amend } else { &git::Commit }),
-                                format!(
-                                    "git commit{}{}",
-                                    if amend { " --amend" } else { "" },
-                                    if signoff { " --signoff" } else { "" }
-                                ),
-                                &handle.clone(),
-                                cx,
+            .child(
+                h_flex()
+                    .id("commit-button-group")
+                    .debug_selector(|| "commit-button-group".into())
+                    .w_full()
+                    .rounded(px(commit_box::RADIUS))
+                    .shadow(button_lift_shadows(cx))
+                    .child(
+                        div().flex_grow().child(
+                            ButtonLike::new_rounded_left(ElementId::Name(
+                                format!("split-button-left-{}", title).into(),
+                            ))
+                            .style(ButtonStyle::Brand)
+                            .full_width()
+                            .size(ButtonSize::Large)
+                            .child(
+                                Label::new(title)
+                                    .size(LabelSize::Small)
+                                    .weight(FontWeight::SEMIBOLD)
+                                    .color(label_color),
                             )
-                        } else {
-                            Tooltip::simple(tooltip, cx)
-                        }
-                    }
-                }),
-                self.render_git_commit_menu(
-                    ElementId::Name(format!("split-button-right-{}", title).into()),
-                    Some(commit_tooltip_focus_handle),
-                    cx,
-                )
-                .into_any_element(),
-            ))
+                            .on_click({
+                                let git_panel = cx.weak_entity();
+                                move |_, window, cx| {
+                                    telemetry::event!("Git Committed", source = "Git Panel");
+                                    git_panel
+                                        .update(cx, |git_panel, cx| {
+                                            git_panel.commit_changes(
+                                                CommitOptions {
+                                                    amend,
+                                                    signoff,
+                                                    allow_empty: false,
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                        })
+                                        .ok();
+                                }
+                            })
+                            .disabled(!can_commit || self.modal_open)
+                            .tooltip({
+                                let handle = commit_tooltip_focus_handle.clone();
+                                move |_window, cx| {
+                                    if can_commit {
+                                        Tooltip::with_meta_in(
+                                            tooltip,
+                                            Some(if amend { &git::Amend } else { &git::Commit }),
+                                            format!(
+                                                "git commit{}{}",
+                                                if amend { " --amend" } else { "" },
+                                                if signoff { " --signoff" } else { "" }
+                                            ),
+                                            &handle.clone(),
+                                            cx,
+                                        )
+                                    } else {
+                                        Tooltip::simple(tooltip, cx)
+                                    }
+                                }
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .h(ButtonSize::Large.rems())
+                            .w_px()
+                            .bg(cx.theme().colors().border_focused),
+                    )
+                    .child(self.render_git_commit_menu(
+                        ElementId::Name(format!("split-button-right-{}", title).into()),
+                        Some(commit_tooltip_focus_handle),
+                        cx,
+                    )),
+            )
     }
 
     fn render_pending_amend(&self, cx: &mut Context<Self>) -> impl IntoElement {

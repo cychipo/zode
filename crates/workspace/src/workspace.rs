@@ -132,7 +132,7 @@ use sqlez::{
     statement::Statement,
 };
 use status_bar::StatusBar;
-pub use status_bar::StatusItemView;
+pub use status_bar::{StatusItemView, status_bar_button};
 pub use status_bar_toggles::{StatusBarItemBuilder, StatusBarItemSpec, StatusBarSide};
 use std::{
     any::TypeId,
@@ -8248,15 +8248,32 @@ impl Workspace {
             leader_border_for_pane(follower_states, &pane, window, cx)
         });
 
+        let resize_handle = dock.update(cx, |dock, cx| dock.render_resize_handle(cx));
+
         // No surface treatment: with the centre flush, a margin here would be the
         // only seam left and would read as a stray grey channel beside one dock.
+        //
+        // The clip sits on an inner box so the resize handle, a sibling of it,
+        // can straddle the seam without being cut in half -- see
+        // `Dock::render_resize_handle`. The zero minimums stand in for what
+        // `overflow_hidden` used to give this flex item: without them it could
+        // not be narrower than its panel's content.
         let mut container = div()
+            .relative()
             .flex()
             .flex_none()
             .self_stretch()
-            .overflow_hidden()
-            .child(dock.clone())
-            .children(leader_border);
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .flex()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(dock.clone())
+                    .children(leader_border),
+            )
+            .children(resize_handle);
 
         // Apply sizing only when the dock is open. When closed the dock is still
         // included in the element tree so its focus handle remains mounted — without
@@ -15424,6 +15441,204 @@ mod tests {
         }
     }
 
+    /// A modal that draws its own close button.
+    struct ModalWithItsOwnClose(FocusHandle);
+
+    impl EventEmitter<DismissEvent> for ModalWithItsOwnClose {}
+
+    impl Focusable for ModalWithItsOwnClose {
+        fn focus_handle(&self, _cx: &App) -> FocusHandle {
+            self.0.clone()
+        }
+    }
+
+    impl ModalView for ModalWithItsOwnClose {
+        fn has_own_close_button(&self) -> bool {
+            true
+        }
+    }
+
+    impl Render for ModalWithItsOwnClose {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().track_focus(&self.0).size_20()
+        }
+    }
+
+    #[gpui::test]
+    async fn test_a_modal_closes_from_its_close_button(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_modal(window, cx, TestModal::new);
+        });
+        cx.run_until_parked();
+        let close = cx
+            .debug_bounds("modal-close-button")
+            .expect("a modal without a close button of its own gets one");
+        cx.simulate_click(close.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                workspace.active_modal::<TestModal>(cx).is_none(),
+                "the close button closes the modal"
+            );
+        });
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_modal(window, cx, |_, cx| ModalWithItsOwnClose(cx.focus_handle()));
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("modal-close-button").is_none(),
+            "a modal with its own close button does not get a second one"
+        );
+    }
+
+    /// A modal whose Escape steps back a screen instead of closing it.
+    struct ModalThatStepsBack {
+        focus_handle: FocusHandle,
+        screens_left: usize,
+        cancels: Rc<RefCell<usize>>,
+    }
+
+    impl EventEmitter<DismissEvent> for ModalThatStepsBack {}
+
+    impl Focusable for ModalThatStepsBack {
+        fn focus_handle(&self, _cx: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl ModalView for ModalThatStepsBack {}
+
+    impl Render for ModalThatStepsBack {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .track_focus(&self.focus_handle)
+                .size_20()
+                .on_action(cx.listener(|this, _: &menu::Cancel, _, cx| {
+                    *this.cancels.borrow_mut() += 1;
+                    if this.screens_left == 0 {
+                        cx.emit(DismissEvent);
+                    } else {
+                        this.screens_left -= 1;
+                    }
+                }))
+        }
+    }
+
+    #[gpui::test]
+    async fn test_modal_close_button_cancels_like_escape(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+
+        let cancels = Rc::new(RefCell::new(0));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let cancels = cancels.clone();
+            workspace.toggle_modal(window, cx, move |_, cx| ModalThatStepsBack {
+                focus_handle: cx.focus_handle(),
+                screens_left: 1,
+                cancels,
+            });
+        });
+        cx.run_until_parked();
+
+        let close = cx
+            .debug_bounds("modal-close-button")
+            .expect("the modal gets a close button");
+        cx.simulate_click(close.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            *cancels.borrow(),
+            1,
+            "the close button runs the modal's Cancel"
+        );
+        let modal = workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<ModalThatStepsBack>(cx)
+            })
+            .expect("the first cancel steps back a screen and keeps the modal open");
+        modal.read_with(cx, |modal, _| assert_eq!(modal.screens_left, 0));
+
+        let stale_id = cx.update(|_, cx| cx.new(|_| ()).entity_id());
+        let stale_target = workspace.update_in(cx, |workspace, window, cx| {
+            workspace
+                .modal_layer
+                .read(cx)
+                .close_button_cancel_target(stale_id, window, cx)
+        });
+        assert!(
+            stale_target.is_none(),
+            "a click meant for another modal does nothing"
+        );
+
+        let close = cx
+            .debug_bounds("modal-close-button")
+            .expect("the modal still has its close button");
+        cx.simulate_click(close.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*cancels.borrow(), 2);
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                workspace.active_modal::<ModalThatStepsBack>(cx).is_none(),
+                "the second cancel closes the modal"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_modal_stays_open_on_click_outside(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        // The modal layer is drawn by `MultiWorkspace`, so a bare `Workspace`
+        // window would never put the backdrop under the click.
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_modal(window, cx, TestModal::new);
+        });
+        cx.run_until_parked();
+
+        cx.simulate_click(point(px(400.), px(500.)), gpui::Modifiers::none());
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                workspace.active_modal::<TestModal>(cx).is_some(),
+                "clicking the empty area around a modal must not close it"
+            );
+        });
+
+        let modal = workspace
+            .read_with(cx, |workspace, cx| workspace.active_modal::<TestModal>(cx))
+            .expect("modal is open");
+        modal.update(cx, |_, cx| cx.emit(DismissEvent));
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                workspace.active_modal::<TestModal>(cx).is_none(),
+                "a modal still closes when it dismisses itself"
+            );
+        });
+    }
+
     /// Bringing a panel up joins whatever is already there instead of putting
     /// it away, and taking one down leaves the rest standing.
     ///
@@ -18472,7 +18687,7 @@ mod tests {
         workspace.update_in(cx, |_workspace, _window, cx| {
             *SystemAppearance::global_mut(cx) = SystemAppearance(theme::Appearance::Light);
             settings::update_settings_file(settings_fs.clone(), cx, |settings, _cx| {
-                settings.theme.theme = Some(ThemeSelection::Static(ThemeName("One Light".into())));
+                settings.theme.theme = Some(ThemeSelection::Static(ThemeName("Zode Light".into())));
             });
         });
         cx.executor().advance_clock(Duration::from_millis(200));
@@ -18481,18 +18696,18 @@ mod tests {
         // Confirm the initial persisted settings contain the static theme
         // we just wrote before any toggling happens.
         let settings_text = SettingsStore::load_settings(&settings_fs).await.unwrap();
-        assert!(settings_text.contains(r#""theme": "One Light""#));
+        assert!(settings_text.contains(r#""theme": "Zode Light""#));
 
-        // Toggle once. This should migrate the persisted theme settings
-        // into light/dark slots and enable system mode.
+        // Toggle once. A static theme has no mode to flip, so the toggle moves
+        // to the opposite of the light appearance the test runs in and fills
+        // both slots with the Zode themes.
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.toggle_theme_mode(&ToggleMode, window, cx);
         });
         cx.executor().advance_clock(Duration::from_millis(200));
         cx.run_until_parked();
 
-        // 1. Static -> Dynamic
-        // this assertion checks theme changed from static to dynamic.
+        // 1. Static -> Dynamic, already in the opposite mode.
         let settings_text = SettingsStore::load_settings(&settings_fs).await.unwrap();
         let parsed: serde_json::Value = settings::parse_json_with_comments(&settings_text).unwrap();
         assert_eq!(
@@ -18500,13 +18715,13 @@ mod tests {
             // The migration fills both slots from the configured defaults, so
             // read them from the constants rather than pinning theme names here.
             serde_json::json!({
-                "mode": "system",
+                "mode": "dark",
                 "light": settings::DEFAULT_LIGHT_THEME,
                 "dark": settings::DEFAULT_DARK_THEME
             })
         );
 
-        // 2. Toggle again, suppose it will change the mode to light
+        // 2. Toggle again: dark flips back to light.
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.toggle_theme_mode(&ToggleMode, window, cx);
         });

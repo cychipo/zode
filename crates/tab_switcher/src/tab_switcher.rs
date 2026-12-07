@@ -56,7 +56,13 @@ pub struct TabSwitcher {
     init_modifiers: Option<Modifiers>,
 }
 
-impl ModalView for TabSwitcher {}
+impl ModalView for TabSwitcher {
+    /// A switcher that lives only while the modifier is held, with a close
+    /// button on every row and no query row for the modal one to float over.
+    fn has_own_close_button(&self) -> bool {
+        true
+    }
+}
 
 pub fn init(cx: &mut App) {
     cx.observe_new(TabSwitcher::register).detach();

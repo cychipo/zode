@@ -4,11 +4,12 @@ use serde_json::Value;
 
 use crate::error::{GithubResult, unexpected};
 use crate::graphql::{bool_at, nodes, number_at, optional_string_at, string_at};
+use crate::graphql_projects::parse_labels;
 use crate::model::{PullRequest, PullRequestState};
 use crate::pull_requests::{
-    ChangedFile, CheckState, ChecksState, FileChange, HeadBranch, MergeSettings, MergeStateStatus,
-    Mergeable, PullRequestCheck, PullRequestDetails, PullRequestReview, ReviewDecision,
-    ReviewState,
+    ChangedFile, CheckState, ChecksState, FileChange, HeadBranch, LinkedIssue, MergeSettings,
+    MergeStateStatus, Mergeable, PullRequestCheck, PullRequestCommit, PullRequestDetails,
+    PullRequestReview, ReviewDecision, ReviewState,
 };
 
 fn enum_at<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
@@ -96,6 +97,7 @@ pub(crate) fn parse_pull_request_details(repository: &Value) -> GithubResult<Pul
     let contexts =
         present(node, "statusCheckRollup").and_then(|rollup| present(rollup, "contexts"));
     let files = present(node, "files");
+    let commits = present(node, "commits");
     Ok(PullRequestDetails {
         body: optional_string_at(node, "body").unwrap_or_default(),
         mergeable,
@@ -135,7 +137,44 @@ pub(crate) fn parse_pull_request_details(repository: &Value) -> GithubResult<Pul
             default_branch: present(repository, "defaultBranchRef")
                 .and_then(|branch| optional_string_at(branch, "name")),
         },
+        created_at: optional_string_at(node, "createdAt"),
+        author_avatar_url: present(node, "author")
+            .and_then(|author| optional_string_at(author, "avatarUrl")),
+        commits_total: commits
+            .and_then(|commits| commits.get("totalCount"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        commits: commits
+            .map(|commits| nodes(commits).filter_map(parse_commit).collect())
+            .unwrap_or_default(),
+        labels: parse_labels(node),
+        linked_issues: present(node, "closingIssuesReferences")
+            .map(|issues| nodes(issues).filter_map(parse_linked_issue).collect())
+            .unwrap_or_default(),
         pull_request,
+    })
+}
+
+fn parse_commit(node: &Value) -> Option<PullRequestCommit> {
+    let commit = present(node, "commit")?;
+    let author = present(commit, "author");
+    Some(PullRequestCommit {
+        oid: optional_string_at(commit, "oid")?,
+        message_headline: optional_string_at(commit, "messageHeadline").unwrap_or_default(),
+        authored_date: optional_string_at(commit, "authoredDate"),
+        author: author
+            .and_then(|author| present(author, "user"))
+            .and_then(|user| optional_string_at(user, "login"))
+            .or_else(|| author.and_then(|author| optional_string_at(author, "name"))),
+    })
+}
+
+fn parse_linked_issue(node: &Value) -> Option<LinkedIssue> {
+    Some(LinkedIssue {
+        number: node.get("number").and_then(Value::as_u64)?,
+        title: optional_string_at(node, "title").unwrap_or_default(),
+        repository: present(node, "repository")
+            .and_then(|repository| optional_string_at(repository, "nameWithOwner"))?,
     })
 }
 
@@ -171,6 +210,8 @@ fn parse_check(node: &Value) -> Option<PullRequestCheck> {
                 name: optional_string_at(node, "name")?,
                 state,
                 url: optional_string_at(node, "detailsUrl"),
+                started_at: optional_string_at(node, "startedAt"),
+                completed_at: optional_string_at(node, "completedAt"),
             })
         }
         "StatusContext" => {
@@ -183,6 +224,8 @@ fn parse_check(node: &Value) -> Option<PullRequestCheck> {
                 name: optional_string_at(node, "context")?,
                 state,
                 url: optional_string_at(node, "targetUrl"),
+                started_at: None,
+                completed_at: None,
             })
         }
         _ => None,

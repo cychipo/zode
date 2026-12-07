@@ -2,16 +2,19 @@
 //!
 //! The backend answers one sample at a time (`docker stats --no-stream`), so
 //! the "live" part is this module polling it. The polling is the part that has
-//! to be right: it runs only while the tab is on screen, it is owned by the
-//! open row so closing the row drops it, and what it remembers is a ring of
-//! [`STATS_HISTORY`] samples -- the panel is left open all day.
+//! to be right: it runs only while the tab is on screen, and it is owned by the
+//! open row so closing the row drops it. Only the last answer is kept -- the
+//! panel is left open all day.
 
-use std::collections::VecDeque;
 use std::time::Duration;
 
 use container::{ContainerError, Resource, ResourceKind, Stats};
-use gpui::{AnyElement, Task};
-use ui::prelude::*;
+use gpui::{AbsoluteLength, AnyElement, Entity, Pixels, ScrollHandle, Task};
+use ui::design_metrics::container as metrics;
+use ui::{
+    ColumnWidthConfig, ResizableColumnsState, Table, TableInteractionState, TableResizeBehavior,
+    WithScrollbar, prelude::*,
+};
 
 use crate::container_panel::ContainerPanel;
 use crate::detail_tabs::DetailTab;
@@ -29,33 +32,15 @@ pub(crate) const STATS_BACKOFF_INTERVAL: Duration = Duration::from_secs(10);
 /// [`STATS_BACKOFF_INTERVAL`]. One good answer ends it.
 const STATS_FAILURES_BEFORE_BACKOFF: usize = 3;
 
-/// How many samples the sparklines remember: two minutes at [`STATS_INTERVAL`].
-pub(crate) const STATS_HISTORY: usize = 60;
-
 /// A compose project's member containers change rarely, so they are looked up
 /// again only every this many samples rather than with every one.
 const MEMBER_REFRESH_TICKS: usize = 15;
 
-/// What one sample contributes to a sparkline.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Sample {
-    pub(crate) cpu: Option<f64>,
-    pub(crate) memory: Option<u64>,
-}
-
-impl From<&Stats> for Sample {
-    fn from(stats: &Stats) -> Self {
-        Self {
-            cpu: stats.cpu_percent,
-            memory: stats.memory_used,
-        }
-    }
-}
+/// Widths the compose project table starts with: container, CPU, memory, share.
+const PROJECT_TABLE_WIDTHS: [f32; 4] = [260., 110., 200., 90.];
 
 #[derive(Default)]
 pub(crate) struct StatsState {
-    /// Oldest first, never longer than [`STATS_HISTORY`].
-    pub(crate) history: VecDeque<Sample>,
     /// The last answer: one entry for a container or pod, one per member for a
     /// compose project.
     pub(crate) latest: Vec<Stats>,
@@ -75,14 +60,24 @@ pub(crate) struct StatsState {
     /// tick that finds it still clear means nothing drew the tab for a whole
     /// interval -- the pane is hidden or the window is gone -- and the loop ends.
     rendered: bool,
+    /// How many CPUs the engine has, asked once per row: a container's CPU
+    /// percentage is of one CPU, so the bar is read against all of them.
+    cpu_count: Option<u32>,
+    /// Set once the answer is stored. Leaving the tab drops the polling task,
+    /// and a question that was still waiting is asked again on return.
+    cpu_count_asked: bool,
+    /// Cards across, from the width the last frame measured. `None` until then.
+    columns: Option<u16>,
+    scroll: ScrollHandle,
+    /// The compose project table's column widths and its scroll, made on first
+    /// draw.
+    table: Option<(Entity<ResizableColumnsState>, Entity<TableInteractionState>)>,
 }
 
 impl StatsState {
-    pub(crate) fn push_sample(&mut self, sample: Sample) {
-        if self.history.len() == STATS_HISTORY {
-            self.history.pop_front();
-        }
-        self.history.push_back(sample);
+    #[cfg(test)]
+    pub(crate) fn cpu_count(&self) -> Option<u32> {
+        self.cpu_count
     }
 
     pub(crate) fn stop_polling(&mut self) {
@@ -124,7 +119,22 @@ impl ContainerPanel {
         }
         detail.stats.rendered = true;
         let resource = detail.resource.clone();
+        let ask_cpu_count =
+            resource.kind != ResourceKind::ComposeProject && !detail.stats.cpu_count_asked;
         detail.stats.poll = Some(cx.spawn(async move |this, cx| {
+            if ask_cpu_count {
+                let count = backend.cpu_count().await;
+                let stored = this.update(cx, |this, cx| {
+                    if let Some(detail) = this.detail.as_mut() {
+                        detail.stats.cpu_count = count;
+                        detail.stats.cpu_count_asked = true;
+                        cx.notify();
+                    }
+                });
+                if stored.is_err() {
+                    return;
+                }
+            }
             let mut members: Vec<String> = Vec::new();
             let mut tick = 0usize;
             loop {
@@ -173,7 +183,6 @@ impl ContainerPanel {
     ) -> Option<Duration> {
         let detail = self.detail.as_mut()?;
         let single = detail.resource.kind != ResourceKind::ComposeProject;
-        let id = detail.resource.id.clone();
         let state = &mut detail.stats;
         let mut keep_going = true;
         match outcome {
@@ -181,16 +190,7 @@ impl ContainerPanel {
                 state.answered = true;
                 state.stale = None;
                 state.failures = 0;
-                if single {
-                    // An absent id is a gap, not a zero: a stopped container has
-                    // no usage, and a flat line at zero would claim it does.
-                    let sample = all
-                        .iter()
-                        .find(|stats| stats.id == id)
-                        .map(Sample::from)
-                        .unwrap_or_default();
-                    state.push_sample(sample);
-                } else {
+                if !single {
                     all.sort_by(|left, right| left.name.cmp(&right.name));
                 }
                 state.latest = all;
@@ -215,20 +215,31 @@ impl ContainerPanel {
         wait
     }
 
-    /// The Stats tab: numbers and sparklines for one row, or a table for a
-    /// compose project's containers.
-    pub(crate) fn render_stats(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The Stats tab: a grid of cards for one row, or a table for a compose
+    /// project's containers.
+    pub(crate) fn render_stats(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         // Marked before anything else: the loop reads this to know the tab is on
         // screen, and starts it again if it had stopped while hidden.
         if let Some(detail) = self.detail.as_mut() {
             detail.stats.rendered = true;
         }
         self.ensure_stats_polling(cx);
+        let compose = self
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.resource.kind == ResourceKind::ComposeProject);
+        if compose {
+            self.ensure_project_table(cx);
+        }
+        let panel = cx.weak_entity();
         let Some(detail) = self.detail.as_ref() else {
             return div().into_any_element();
         };
         let state = &detail.stats;
-        let resource = &detail.resource;
 
         let body = if state.unavailable {
             crate::render::note(
@@ -237,25 +248,58 @@ impl ContainerPanel {
             )
         } else if !state.answered {
             crate::render::note(None, "Waiting for the first sample\u{2026}")
-        } else if resource.kind == ResourceKind::ComposeProject {
-            render_project_table(state, cx)
+        } else if compose {
+            render_project_table(state)
         } else if state.latest.is_empty() {
             crate::render::note(
                 Some(IconName::Server),
                 "No sample for it -- metrics exist only while it is running.",
             )
         } else {
-            render_single(state, cx)
+            render_single(state, panel, window, cx)
         };
 
         v_flex()
             .id("container-stats")
             .debug_selector(|| "container-stats".into())
             .size_full()
-            .overflow_y_scroll()
             .children(state.stale.as_ref().map(|reason| stale_banner(reason, cx)))
-            .child(body)
+            .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
+    }
+
+    fn ensure_project_table(&mut self, cx: &mut Context<Self>) {
+        let Some(detail) = self.detail.as_mut() else {
+            return;
+        };
+        if detail.stats.table.is_some() {
+            return;
+        }
+        let widths = cx.new(|_| {
+            ResizableColumnsState::new(
+                PROJECT_TABLE_WIDTHS.len(),
+                PROJECT_TABLE_WIDTHS
+                    .iter()
+                    .map(|width| AbsoluteLength::Pixels(px(*width)))
+                    .collect(),
+                vec![TableResizeBehavior::MinSize(3.); PROJECT_TABLE_WIDTHS.len()],
+            )
+        });
+        let scroll = cx.new(|cx| TableInteractionState::new(cx));
+        detail.stats.table = Some((widths, scroll));
+    }
+
+    /// Takes the width the cards were drawn in, and redraws only when it moves
+    /// them to a different number of columns.
+    fn note_stats_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        let Some(detail) = self.detail.as_mut() else {
+            return;
+        };
+        let columns = stats_columns(width);
+        if detail.stats.columns != Some(columns) {
+            detail.stats.columns = Some(columns);
+            cx.notify();
+        }
     }
 }
 
@@ -306,132 +350,131 @@ fn stale_banner(reason: &str, cx: &mut Context<ContainerPanel>) -> AnyElement {
         .into_any_element()
 }
 
-fn render_single(state: &StatsState, cx: &mut Context<ContainerPanel>) -> AnyElement {
+fn render_single(
+    state: &StatsState,
+    panel: gpui::WeakEntity<ContainerPanel>,
+    window: &mut Window,
+    cx: &mut Context<ContainerPanel>,
+) -> AnyElement {
     let Some(stats) = state.latest.first() else {
         return div().into_any_element();
     };
-    let cpu_series: Vec<Option<f64>> = state.history.iter().map(|sample| sample.cpu).collect();
-    let memory_series: Vec<Option<f64>> = state
-        .history
-        .iter()
-        .map(|sample| sample.memory.map(|bytes| bytes as f64))
-        .collect();
-    let memory_scale = stats
-        .memory_limit
-        .map(|limit| limit as f64)
-        .unwrap_or_else(|| series_peak(&memory_series));
-    let cpu_scale = series_peak(&cpu_series).max(10.0);
-
-    h_flex()
-        .p_3()
-        .gap_3()
-        .flex_wrap()
-        .items_start()
-        .child(stat_card(
-            "CPU",
-            percent_text(stats.cpu_percent),
-            Some(sparkline("container-stats-cpu", &cpu_series, cpu_scale, cx)),
-            cx,
-        ))
-        .child(stat_card(
-            "Memory",
-            memory_text(stats),
-            Some(sparkline(
-                "container-stats-memory",
-                &memory_series,
-                memory_scale,
-                cx,
-            )),
-            cx,
-        ))
-        .child(stat_card(
-            "Network I/O",
-            format!(
-                "\u{2193} {}   \u{2191} {}",
-                bytes_text(stats.net_rx),
-                bytes_text(stats.net_tx)
-            ),
-            None,
-            cx,
-        ))
-        .child(stat_card(
-            "Block I/O",
-            format!(
-                "read {}   write {}",
-                bytes_text(stats.block_read),
-                bytes_text(stats.block_write)
-            ),
-            None,
-            cx,
-        ))
-        .child(stat_card(
-            "PIDs",
-            stats
-                .pids
-                .map_or_else(|| "\u{2014}".to_string(), |pids| pids.to_string()),
-            None,
-            cx,
-        ))
+    let columns = state.columns.unwrap_or(3);
+    div()
+        .size_full()
+        .child(
+            div()
+                .id("container-stats-cards")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&state.scroll)
+                .child(
+                    div()
+                        .relative()
+                        .grid()
+                        .grid_cols(columns)
+                        .gap(px(14.))
+                        .p(px(20.))
+                        .children(
+                            stat_cards(stats, state.cpu_count)
+                                .into_iter()
+                                .map(|card| stat_card(card, cx)),
+                        )
+                        // The column count depends on the width the grid gets,
+                        // which only a drawn element knows.
+                        .child(
+                            gpui::canvas(
+                                move |bounds: gpui::Bounds<Pixels>, _window, cx: &mut App| {
+                                    let width = bounds.size.width;
+                                    // Deferred: this runs inside the prepaint of
+                                    // the very view it would update.
+                                    cx.defer(move |cx| {
+                                        if let Err(error) = panel.update(cx, |panel, cx| {
+                                            panel.note_stats_width(width, cx)
+                                        }) {
+                                            log::debug!(
+                                                "panel closed before the stats were measured: {error}"
+                                            );
+                                        }
+                                    });
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        ),
+                ),
+        )
+        .vertical_scrollbar_for(&state.scroll, window, cx)
         .into_any_element()
 }
 
-fn stat_card(
-    title: &'static str,
-    value: String,
-    chart: Option<AnyElement>,
-    cx: &mut Context<ContainerPanel>,
-) -> AnyElement {
+fn stat_card(card: StatCard, cx: &mut Context<ContainerPanel>) -> AnyElement {
+    let colors = cx.theme().colors();
+    let title = card.title;
     v_flex()
         .debug_selector(move || format!("container-stats-card-{title}"))
-        .w(px(240.))
-        .p_2()
-        .gap_1()
-        .rounded_md()
+        .min_w_0()
+        .p(px(metrics::STAT_CARD_PADDING))
+        .gap(px(metrics::STAT_CARD_GAP))
+        .rounded(px(metrics::STAT_CARD_RADIUS))
+        .bg(colors.panel_background)
         .border_1()
-        .border_color(cx.theme().colors().border)
-        .child(Label::new(title).size(LabelSize::Small).color(Color::Muted))
-        .child(Label::new(value))
-        .children(chart)
+        .border_color(colors.border)
+        .child(
+            Label::new(title.to_uppercase())
+                .size(LabelSize::XSmall)
+                .weight(gpui::FontWeight::SEMIBOLD)
+                .color(Color::Muted)
+                .truncate(),
+        )
+        .child(
+            Label::new(card.value)
+                .size(LabelSize::Custom(rems_from_px(metrics::STAT_VALUE_SIZE)))
+                .data_font(cx)
+                .weight(gpui::FontWeight::SEMIBOLD)
+                .truncate(),
+        )
+        .child(
+            Label::new(card.detail)
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .truncate(),
+        )
+        .when_some(card.bar, |card, fraction| {
+            card.child(usage_bar(fraction, cx))
+        })
         .into_any_element()
 }
 
-/// Bars, newest on the right. A missing sample leaves a gap rather than a bar.
-fn sparkline(
-    id: &'static str,
-    series: &[Option<f64>],
-    scale: f64,
-    cx: &mut Context<ContainerPanel>,
-) -> AnyElement {
-    const HEIGHT: f32 = 32.0;
-    let colour = cx.theme().colors().text_accent;
-    h_flex()
-        .debug_selector(move || id.to_string())
+fn usage_bar(fraction: f32, cx: &mut Context<ContainerPanel>) -> AnyElement {
+    const HEIGHT: f32 = 6.;
+    let colors = cx.theme().colors();
+    div()
         .h(px(HEIGHT))
         .w_full()
-        .gap(px(1.))
-        .items_end()
-        .justify_end()
-        .children(bar_fractions(series, scale).into_iter().map(|fraction| {
-            let bar = div().w(px(3.));
-            match fraction {
-                Some(fraction) => bar
-                    .h(px((HEIGHT * fraction).max(1.0)))
-                    .bg(colour)
-                    .into_any_element(),
-                None => bar.into_any_element(),
-            }
-        }))
+        .rounded(px(HEIGHT / 2.))
+        .bg(colors.element_background)
+        .child(
+            div()
+                .h_full()
+                .w(relative(fraction))
+                .rounded(px(HEIGHT / 2.))
+                .bg(colors.text_muted),
+        )
         .into_any_element()
 }
 
-fn render_project_table(state: &StatsState, cx: &mut Context<ContainerPanel>) -> AnyElement {
+fn render_project_table(state: &StatsState) -> AnyElement {
     if state.latest.is_empty() {
         return crate::render::note(
             Some(IconName::Server),
             "No running containers in this project.",
         );
     }
-    let border = cx.theme().colors().border;
+    let Some((widths, scroll)) = state.table.clone() else {
+        return div().into_any_element();
+    };
     let total_cpu: f64 = state
         .latest
         .iter()
@@ -445,79 +488,53 @@ fn render_project_table(state: &StatsState, cx: &mut Context<ContainerPanel>) ->
 
     let row = |name: String, cpu: String, memory: String, share: String, muted: bool| {
         let colour = if muted { Color::Muted } else { Color::Default };
-        h_flex()
-            .px_3()
-            .py_1()
-            .gap_2()
-            .border_b_1()
-            .border_color(border)
-            .child(
-                div().flex_1().min_w_0().child(
-                    Label::new(name)
-                        .size(LabelSize::Small)
-                        .color(colour)
-                        .truncate(),
-                ),
-            )
-            .child(cell(cpu, 80., colour))
-            .child(cell(memory, 180., colour))
-            .child(cell(share, 70., colour))
+        vec![
+            Label::new(name)
+                .size(LabelSize::Small)
+                .color(colour)
+                .truncate()
+                .into_any_element(),
+            cell(cpu, colour),
+            cell(memory, colour),
+            cell(share, colour),
+        ]
     };
 
-    v_flex()
+    let mut table = Table::new(PROJECT_TABLE_WIDTHS.len())
+        .width_config(ColumnWidthConfig::Resizable(widths))
+        .fill_last_column()
+        .interactable(&scroll)
+        .header(vec!["Container", "CPU", "Memory", "Mem %"]);
+    for stats in &state.latest {
+        table = table.row(row(
+            stats.name.clone(),
+            percent_text(stats.cpu_percent),
+            memory_used_text(stats),
+            memory_share_text(stats),
+            false,
+        ));
+    }
+    table = table.row(row(
+        "Total".into(),
+        format!("{total_cpu:.1}%"),
+        bytes_text(Some(total_memory)),
+        String::new(),
+        true,
+    ));
+
+    div()
         .debug_selector(|| "container-stats-table".into())
-        .child(row(
-            "Container".into(),
-            "CPU".into(),
-            "Memory".into(),
-            "Mem %".into(),
-            true,
-        ))
-        .children(state.latest.iter().map(|stats| {
-            row(
-                stats.name.clone(),
-                percent_text(stats.cpu_percent),
-                memory_used_text(stats),
-                memory_share_text(stats),
-                false,
-            )
-        }))
-        .child(row(
-            "Total".into(),
-            format!("{total_cpu:.1}%"),
-            bytes_text(Some(total_memory)),
-            String::new(),
-            true,
-        ))
+        .size_full()
+        .child(table)
         .into_any_element()
 }
 
-fn cell(text: String, width: f32, colour: Color) -> impl IntoElement {
-    div()
-        .w(px(width))
-        .flex_none()
-        .child(Label::new(text).size(LabelSize::Small).color(colour))
-}
-
-/// `value / scale` for every sample, clamped to `0..=1`; `None` where there is
-/// no sample. A zero or unreadable scale yields flat bars, never a division.
-pub(crate) fn bar_fractions(series: &[Option<f64>], scale: f64) -> Vec<Option<f32>> {
-    series
-        .iter()
-        .map(|value| {
-            value.map(|value| {
-                if scale > 0.0 && scale.is_finite() {
-                    (value / scale).clamp(0.0, 1.0) as f32
-                } else {
-                    0.0
-                }
-            })
-        })
-        .collect()
-}
-
-fn series_peak(series: &[Option<f64>]) -> f64 {
-    series.iter().flatten().copied().fold(0.0, f64::max)
+fn cell(text: String, colour: Color) -> AnyElement {
+    Label::new(text)
+        .size(LabelSize::Small)
+        .color(colour)
+        .truncate()
+        .into_any_element()
 }
 
 pub(crate) fn bytes_text(bytes: Option<u64>) -> String {
@@ -567,10 +584,82 @@ fn memory_used_text(stats: &Stats) -> String {
     }
 }
 
-fn memory_text(stats: &Stats) -> String {
-    match memory_percent(stats) {
-        Some(percent) => format!("{} ({percent:.1}%)", memory_used_text(stats)),
-        None => memory_used_text(stats),
+/// One card of the Stats tab: one big number, a line saying what it is out
+/// of, and a bar where there is a natural whole to measure against.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StatCard {
+    pub(crate) title: &'static str,
+    pub(crate) value: String,
+    pub(crate) detail: String,
+    /// `0.0..=1.0`, for CPU and memory only: network, disk and process counts
+    /// have no maximum to fill a bar against.
+    pub(crate) bar: Option<f32>,
+}
+
+pub(crate) fn stat_cards(stats: &Stats, cpu_count: Option<u32>) -> Vec<StatCard> {
+    // Without a count the percentage is read against one CPU, which a busy
+    // container passes; the bar then stops full.
+    let cpus = f64::from(cpu_count.unwrap_or(1).max(1));
+    let cpu = StatCard {
+        title: "CPU",
+        value: percent_text(stats.cpu_percent),
+        detail: cpu_count.map_or_else(String::new, |count| format!("{count} vCPU")),
+        bar: stats
+            .cpu_percent
+            .map(|percent| fraction(percent / (cpus * 100.0))),
+    };
+    let memory_detail = match (stats.memory_limit, memory_percent(stats)) {
+        (Some(limit), Some(percent)) => {
+            format!("of {} \u{b7} {percent:.1}%", bytes_text(Some(limit)))
+        }
+        (Some(limit), None) => format!("of {}", bytes_text(Some(limit))),
+        (None, _) => String::new(),
+    };
+    let memory = StatCard {
+        title: "Memory",
+        value: bytes_text(stats.memory_used),
+        detail: memory_detail,
+        bar: memory_percent(stats).map(|percent| fraction(percent / 100.0)),
+    };
+    let network = StatCard {
+        title: "Network I/O",
+        value: format!("\u{2193} {}", bytes_text(stats.net_rx)),
+        detail: format!("\u{2191} {} sent", bytes_text(stats.net_tx)),
+        bar: None,
+    };
+    let block = StatCard {
+        title: "Block I/O",
+        value: bytes_text(stats.block_read),
+        detail: format!("read \u{b7} write {}", bytes_text(stats.block_write)),
+        bar: None,
+    };
+    let pids = StatCard {
+        title: "PIDs",
+        value: stats
+            .pids
+            .map_or_else(|| "\u{2014}".to_string(), |pids| pids.to_string()),
+        detail: "processes".to_string(),
+        bar: None,
+    };
+    vec![cpu, memory, network, block, pids]
+}
+
+fn fraction(value: f64) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    }
+}
+
+/// How many cards fit across a pane `width` wide: three, then two, then one.
+pub(crate) fn stats_columns(width: Pixels) -> u16 {
+    if width >= px(640.) {
+        3
+    } else if width >= px(420.) {
+        2
+    } else {
+        1
     }
 }
 
@@ -578,33 +667,100 @@ fn memory_text(stats: &Stats) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_ring_never_grows_past_its_cap_and_drops_the_oldest() {
-        let mut state = StatsState::default();
-        for step in 0..(STATS_HISTORY + 25) {
-            state.push_sample(Sample {
-                cpu: Some(step as f64),
-                memory: None,
-            });
+    fn sample() -> Stats {
+        Stats {
+            cpu_percent: Some(2.9),
+            memory_used: Some(1024 * 1024 * 1024),
+            memory_limit: Some(23 * 1024 * 1024 * 1024),
+            net_rx: Some(532 * 1024),
+            net_tx: Some(996 * 1024),
+            block_read: Some(60 * 1024 * 1024),
+            block_write: Some(15 * 1024 * 1024),
+            pids: Some(37),
+            ..Stats::default()
         }
-        assert_eq!(state.history.len(), STATS_HISTORY);
+    }
+
+    fn card<'a>(cards: &'a [StatCard], title: &str) -> &'a StatCard {
+        cards
+            .iter()
+            .find(|card| card.title == title)
+            .unwrap_or_else(|| panic!("no {title} card in {cards:?}"))
+    }
+
+    #[test]
+    fn each_card_is_one_number_with_what_it_is_out_of_below() {
+        let cards = stat_cards(&sample(), Some(4));
+        let titles: Vec<_> = cards.iter().map(|card| card.title).collect();
         assert_eq!(
-            state.history.front().and_then(|sample| sample.cpu),
-            Some(25.0),
-            "the oldest samples are the ones to go"
+            titles,
+            ["CPU", "Memory", "Network I/O", "Block I/O", "PIDs"]
         );
+
+        let cpu = card(&cards, "CPU");
         assert_eq!(
-            state.history.back().and_then(|sample| sample.cpu),
-            Some((STATS_HISTORY + 24) as f64)
+            (cpu.value.as_str(), cpu.detail.as_str()),
+            ("2.9%", "4 vCPU")
+        );
+        let memory = card(&cards, "Memory");
+        assert_eq!(memory.value, "1.0 GiB");
+        assert_eq!(memory.detail, "of 23.0 GiB \u{b7} 4.3%");
+        let network = card(&cards, "Network I/O");
+        assert_eq!(network.value, "\u{2193} 532.0 KiB");
+        assert_eq!(network.detail, "\u{2191} 996.0 KiB sent");
+        let block = card(&cards, "Block I/O");
+        assert_eq!(block.value, "60.0 MiB");
+        assert_eq!(block.detail, "read \u{b7} write 15.0 MiB");
+        let pids = card(&cards, "PIDs");
+        assert_eq!(
+            (pids.value.as_str(), pids.detail.as_str()),
+            ("37", "processes")
         );
     }
 
     #[test]
-    fn bars_are_clamped_and_gaps_stay_gaps() {
-        let bars = bar_fractions(&[Some(50.0), None, Some(500.0), Some(-1.0)], 100.0);
-        assert_eq!(bars, vec![Some(0.5), None, Some(1.0), Some(0.0)]);
-        assert_eq!(bar_fractions(&[Some(5.0)], 0.0), vec![Some(0.0)]);
-        assert_eq!(bar_fractions(&[Some(5.0)], f64::NAN), vec![Some(0.0)]);
+    fn only_cpu_and_memory_have_a_bar_and_cpu_is_read_against_every_cpu() {
+        let cards = stat_cards(&sample(), Some(4));
+        let cpu_bar = card(&cards, "CPU").bar.expect("a CPU bar");
+        assert!((cpu_bar - 2.9 / 400.0).abs() < 1e-6, "{cpu_bar}");
+        let memory_bar = card(&cards, "Memory").bar.expect("a memory bar");
+        assert!((memory_bar - 1.0 / 23.0).abs() < 1e-6, "{memory_bar}");
+        for title in ["Network I/O", "Block I/O", "PIDs"] {
+            assert_eq!(card(&cards, title).bar, None, "{title}");
+        }
+    }
+
+    /// Without a CPU count the share is of one CPU, which a busy container
+    /// passes: the bar stops full rather than overflowing.
+    #[test]
+    fn without_a_cpu_count_the_cpu_bar_is_capped_at_full() {
+        let stats = Stats {
+            cpu_percent: Some(250.0),
+            ..sample()
+        };
+        let cards = stat_cards(&stats, None);
+        let cpu = card(&cards, "CPU");
+        assert_eq!(cpu.bar, Some(1.0));
+        assert_eq!(cpu.detail, "");
+    }
+
+    #[test]
+    fn unknown_numbers_are_a_dash_and_no_bar() {
+        let cards = stat_cards(&Stats::default(), None);
+        assert_eq!(card(&cards, "CPU").value, "\u{2014}");
+        assert_eq!(card(&cards, "CPU").bar, None);
+        assert_eq!(card(&cards, "Memory").value, "\u{2014}");
+        assert_eq!(card(&cards, "Memory").bar, None);
+        assert_eq!(card(&cards, "PIDs").value, "\u{2014}");
+    }
+
+    #[test]
+    fn the_grid_has_three_columns_then_two_then_one() {
+        assert_eq!(stats_columns(px(1000.)), 3);
+        assert_eq!(stats_columns(px(640.)), 3);
+        assert_eq!(stats_columns(px(639.)), 2);
+        assert_eq!(stats_columns(px(420.)), 2);
+        assert_eq!(stats_columns(px(419.)), 1);
     }
 
     #[test]

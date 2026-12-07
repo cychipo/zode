@@ -53,15 +53,13 @@ impl GitPanel {
         PopoverMenu::new(id.into())
             .trigger(
                 ui::ButtonLike::new_rounded_right("commit-split-button-right")
-                    .layer(ui::ElevationIndex::ModalSurface)
-                    .size(ButtonSize::None)
+                    .style(ButtonStyle::Brand)
+                    .size(ButtonSize::Large)
+                    .width(px(commit_box::CHEVRON_WIDTH))
                     .child(
                         h_flex()
-                            .px_1()
-                            .h_full()
+                            .size_full()
                             .justify_center()
-                            .border_l_1()
-                            .border_color(cx.theme().colors().border)
                             .child(Icon::new(IconName::ChevronDown).size(IconSize::XSmall)),
                     ),
             )
@@ -148,11 +146,11 @@ impl GitPanel {
         let zoomed = self.zoomed;
 
         self.panel_header_container(window, cx)
-            .px_2()
+            .pl(px(PANEL_TITLE_PADDING_LEFT))
+            .pr_2()
             .justify_between()
             .child(
-                Label::new("Source Control")
-                    .size(LabelSize::Small)
+                Label::panel_title("Source Control")
                     .line_height_style(LineHeightStyle::UiLabel)
                     .single_line(),
             )
@@ -335,6 +333,8 @@ impl GitPanel {
                             .id("repository-rows")
                             .debug_selector(|| "repository-rows".into())
                             .w_full()
+                            .px(px(REPOSITORY_LIST_INSET))
+                            .gap(px(REPOSITORY_LIST_GAP))
                             .map(|this| match self.repositories_section_height {
                                 Some(height) => this.h(height),
                                 None => this.max_h(MAX_REPOSITORY_ROWS_HEIGHT),
@@ -358,31 +358,13 @@ impl GitPanel {
             .into_any_element()
     }
 
-    /// The section's bottom rule, with a hit area straddling it so the boundary with `Changes` is
-    /// grabbable.
-    fn render_repositories_resize_handle(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("repositories-section-resize-container")
-            .relative()
-            .w_full()
-            .flex_none()
-            .h(px(1.))
-            .bg(cx.theme().colors().border_variant)
-            .child(
-                div()
-                    .id("repositories-section-resize-handle")
-                    .debug_selector(|| "repositories-section-resize-handle".into())
-                    .absolute()
-                    .top(px(-3.))
-                    .w_full()
-                    .h(px(7.))
-                    .cursor_row_resize()
-                    .block_mouse_except_scroll()
-                    .on_drag(DraggedRepositoriesSectionHandle, |_, _, _, cx| {
-                        cx.new(|_| gpui::Empty)
-                    }),
-            )
-            .into_any_element()
+    /// The seam under the section, grabbable along its whole strip.
+    fn render_repositories_resize_handle(&self, _cx: &mut Context<Self>) -> AnyElement {
+        section_resize_handle(
+            "repositories-section-resize-handle",
+            self.repositories_resize_drag_start.is_some(),
+            DraggedRepositoriesSectionHandle,
+        )
     }
 
     pub(super) fn resize_repositories_section(
@@ -395,8 +377,10 @@ impl GitPanel {
         if let Some(previous) = self.repositories_resize_drag_start {
             // Before the first resize the rows have no stored height, only the one their count
             // gives them, so the drag starts from what is on screen rather than jumping.
-            let natural_height = (REPOSITORY_ROW_HEIGHT * self.sorted_repo_ids.len() as f32)
-                .min(MAX_REPOSITORY_ROWS_HEIGHT);
+            let row_count = self.sorted_repo_ids.len() as f32;
+            let natural_height = (REPOSITORY_ROW_HEIGHT * row_count
+                + px(REPOSITORY_LIST_GAP) * (row_count - 1.).max(0.))
+            .min(MAX_REPOSITORY_ROWS_HEIGHT);
             let height = self.repositories_section_height.unwrap_or(natural_height);
             self.repositories_section_height =
                 Some(height_dragged_from_bottom_edge(height, previous, position));

@@ -314,7 +314,8 @@ impl ShellKind {
             "rc" => ShellKind::Rc,
             "xonsh" => ShellKind::Xonsh,
             "elvish" => ShellKind::Elvish,
-            "sh" | "bash" | "zsh" => ShellKind::Posix,
+            // `wsl.exe` hands its input to the distribution's shell, not to PowerShell.
+            "sh" | "bash" | "zsh" | "wsl" => ShellKind::Posix,
             _ if is_windows => ShellKind::PowerShell,
             // Some other shell detected, the user might install and use a
             // unix-like shell.
@@ -543,6 +544,62 @@ impl ShellKind {
         }
     }
 
+    /// Quotes `arg` for this shell's interactive line reader, so typing it in
+    /// (a dropped path, say) reads back as one literal word.
+    pub fn try_quote_for_typing<'a>(&self, arg: &'a str) -> Option<Cow<'a, str>> {
+        match self {
+            ShellKind::Nushell => Some(Cow::Owned(Self::quote_nushell_literal(arg))),
+            // An interactive csh expands `!` history even inside quotes, which a
+            // `-c` command line never does, so only typed input needs this.
+            ShellKind::Csh | ShellKind::Tcsh => Self::quote_csh_literal(arg).map(Cow::Owned),
+            _ => self.try_quote(arg),
+        }
+    }
+
+    /// Nushell neither joins adjacent quoted pieces into one word nor has an
+    /// escape inside single quotes, so a `'` can only live in a raw string,
+    /// whose `#` fence must outnumber any `#` run inside it.
+    fn quote_nushell_literal(arg: &str) -> String {
+        if !arg.contains('\'') {
+            return format!("'{arg}'");
+        }
+        let mut longest_run = 0;
+        let mut current_run = 0;
+        for character in arg.chars() {
+            if character == '#' {
+                current_run += 1;
+                longest_run = longest_run.max(current_run);
+            } else {
+                current_run = 0;
+            }
+        }
+        let fence = "#".repeat(longest_run + 1);
+        format!("r{fence}'{arg}'{fence}")
+    }
+
+    /// `'`, `!` and `\` are each escaped outside the quotes: csh has no escape
+    /// for `'` inside them, and its history scan treats `\!` specially wherever
+    /// it appears.
+    fn quote_csh_literal(arg: &str) -> Option<String> {
+        if arg.contains(['\n', '\r']) {
+            return None;
+        }
+        let mut result = String::with_capacity(arg.len() + 2);
+        result.push('\'');
+        for character in arg.chars() {
+            if matches!(character, '\'' | '!' | '\\') {
+                result.push('\'');
+                result.push('\\');
+                result.push(character);
+                result.push('\'');
+            } else {
+                result.push(character);
+            }
+        }
+        result.push('\'');
+        Some(result)
+    }
+
     fn quote_windows(arg: &str, enclose: bool) -> Cow<'_, str> {
         if arg.is_empty() {
             return Cow::Borrowed("\"\"");
@@ -628,6 +685,8 @@ impl ShellKind {
                             | '\''
                             | '@'
                     )
+                    || Self::is_powershell_single_quote(c)
+                    || matches!(c, '\u{201C}' | '\u{201D}' | '\u{201E}')
             })
     }
 
@@ -643,12 +702,21 @@ impl ShellKind {
         false
     }
 
+    fn is_powershell_single_quote(character: char) -> bool {
+        matches!(
+            character,
+            '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}'
+        )
+    }
+
     fn escape_powershell_quotes(s: &str) -> String {
         let mut result = String::with_capacity(s.len() + 4);
         result.push('\'');
         for c in s.chars() {
-            if c == '\'' {
-                result.push('\'');
+            // PowerShell closes a single-quoted string on any of these, so each
+            // is doubled the way `'` is.
+            if Self::is_powershell_single_quote(c) {
+                result.push(c);
             }
             result.push(c);
         }
@@ -1011,6 +1079,78 @@ mod tests {
                 .into_owned(),
             "uname".to_string()
         );
+    }
+
+    #[test]
+    fn powershell_doubles_typographic_single_quotes() {
+        for quote in ['\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'] {
+            let hostile = format!("x{quote};calc;{quote}.txt");
+            let doubled = format!("'x{quote}{quote};calc;{quote}{quote}.txt'");
+            assert_eq!(ShellKind::Pwsh.try_quote(&hostile).unwrap(), doubled);
+            assert_eq!(ShellKind::PowerShell.try_quote(&hostile).unwrap(), doubled);
+
+            let bare = format!("x{quote}y");
+            assert_eq!(
+                ShellKind::Pwsh.try_quote(&bare).unwrap(),
+                format!("'x{quote}{quote}y'")
+            );
+        }
+    }
+
+    #[test]
+    fn nushell_types_paths_as_raw_strings() {
+        let shell_kind = ShellKind::Nushell;
+        assert_eq!(
+            shell_kind.try_quote_for_typing("/tmp/a b").unwrap(),
+            "'/tmp/a b'"
+        );
+        assert_eq!(
+            shell_kind.try_quote_for_typing("/tmp/it's \\ $x").unwrap(),
+            "r#'/tmp/it's \\ $x'#"
+        );
+        assert_eq!(
+            shell_kind.try_quote_for_typing("/tmp/a'#b'##c").unwrap(),
+            "r###'/tmp/a'#b'##c'###"
+        );
+        assert_eq!(shell_kind.try_quote_for_typing("").unwrap(), "''");
+    }
+
+    #[test]
+    fn csh_escapes_history_expansion_when_typed() {
+        for shell_kind in [ShellKind::Csh, ShellKind::Tcsh] {
+            assert_eq!(
+                shell_kind.try_quote_for_typing("/tmp/a!b").unwrap(),
+                "'/tmp/a'\\!'b'"
+            );
+            assert_eq!(
+                shell_kind.try_quote_for_typing("/tmp/it's $x").unwrap(),
+                "'/tmp/it'\\''s $x'"
+            );
+            assert_eq!(
+                shell_kind.try_quote_for_typing("/tmp/a\\!b").unwrap(),
+                "'/tmp/a'\\\\''\\!'b'"
+            );
+        }
+    }
+
+    #[test]
+    fn fish_reads_shlex_quoting_back_literally() {
+        let shell_kind = ShellKind::Fish;
+        assert_eq!(
+            shell_kind.try_quote_for_typing("/tmp/it's $x `y`").unwrap(),
+            "\"/tmp/it's \"'$x `y`'"
+        );
+        assert_eq!(
+            shell_kind.try_quote_for_typing("/tmp/a\\!b").unwrap(),
+            "\"/tmp/a\\\\\"'!b'"
+        );
+    }
+
+    #[test]
+    fn wsl_is_read_by_a_posix_shell() {
+        assert_eq!(ShellKind::new("wsl.exe", true), ShellKind::Posix);
+        assert_eq!(ShellKind::new("wsl", true), ShellKind::Posix);
+        assert_eq!(ShellKind::new("wsl.exe", false), ShellKind::Posix);
     }
 
     #[test]

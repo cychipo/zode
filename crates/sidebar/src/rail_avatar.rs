@@ -1,61 +1,121 @@
-//! The 32px square drawn on the rail: background, logo/initials, border, and
-//! the hibernated-opacity treatment. Split out of `rail_item.rs` so that file
+//! The square drawn on the rail: fill, border, logo/initials, and the
+//! hibernated-opacity treatment. Split out of `rail_item.rs` so that file
 //! keeps to the row -- the menu wrapper, the drag handlers, the click, the
 //! tooltip -- and doesn't carry the square's own decisions on top of them.
 
-use gpui::{AnyElement, Context, Hsla, SharedString};
+use gpui::{
+    AnyElement, Background, Context, Hsla, SharedString, linear_color_stop, linear_gradient,
+};
 use std::path::Path;
 use std::sync::Arc;
 use ui::prelude::*;
-use workspace::project_avatar::{PROJECT_SQUARE_SIZE, ProjectAvatar};
+use workspace::project_avatar::{PROJECT_SQUARE_RADIUS, PROJECT_SQUARE_SIZE, ProjectAvatar};
 
 use crate::Sidebar;
 
+const TILE_RADIUS: f32 = PROJECT_SQUARE_RADIUS;
+
+/// The colours a tile is drawn with. Decided in one place so the rules that
+/// have logic in them -- selected versus resting, a colour someone picked --
+/// can be tested without a window.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TileStyle {
+    pub fill: Background,
+    pub border: Hsla,
+    pub initials: Hsla,
+    /// The primary gradient's top-edge highlight, only on the gradient.
+    pub highlight: Option<Hsla>,
+}
+
+/// The initials colour over a colour someone picked: the design's own token when
+/// it reads on that colour, otherwise black or white, whichever does.
+pub(crate) fn initials_on_colour(token: Hsla, colour: Hsla) -> Hsla {
+    const READABLE: f32 = 3.0;
+    if ui::utils::calculate_contrast_ratio(token, colour) >= READABLE {
+        token
+    } else {
+        workspace::project_appearance::label_colour_for(colour)
+    }
+}
+
+pub(crate) fn tile_style(is_active: bool, custom_colour: Option<Hsla>, cx: &App) -> TileStyle {
+    let colors = cx.theme().colors();
+    let border = if is_active {
+        colors.border_focused
+    } else {
+        colors.border
+    };
+    if let Some(colour) = custom_colour {
+        return TileStyle {
+            fill: colour.into(),
+            border,
+            initials: initials_on_colour(ui::brand_tile_on_color(cx), colour),
+            highlight: None,
+        };
+    }
+    if is_active {
+        return TileStyle {
+            fill: linear_gradient(
+                180.,
+                linear_color_stop(ui::brand_solid(cx), 0.),
+                linear_color_stop(ui::brand_solid_bottom(cx), 1.),
+            ),
+            border,
+            initials: colors.text,
+            highlight: Some(ui::brand_solid_highlight(cx)),
+        };
+    }
+    TileStyle {
+        fill: colors.panel_background.into(),
+        border,
+        initials: colors.text_muted,
+        highlight: None,
+    }
+}
+
 impl Sidebar {
-    /// The square itself: background, then logo or initials (through
-    /// `ProjectAvatar`, which owns that split), plus the selected border and
-    /// the hibernated opacity. The active-project pill, the re-indexing dot,
-    /// hover, tooltip, click, and drag all stay in `render_rail_item` -- they
-    /// are positional to the row, not to the square.
+    /// The square itself: fill and border, then logo or initials (through
+    /// `ProjectAvatar`, which owns that split), plus the hibernated opacity. The
+    /// active-project marker, the re-indexing dot, tooltip, click, and drag all
+    /// stay in `render_rail_item` -- they are positional to the row, not to the
+    /// square.
     pub(crate) fn render_rail_avatar(
         &self,
         ix: usize,
         initials: SharedString,
         custom_colour: Option<Hsla>,
-        square_bg: Hsla,
         logo: Option<Arc<Path>>,
         is_active: bool,
         is_hibernated: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let colors = cx.theme().colors();
-        // The app's own orange, not the theme's selection border: the active
-        // project is marked the same way the active tab is, whatever the theme.
-        let border_selected = ui::brand_accent(cx);
-        let border_transparent = colors.border_transparent;
+        let style = tile_style(is_active, custom_colour, cx);
+        let hover_border = cx.theme().colors().border_focused;
+        let radius = px(TILE_RADIUS);
 
         div()
             .id(("project-rail-avatar", ix))
             .debug_selector(move || format!("project-rail-avatar:{ix}"))
+            .relative()
             .size(PROJECT_SQUARE_SIZE)
-            .rounded_md()
+            .flex_none()
+            .rounded(radius)
             .border_1()
-            .map(|el| {
-                if is_active {
-                    el.border_color(border_selected)
-                } else {
-                    el.border_color(border_transparent)
-                }
+            .border_color(style.border)
+            .bg(style.fill)
+            .when(!is_active, |el| {
+                el.hover(move |s| s.border_color(hover_border))
             })
             .when(is_hibernated && !is_active, |el| el.opacity(0.6))
+            .when_some(style.highlight, |el, highlight| {
+                el.child(ui::inset_top_highlight(highlight, radius - px(1.)))
+            })
             .child(
-                ProjectAvatar::new(initials, custom_colour, logo)
-                    .size(PROJECT_SQUARE_SIZE)
-                    .background(square_bg)
-                    // A project at rest reads quieter than the active one.
-                    // Only the themed fallback dims: initials over a picked
-                    // colour stay computed for contrast against it.
-                    .muted_initials(!is_active),
+                ProjectAvatar::new(initials, None, logo)
+                    .size(PROJECT_SQUARE_SIZE - px(2.))
+                    .corner_radius(radius - px(1.))
+                    .initials_colour(style.initials)
+                    .large_initials(true),
             )
             .into_any_element()
     }
@@ -64,11 +124,13 @@ impl Sidebar {
 #[cfg(test)]
 mod tests {
     use crate::Sidebar;
+    use crate::rail_avatar::{initials_on_colour, tile_style};
     use crate::sidebar_tests::init_test;
     use fs::FakeFs;
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::{AppContext as _, Background, TestAppContext, linear_color_stop, linear_gradient};
     use project::Project;
     use serde_json::json;
+    use ui::prelude::*;
     use util::path;
     use workspace::MultiWorkspace;
     use workspace::project_avatar::{
@@ -232,7 +294,8 @@ mod tests {
             .debug_bounds("project-rail")
             .expect("the rail must be drawn");
         assert_eq!(
-            avatar.size.width, rail.size.width,
+            avatar.size.width,
+            rail.size.width - px(1.),
             "the row must still span the rail: {avatar:?} inside {rail:?}"
         );
         assert_eq!(
@@ -252,5 +315,90 @@ mod tests {
             .expect("the square must be drawn");
         assert_eq!(square.size.width, PROJECT_SQUARE_SIZE);
         assert_eq!(square.size.height, PROJECT_SQUARE_SIZE);
+    }
+
+    fn in_a_themed_app(cx: &mut TestAppContext) {
+        init_test(cx);
+    }
+
+    #[gpui::test]
+    fn the_selected_tile_is_the_primary_gradient_with_the_strong_border(cx: &mut TestAppContext) {
+        in_a_themed_app(cx);
+        cx.update(|cx| {
+            let style = tile_style(true, None, cx);
+            let colors = cx.theme().colors();
+            assert_eq!(
+                style.fill,
+                linear_gradient(
+                    180.,
+                    linear_color_stop(ui::brand_solid(cx), 0.),
+                    linear_color_stop(ui::brand_solid_bottom(cx), 1.),
+                )
+            );
+            assert_eq!(style.border, colors.border_focused);
+            assert_eq!(style.initials, colors.text);
+            assert_eq!(style.highlight, Some(ui::brand_solid_highlight(cx)));
+        });
+    }
+
+    #[gpui::test]
+    fn a_resting_tile_is_the_panel_fill_with_a_hairline_and_muted_initials(
+        cx: &mut TestAppContext,
+    ) {
+        in_a_themed_app(cx);
+        cx.update(|cx| {
+            let style = tile_style(false, None, cx);
+            let colors = cx.theme().colors();
+            assert_eq!(style.fill, Background::from(colors.panel_background));
+            assert_eq!(style.border, colors.border);
+            assert_eq!(style.initials, colors.text_muted);
+            assert_eq!(style.highlight, None);
+        });
+    }
+
+    #[gpui::test]
+    fn a_picked_colour_fills_the_tile_whether_or_not_it_is_selected(cx: &mut TestAppContext) {
+        in_a_themed_app(cx);
+        cx.update(|cx| {
+            let colour = gpui::hsla(0.55, 0.5, 0.7, 1.);
+            for is_active in [true, false] {
+                let style = tile_style(is_active, Some(colour), cx);
+                assert_eq!(style.fill, Background::from(colour), "active: {is_active}");
+                assert_eq!(style.highlight, None, "a flat colour takes no highlight");
+                let expected_border = if is_active {
+                    cx.theme().colors().border_focused
+                } else {
+                    cx.theme().colors().border
+                };
+                assert_eq!(style.border, expected_border);
+            }
+        });
+    }
+
+    #[test]
+    fn initials_over_a_picked_colour_use_the_token_unless_it_cannot_be_read() {
+        let on_colour = gpui::hsla(0., 0., 0.05, 1.);
+        let light = gpui::hsla(0.1, 0.6, 0.75, 1.);
+        let dark = gpui::hsla(0.6, 0.6, 0.2, 1.);
+        assert_eq!(initials_on_colour(on_colour, light), on_colour);
+        assert_ne!(
+            initials_on_colour(on_colour, dark),
+            on_colour,
+            "dark initials on a dark colour fall back to white"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_tile_and_its_marker_have_the_design_sizes(cx: &mut TestAppContext) {
+        let (_multi_workspace, _sidebar, cx) = one_project_on_a_rail(cx).await;
+        assert_eq!(PROJECT_SQUARE_SIZE, gpui::px(36.));
+        let pill = cx
+            .debug_bounds("project-rail-item-pill:0")
+            .expect("the only project is active, so it wears the marker");
+        assert_eq!(pill.size.width, gpui::px(3.));
+        assert_eq!(pill.size.height, gpui::px(18.));
+        let rail = cx.debug_bounds("project-rail").expect("the rail is drawn");
+        assert_eq!(rail.size.width, gpui::px(56.));
+        assert_eq!(pill.origin.x, rail.origin.x);
     }
 }

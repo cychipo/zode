@@ -105,13 +105,12 @@ async fn the_panel_draws_its_rows(cx: &mut TestAppContext) {
         "the list must take the panel's height, got {list:?}"
     );
 
-    // Three levels now: row 0 is the agent header, row 1 the `/root` project
-    // header under it, and rows 2 and 3 its two sessions.
+    // Row 0 is the agent header, and rows 1 and 2 its two sessions.
     let first = cx
-        .debug_bounds("agent-history-row:2")
+        .debug_bounds("agent-history-row:1")
         .expect("the first session must be drawn — a zero-row uniform_list is silent");
     let second = cx
-        .debug_bounds("agent-history-row:3")
+        .debug_bounds("agent-history-row:2")
         .expect("and so must the second");
     for (which, bounds) in [("first", first), ("second", second)] {
         assert!(
@@ -124,9 +123,8 @@ async fn the_panel_draws_its_rows(cx: &mut TestAppContext) {
         "rows must read top to bottom without overlapping, got {first:?} then {second:?}"
     );
     assert!(
-        cx.debug_bounds("agent-history-row:4").is_none(),
-        "four rows and no more — one agent header, one project header, two \
-         sessions. The session from another project must not be drawn: this panel \
+        cx.debug_bounds("agent-history-row:3").is_none(),
+        "three rows and no more — one agent header and two sessions. The session from another project must not be drawn: this panel \
          is scoped to the project its workspace has open"
     );
 }
@@ -170,10 +168,9 @@ async fn the_ellipsis_opens_its_menu_instead_of_expanding_the_row(cx: &mut TestA
     });
     cx.run_until_parked();
 
-    // Row 0 is the agent header, row 1 the project header, so the single session
-    // is row 2.
+    // Row 0 is the agent header, so the single session is row 1.
     let ellipsis = cx
-        .debug_bounds("agent-history-menu:2")
+        .debug_bounds("agent-history-menu:1")
         .expect("the session row's ellipsis must be drawn");
     // The trigger is only painted while the pointer is over its row, so a click
     // that did not first arrive there would reach nothing -- as it would for a
@@ -245,7 +242,7 @@ async fn a_panel_with_an_open_row_menu_is_released_when_removed(cx: &mut TestApp
     cx.run_until_parked();
 
     let ellipsis = cx
-        .debug_bounds("agent-history-menu:2")
+        .debug_bounds("agent-history-menu:1")
         .expect("the session row's ellipsis must be drawn");
     cx.simulate_mouse_move(ellipsis.center(), None, gpui::Modifiers::default());
     cx.run_until_parked();
@@ -695,14 +692,14 @@ async fn the_search_filter_does_not_narrow_the_delete(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     // The filter has to have really bitten, or the assertion below proves
-    // nothing: row 0 is the agent header, row 1 the project header, row 2 the
-    // single match, and there must be no row 3.
+    // nothing: row 0 is the agent header, row 1 the single match, and there
+    // must be no row 2.
     assert!(
-        cx.debug_bounds("agent-history-row:2").is_some(),
+        cx.debug_bounds("agent-history-row:1").is_some(),
         "the matching session must still be drawn"
     );
     assert!(
-        cx.debug_bounds("agent-history-row:3").is_none(),
+        cx.debug_bounds("agent-history-row:2").is_none(),
         "the filter must have narrowed the list to one session"
     );
 
@@ -987,6 +984,24 @@ async fn a_single_delete_whose_trash_fails_keeps_the_row(cx: &mut TestAppContext
         vec!["bad".to_string()],
         "a failed trash must keep the row (H7), matching delete_all's own discipline"
     );
+    assert!(
+        has_delete_failure(&panel_workspace(&panel, &mut cx), "bad", &mut cx),
+        "a delete that failed says so, rather than leaving a row that reads as a broken button"
+    );
+}
+
+/// Whether `workspace` shows the toast a failed delete of `id` raises.
+fn has_delete_failure(
+    workspace: &Entity<workspace::Workspace>,
+    id: &str,
+    cx: &mut VisualTestContext,
+) -> bool {
+    let notification = workspace::notifications::NotificationId::composite::<
+        super::actions::DeleteFailed,
+    >(Arc::<str>::from(id));
+    workspace.read_with(cx, |workspace, _| {
+        workspace.notification_ids().contains(&notification)
+    })
 }
 
 /// The single delete's happy path with the store idle: the row leaves the
@@ -1044,9 +1059,9 @@ async fn a_single_delete_that_trashes_cleanly_drops_the_row(cx: &mut TestAppCont
     );
 }
 
-/// C1: a bulk plan mixing a recoverable and an irreversible session must warn
+/// A bulk plan mixing a recoverable and an irreversible session must warn
 /// about both, name them separately, and offer "Delete" rather than "Move to
-/// Trash". Walked by hand once, per the phase's own success criterion.
+/// Trash".
 ///
 /// The irreversible target's CLI resolves to `Missing` here -- `resolve_agent_binary`
 /// always answers that way under `cfg!(test)` unless the project environment
@@ -1394,6 +1409,15 @@ fn tab_in_workspace(
     workspace: &Entity<workspace::Workspace>,
     cx: &mut VisualTestContext,
 ) -> Entity<crate::AgentView> {
+    agent_tab_in_workspace(project::CLAUDE_CODE_AGENT_ID, id, workspace, cx)
+}
+
+fn agent_tab_in_workspace(
+    agent: &str,
+    id: Option<&str>,
+    workspace: &Entity<workspace::Workspace>,
+    cx: &mut VisualTestContext,
+) -> Entity<crate::AgentView> {
     workspace.update_in(cx, |workspace, window, cx| {
         let project = workspace.project().clone();
         let weak_workspace = workspace.weak_handle();
@@ -1402,7 +1426,7 @@ fn tab_in_workspace(
         });
         let view = cx.new(|cx| {
             crate::AgentView::test_new(
-                project::AgentId::new(project::CLAUDE_CODE_AGENT_ID.to_string()),
+                project::AgentId::new(agent.to_string()),
                 zode_actions::agent::AgentViewMode::Terminal,
                 project,
                 weak_workspace,
@@ -1440,10 +1464,9 @@ fn panel_workspace(
     })
 }
 
-/// Row 0 is the agent header and row 1 the project header, so the first session
-/// is row 2.
-const FIRST_SESSION_ROW: &str = "agent-history-row:2";
-const FIRST_GO_TO_TAB: &str = "agent-history-go-to-tab:2";
+/// Row 0 is the agent header, so the first session is row 1.
+const FIRST_SESSION_ROW: &str = "agent-history-row:1";
+const FIRST_GO_TO_TAB: &str = "agent-history-go-to-tab:1";
 
 #[gpui::test]
 async fn a_session_with_a_tab_is_open_whether_or_not_its_cli_is_running(cx: &mut TestAppContext) {
@@ -1505,7 +1528,7 @@ async fn a_row_turns_open_when_its_tab_opens_and_clears_when_it_closes(cx: &mut 
         "opening the tab must mark its row without anything else prompting a redraw"
     );
     assert!(
-        cx.debug_bounds("agent-history-go-to-tab:3").is_none(),
+        cx.debug_bounds("agent-history-go-to-tab:2").is_none(),
         "and only that row"
     );
 
@@ -1952,6 +1975,7 @@ async fn a_local_sweep_trashes_what_it_was_given(cx: &mut TestAppContext) {
                     ),
                 },
             ],
+            agent_sessions::provider_for,
             cx,
         )
     })
@@ -1964,6 +1988,216 @@ async fn a_local_sweep_trashes_what_it_was_given(cx: &mut TestAppContext) {
         vec!["host"],
         "a remote host's target is neither acted on nor forgotten here"
     );
+}
+
+/// A store whose sessions its provider removes itself, the way Antigravity's
+/// is. It records every id it is asked to remove and refuses the ones in
+/// `refuse`, so no test here ever reaches a real store.
+#[derive(Default)]
+struct StoreProvider {
+    removed: std::sync::Mutex<Vec<String>>,
+    refuse: collections::HashSet<Arc<str>>,
+}
+
+impl StoreProvider {
+    fn removed(&self) -> Vec<String> {
+        self.removed
+            .lock()
+            .map(|removed| removed.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl agent_sessions::SessionProvider for StoreProvider {
+    fn agent(&self) -> AgentKind {
+        AgentKind::Antigravity
+    }
+
+    fn availability(&self) -> agent_sessions::Availability {
+        agent_sessions::Availability::Ready
+    }
+
+    fn list(&self) -> anyhow::Result<Vec<SessionSummary>> {
+        Ok(Vec::new())
+    }
+
+    fn find(&self, _id: &str) -> anyhow::Result<Option<SessionSummary>> {
+        Ok(None)
+    }
+
+    fn new_session_command(
+        &self,
+        _id: &str,
+        _cwd: &std::path::Path,
+    ) -> Option<agent_sessions::AgentCommand> {
+        None
+    }
+
+    fn counts(&self, _session: &SessionSummary) -> anyhow::Result<agent_sessions::SessionCounts> {
+        Ok(agent_sessions::SessionCounts::default())
+    }
+
+    fn resume_command(
+        &self,
+        _session: &SessionSummary,
+        _fork: agent_sessions::Fork,
+    ) -> Option<agent_sessions::AgentCommand> {
+        None
+    }
+
+    fn deletion(&self, _session: &SessionSummary) -> Deletion {
+        Deletion::Store
+    }
+
+    fn remove_from_store(&self, id: &str) -> anyhow::Result<()> {
+        if let Ok(mut removed) = self.removed.lock() {
+            removed.push(id.to_string());
+        }
+        if self.refuse.contains(id) {
+            anyhow::bail!("the store is in use");
+        }
+        Ok(())
+    }
+}
+
+fn store_target(id: &str) -> super::DeleteTarget {
+    super::DeleteTarget {
+        id: Arc::from(id),
+        agent: AgentKind::Antigravity,
+        deletion: Deletion::Store.into(),
+    }
+}
+
+/// A delete-all reaches a store the provider removes from through the same
+/// per-session call a single delete makes, one id at a time, and forgets only
+/// what was really removed.
+#[gpui::test]
+async fn a_local_sweep_removes_from_a_providers_own_store_one_id_at_a_time(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "a.txt": "" })).await;
+    let project = Project::test(fs.clone(), [std::path::Path::new("/root")], cx).await;
+    let agent_store = project.read_with(cx, |project, _| project.agent_server_store().clone());
+    let store = cx.update(|cx| crate::SessionStore::install_global_for_test(Vec::new(), cx));
+    store.update(cx, |store, cx| {
+        store.set_index_for_test(
+            ["gone", "busy", "untouched"]
+                .into_iter()
+                .map(|id| session(id, "/root", id, 1))
+                .collect(),
+            cx,
+        )
+    });
+    let provider = Arc::new(StoreProvider {
+        refuse: [Arc::from("busy")].into_iter().collect(),
+        ..StoreProvider::default()
+    });
+
+    cx.update(|cx| {
+        let provider = provider.clone();
+        super::actions::sweep_session_deletion(
+            fs.clone(),
+            agent_store,
+            vec![store_target("gone"), store_target("busy")],
+            move |_| provider.clone(),
+            cx,
+        )
+    })
+    .await;
+    cx.run_until_parked();
+
+    assert_eq!(provider.removed(), vec!["gone", "busy"]);
+    assert!(fs.trash_entries().is_empty(), "nothing goes to the trash");
+    assert_eq!(
+        index_ids(&store, cx),
+        vec!["busy", "untouched"],
+        "a session the store refused to give up stays listed"
+    );
+}
+
+/// A single delete from such a store asks first, says it cannot be undone,
+/// and drops the row once the store has let go of it.
+#[gpui::test]
+async fn a_single_delete_from_a_providers_own_store_asks_then_drops_the_row(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "a.txt": "" })).await;
+    let target = SessionSummary {
+        agent: AgentKind::Antigravity,
+        log_path: None,
+        log_bytes: 0,
+        ..session("gone", "/root", "Removed from its store", 300)
+    };
+    let (panel, mut cx) = panel_with(
+        &["/root"],
+        vec![target.clone(), session("kept", "/root", "Still here", 200)],
+        Vec::new(),
+        fs.clone(),
+        cx,
+    )
+    .await;
+    let workspace = panel_workspace(&panel, &mut cx);
+    let provider = Arc::new(StoreProvider::default());
+
+    cx.update(|window, cx| {
+        super::actions::delete_session_with(&workspace, &target, provider.clone(), window, cx)
+    });
+    cx.run_until_parked();
+    let prompt = cx
+        .pending_prompt()
+        .expect("a delete that cannot be undone asks first");
+    assert!(
+        prompt.1.contains("cannot be undone"),
+        "the prompt says so, got: {}",
+        prompt.1
+    );
+    assert!(
+        provider.removed().is_empty(),
+        "nothing goes before the answer"
+    );
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+
+    assert_eq!(provider.removed(), vec!["gone"]);
+    assert_eq!(remaining_ids(&panel, &mut cx), vec!["kept".to_string()]);
+    assert!(fs.trash_entries().is_empty());
+}
+
+/// A store that refuses -- in use by the agent, say -- keeps the row and says
+/// why, rather than leaving a button that seems to do nothing.
+#[gpui::test]
+async fn a_single_delete_the_store_refuses_keeps_the_row_and_says_why(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "a.txt": "" })).await;
+    let target = SessionSummary {
+        agent: AgentKind::Antigravity,
+        log_path: None,
+        log_bytes: 0,
+        ..session("busy", "/root", "Store in use", 300)
+    };
+    let (panel, mut cx) =
+        panel_with(&["/root"], vec![target.clone()], Vec::new(), fs.clone(), cx).await;
+    let workspace = panel_workspace(&panel, &mut cx);
+    let provider = Arc::new(StoreProvider {
+        refuse: [Arc::from("busy")].into_iter().collect(),
+        ..StoreProvider::default()
+    });
+
+    cx.update(|window, cx| {
+        super::actions::delete_session_with(&workspace, &target, provider.clone(), window, cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+
+    assert_eq!(provider.removed(), vec!["busy"]);
+    assert_eq!(remaining_ids(&panel, &mut cx), vec!["busy".to_string()]);
+    assert!(has_delete_failure(&workspace, "busy", &mut cx));
 }
 
 /// The host still lists the session but owns nothing to take. Forgetting it
@@ -1991,6 +2225,7 @@ async fn a_remote_delete_with_nothing_left_asks_before_dropping_the_row(cx: &mut
             window,
             cx,
         )
+        .detach()
     });
     cx.run_until_parked();
     cx.simulate_prompt_answer("Move to Trash");
@@ -2467,4 +2702,460 @@ async fn deleting_all_closes_the_tabs_of_the_sessions_it_takes(cx: &mut TestAppC
     cx.run_until_parked();
 
     assert!(!open_item_ids(&workspace, &mut cx).contains(&target.entity_id()));
+}
+
+/// The panel's rhythm is the design's, at the design's 16px UI size: a 32px
+/// search field, 30px group rows, and session cards set 10px in from each edge.
+#[gpui::test]
+async fn the_panel_has_the_design_rhythm(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.update(|cx| {
+        use gpui::UpdateGlobal as _;
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(settings::FontSize(16.));
+            });
+        });
+    });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "a.txt": "" })).await;
+    let project = Project::test(fs.clone(), ["/root".as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |mw, _| mw.workspace().clone())
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let panel: Entity<AgentHistoryPanel> = workspace.update_in(cx, |workspace, window, cx| {
+        cx.new(|cx| AgentHistoryPanel::new(workspace, window, cx))
+    });
+    panel.update(cx, |panel, _| panel.providers.clear());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_panel(panel.clone(), window, cx);
+        workspace.right_dock().update(cx, |dock, cx| {
+            dock.set_open(true, window, cx);
+        });
+        workspace.toggle_panel_focus::<AgentHistoryPanel>(window, cx);
+    });
+    cx.run_until_parked();
+    panel.update(cx, |panel, cx| {
+        panel.store.update(cx, |store, cx| {
+            store.set_index_for_test(vec![session("one", "/root", "Newest here", 300)], cx)
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let search = cx
+        .debug_bounds("agent-history-search")
+        .expect("the search field is drawn");
+    assert_eq!(search.size.height, px(32.));
+    let panel_bounds = cx
+        .debug_bounds("agent-history-panel")
+        .expect("the panel is drawn");
+    assert_eq!(
+        search.origin.y - panel_bounds.origin.y,
+        px(10.),
+        "the dock's header names the panel; no second strip sits above the search"
+    );
+    panel.update_in(cx, |panel, window, cx| {
+        use workspace::dock::Panel as _;
+        assert_eq!(panel.header_title(window, cx), Some("Sessions"));
+    });
+
+    let agent_row = cx
+        .debug_bounds("agent-history-group-row:0")
+        .expect("the agent row is drawn");
+    assert_eq!(agent_row.size.height, px(30.));
+    assert!(
+        cx.debug_bounds("agent-history-group-row:1").is_none(),
+        "no directory row sits between the agent and its session"
+    );
+
+    let list = cx.debug_bounds("agent-history-list").expect("the list");
+    let card = cx.debug_bounds("agent-history-row:1").expect("the card");
+    assert_eq!(card.origin.x - list.origin.x, px(10.));
+    assert_eq!(list.right() - card.right(), px(10.));
+}
+
+/// Whether `workspace` shows the toast a delete raises when an agent outlived
+/// the wait for it to exit.
+fn has_agent_still_running(
+    workspace: &Entity<workspace::Workspace>,
+    cx: &mut VisualTestContext,
+) -> bool {
+    let notification =
+        workspace::notifications::NotificationId::unique::<super::actions::AgentStillRunning>();
+    workspace.read_with(cx, |workspace, _| {
+        workspace.notification_ids().contains(&notification)
+    })
+}
+
+/// An agent that keeps writing after its session is taken can put the session
+/// back. So the tab goes first, and nothing is taken until its agent has
+/// really exited.
+#[gpui::test]
+async fn a_delete_waits_for_the_tabs_agent_to_exit_before_taking_anything(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "a.txt": "" })).await;
+    let target = open_session("gone");
+    let (panel, mut cx) = panel_with(
+        &["/root"],
+        vec![target.clone(), open_session("kept")],
+        Vec::new(),
+        fs.clone(),
+        cx,
+    )
+    .await;
+    let workspace = panel_workspace(&panel, &mut cx);
+    let tab = tab_in_workspace(Some("gone"), &workspace, &mut cx);
+    let (exit, exited) = futures::channel::oneshot::channel::<()>();
+    cx.update(|_, cx| crate::agent_tabs::simulate_cli_exit_on(&tab, exited, cx));
+    cx.run_until_parked();
+    let provider = Arc::new(StoreProvider::default());
+
+    cx.update(|window, cx| {
+        super::actions::delete_session_with(&workspace, &target, provider.clone(), window, cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+
+    assert!(
+        !open_item_ids(&workspace, &mut cx).contains(&tab.entity_id()),
+        "the tab is closed before the wait"
+    );
+    assert!(
+        provider.removed().is_empty(),
+        "nothing is taken while the agent may still write"
+    );
+    assert_eq!(remaining_ids(&panel, &mut cx), vec!["gone", "kept"]);
+
+    exit.send(()).expect("the wait is still listening");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+
+    assert_eq!(provider.removed(), vec!["gone"]);
+    assert_eq!(remaining_ids(&panel, &mut cx), vec!["kept".to_string()]);
+    assert!(!has_agent_still_running(&workspace, &mut cx));
+}
+
+/// An agent still alive after the wait takes nothing with it: the sweep does
+/// not run, and the reader is told why.
+#[gpui::test]
+async fn a_delete_all_whose_agent_does_not_exit_takes_nothing_and_says_why(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/logs", json!({ "a.jsonl": "", "b.jsonl": "" }))
+        .await;
+    fs.insert_tree("/root", json!({ "a.txt": "" })).await;
+    let (panel, mut cx) = panel_with(
+        &["/root"],
+        vec![open_session("a"), open_session("b")],
+        vec![
+            ("a", vec![PathBuf::from("/logs/a.jsonl")]),
+            ("b", vec![PathBuf::from("/logs/b.jsonl")]),
+        ],
+        fs.clone(),
+        cx,
+    )
+    .await;
+    let workspace = panel_workspace(&panel, &mut cx);
+    let tab = tab_in_workspace(Some("a"), &workspace, &mut cx);
+    let (_never_sent, exited) = futures::channel::oneshot::channel::<()>();
+    cx.update(|_, cx| crate::agent_tabs::simulate_cli_exit_on(&tab, exited, cx));
+    cx.run_until_parked();
+
+    click_delete_all(&mut cx);
+    cx.simulate_prompt_answer("Move to Trash");
+    cx.run_until_parked();
+    assert!(
+        trashed_names(&fs).is_empty(),
+        "nothing goes during the wait"
+    );
+
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+
+    assert!(
+        trashed_names(&fs).is_empty(),
+        "nothing goes while an agent is still running"
+    );
+    assert_eq!(remaining_ids(&panel, &mut cx), vec!["a", "b"]);
+    assert!(has_agent_still_running(&workspace, &mut cx));
+}
+
+/// A terminal running an agent CLI as a task, with nothing behind it: the
+/// test says when the process exits.
+fn running_agent_terminal(cx: &mut TestAppContext) -> Entity<terminal::Terminal> {
+    let (commands, _commands_rx) = futures::channel::mpsc::unbounded();
+    let (completion_tx, completion_rx) = smol::channel::bounded(1);
+    cx.new(|cx| {
+        terminal::TerminalBuilder::new_remote_backed(
+            commands,
+            terminal::RemoteBackedOptions {
+                task: Some(terminal::TaskState {
+                    status: terminal::TaskStatus::Running,
+                    completion_rx,
+                    spawned_task: task::SpawnInTerminal::default(),
+                }),
+                completion_tx: Some(completion_tx),
+                title_override: None,
+            },
+            terminal::terminal_settings::CursorShape::default(),
+            terminal::terminal_settings::AlternateScroll::On,
+            None,
+            0,
+            cx.background_executor(),
+            util::paths::PathStyle::local(),
+        )
+        .expect("a terminal with nothing behind it builds")
+        .subscribe(cx)
+    })
+}
+
+/// The completion channel carries one message, and the notifier and the
+/// keep-awake guard listen on it too. A delete that waited there lost the
+/// exit to whichever asked first and refused a delete whose agent was gone;
+/// the terminal's own task status is not taken by anyone.
+#[gpui::test]
+async fn a_delete_sees_its_agent_exit_when_another_listener_took_the_message(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let terminal = running_agent_terminal(cx);
+    let competing = terminal.read_with(cx, |terminal, _| {
+        terminal
+            .task()
+            .map(|task| task.completion_rx.clone())
+            .expect("the terminal runs a task")
+    });
+    let heard = cx
+        .background_executor
+        .spawn(async move { competing.recv().await.ok() });
+    let finished = wait_for_exit_of(&terminal, cx);
+    cx.run_until_parked();
+
+    terminal.update(cx, |terminal, cx| {
+        terminal.remote_process_exited(Some(0), cx)
+    });
+    cx.run_until_parked();
+    assert!(heard.await.is_some(), "the other listener took the message");
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+
+    assert_eq!(finished.get(), Some(true), "the exit is seen all the same");
+}
+
+/// Starts a delete's wait on `terminal`'s CLI; the cell holds its answer once
+/// there is one.
+fn wait_for_exit_of(
+    terminal: &Entity<terminal::Terminal>,
+    cx: &mut TestAppContext,
+) -> std::rc::Rc<std::cell::Cell<Option<bool>>> {
+    let finished = std::rc::Rc::new(std::cell::Cell::new(None));
+    cx.update(|cx| {
+        let waited = crate::agent_tabs::wait_for_exit(
+            vec![crate::agent_tabs::StoppingCli::Terminal(terminal.clone())],
+            Duration::from_secs(5),
+            cx,
+        );
+        let finished = finished.clone();
+        cx.spawn(async move |_| finished.set(Some(waited.await)))
+            .detach();
+    });
+    finished
+}
+
+/// A CLI that never exits fails the wait once its time is up, and no sooner.
+#[gpui::test]
+async fn a_delete_whose_agent_never_exits_gives_up_at_the_deadline(cx: &mut TestAppContext) {
+    init_test(cx);
+    let terminal = running_agent_terminal(cx);
+    let finished = wait_for_exit_of(&terminal, cx);
+
+    cx.executor().advance_clock(Duration::from_secs(4));
+    cx.run_until_parked();
+    assert_eq!(finished.get(), None, "still waiting before the deadline");
+
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(finished.get(), Some(false));
+}
+
+fn has_untracked_tab_warning(
+    workspace: &Entity<workspace::Workspace>,
+    cx: &mut VisualTestContext,
+) -> bool {
+    let notification =
+        workspace::notifications::NotificationId::unique::<super::actions::UntrackedTabRunning>();
+    workspace.read_with(cx, |workspace, _| {
+        workspace.notification_ids().contains(&notification)
+    })
+}
+
+/// A fresh Antigravity tab follows no session Zode can name, yet its `agy`
+/// may be writing the one being deleted. While one runs in the project, a
+/// delete from Antigravity's store takes nothing and says to close it.
+#[gpui::test]
+async fn a_store_delete_waits_for_an_untracked_tab_of_its_agent_to_close(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "a.txt": "" })).await;
+    let target = SessionSummary {
+        agent: AgentKind::Antigravity,
+        log_path: None,
+        log_bytes: 0,
+        ..session("gone", "/root", "In agy's store", 300)
+    };
+    let (panel, mut cx) =
+        panel_with(&["/root"], vec![target.clone()], Vec::new(), fs.clone(), cx).await;
+    let workspace = panel_workspace(&panel, &mut cx);
+    let tab = agent_tab_in_workspace(
+        AgentKind::Antigravity.builtin_agent_id(),
+        None,
+        &workspace,
+        &mut cx,
+    );
+    tab.update(&mut cx, |tab, cx| tab.simulate_cli_alive(true, cx));
+    let provider = Arc::new(StoreProvider::default());
+
+    cx.update(|window, cx| {
+        super::actions::delete_session_with(&workspace, &target, provider.clone(), window, cx)
+    });
+    cx.run_until_parked();
+
+    assert!(cx.pending_prompt().is_none(), "nothing is asked");
+    assert!(provider.removed().is_empty());
+    assert_eq!(remaining_ids(&panel, &mut cx), vec!["gone".to_string()]);
+    assert!(has_untracked_tab_warning(&workspace, &mut cx));
+
+    tab.update(&mut cx, |tab, cx| tab.simulate_cli_alive(false, cx));
+    cx.update(|window, cx| {
+        super::actions::delete_session_with(&workspace, &target, provider.clone(), window, cx)
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.pending_prompt().is_some(),
+        "once its CLI has ended the delete is offered"
+    );
+}
+
+/// The same for a transcript: an untracked Codex tab in the session's folder
+/// may be writing the file the trash would take.
+#[gpui::test]
+async fn a_trash_delete_waits_for_an_untracked_tab_of_its_agent_to_close(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/logs", json!({ "gone.jsonl": "" })).await;
+    fs.insert_tree("/root", json!({ "a.txt": "" })).await;
+    let target = SessionSummary {
+        agent: AgentKind::Codex,
+        ..open_session("gone")
+    };
+    let (panel, mut cx) = panel_with(
+        &["/root"],
+        vec![target.clone()],
+        vec![("gone", vec![PathBuf::from("/logs/gone.jsonl")])],
+        fs.clone(),
+        cx,
+    )
+    .await;
+    let workspace = panel_workspace(&panel, &mut cx);
+    let claude_tab = tab_in_workspace(None, &workspace, &mut cx);
+    claude_tab.update(&mut cx, |tab, cx| tab.simulate_cli_alive(true, cx));
+    let provider: Arc<dyn agent_sessions::SessionProvider> = Arc::new(TestProvider {
+        deletions: [(
+            Arc::from("gone"),
+            Deletion::Trash(vec![PathBuf::from("/logs/gone.jsonl")]),
+        )]
+        .into_iter()
+        .collect(),
+        still_present: collections::HashSet::default(),
+    });
+
+    cx.update(|window, cx| {
+        super::actions::delete_session_with(&workspace, &target, provider.clone(), window, cx)
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.pending_prompt().is_some(),
+        "another agent's untracked tab is not in the way"
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+
+    let codex_tab = agent_tab_in_workspace(
+        AgentKind::Codex.builtin_agent_id(),
+        None,
+        &workspace,
+        &mut cx,
+    );
+    codex_tab.update(&mut cx, |tab, cx| tab.simulate_cli_alive(true, cx));
+    cx.update(|window, cx| {
+        super::actions::delete_session_with(&workspace, &target, provider.clone(), window, cx)
+    });
+    cx.run_until_parked();
+
+    assert!(cx.pending_prompt().is_none(), "nothing is asked");
+    assert!(trashed_names(&fs).is_empty());
+    assert_eq!(remaining_ids(&panel, &mut cx), vec!["gone".to_string()]);
+    assert!(has_untracked_tab_warning(&workspace, &mut cx));
+}
+
+/// A second delete of a session whose delete is still under way -- from
+/// another list, or a second click -- is ignored, and the session can be
+/// deleted again once the first has ended, however it ended.
+#[gpui::test]
+async fn a_second_delete_of_a_session_being_deleted_is_ignored_until_the_first_ends(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "a.txt": "" })).await;
+    let target = SessionSummary {
+        agent: AgentKind::Antigravity,
+        log_path: None,
+        log_bytes: 0,
+        ..session("busy", "/root", "Store in use", 300)
+    };
+    let (panel, mut cx) =
+        panel_with(&["/root"], vec![target.clone()], Vec::new(), fs.clone(), cx).await;
+    let workspace = panel_workspace(&panel, &mut cx);
+    let provider = Arc::new(StoreProvider {
+        refuse: [Arc::from("busy")].into_iter().collect(),
+        ..StoreProvider::default()
+    });
+    let delete = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            super::actions::delete_session_with(&workspace, &target, provider.clone(), window, cx)
+        });
+        cx.run_until_parked();
+    };
+
+    delete(&mut cx);
+    delete(&mut cx);
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(
+        cx.pending_prompt().is_none(),
+        "the second delete asked nothing"
+    );
+
+    delete(&mut cx);
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+    assert_eq!(provider.removed(), vec!["busy"]);
+
+    delete(&mut cx);
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+    assert_eq!(
+        provider.removed(),
+        vec!["busy", "busy"],
+        "a delete that failed no longer holds the session"
+    );
 }

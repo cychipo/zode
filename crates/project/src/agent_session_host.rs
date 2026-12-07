@@ -85,8 +85,19 @@ fn timeout_for(op: &SessionOp) -> Duration {
     }
 }
 
-/// The agents a listing asks for: every store there is.
-const ALL_AGENTS: [AgentKind; 4] = [
+/// The agents a listing on this machine reads: every store there is.
+const LOCAL_AGENTS: [AgentKind; 5] = [
+    AgentKind::Claude,
+    AgentKind::Codex,
+    AgentKind::Copilot,
+    AgentKind::OpenCode,
+    AgentKind::Antigravity,
+];
+
+/// The agents a listing asks a remote host for. Antigravity is left out: a
+/// host built before it was known cannot read the request that names it, and
+/// would answer the whole listing with an error.
+const REMOTE_AGENTS: [AgentKind; 4] = [
     AgentKind::Claude,
     AgentKind::Codex,
     AgentKind::Copilot,
@@ -132,7 +143,7 @@ impl AgentSessionHost {
         match self {
             Self::Local(providers) => {
                 let providers = providers.clone();
-                cx.background_spawn(async move { Ok(list_here(&providers, &ALL_AGENTS)) })
+                cx.background_spawn(async move { Ok(list_here(&providers, &LOCAL_AGENTS)) })
             }
             Self::Remote(remote) => remote.list(cx),
         }
@@ -365,7 +376,7 @@ impl RemoteSessionHost {
     }
 
     pub fn list(&self, cx: &App) -> Task<Result<SessionListing>> {
-        let agents = ALL_AGENTS.into_iter().map(WireAgent::from).collect();
+        let agents = REMOTE_AGENTS.into_iter().map(WireAgent::from).collect();
         let answer = self.request(SessionOp::List { agents }, cx);
         cx.background_spawn(async move {
             match answer.await? {
@@ -933,6 +944,20 @@ async fn delete_here(
                 CommandDeleteOutcome::Failed(message) => WireDeleteOutcome::Failed { message },
             })
         }
+        Deletion::Store => {
+            let removed = background
+                .spawn(async move { provider.remove_from_store(&id) })
+                .await;
+            Ok(match removed {
+                Ok(()) => WireDeleteOutcome::Gone,
+                Err(error) => {
+                    log::warn!("removing a {} session failed: {error:#}", agent.label());
+                    WireDeleteOutcome::Failed {
+                        message: format!("{error:#}"),
+                    }
+                }
+            })
+        }
     }
 }
 
@@ -1232,6 +1257,11 @@ mod tests {
         fn deletion(&self, _session: &SessionSummary) -> Deletion {
             self.deletion.clone()
         }
+        /// Refuses `busy`, the way a store in use by its agent would.
+        fn remove_from_store(&self, id: &str) -> Result<()> {
+            anyhow::ensure!(id != "busy", "the store is in use");
+            Ok(())
+        }
     }
 
     fn stub_session(id: &str, agent: AgentKind) -> SessionSummary {
@@ -1248,6 +1278,19 @@ mod tests {
             log_path: None,
             log_bytes: 0,
         }
+    }
+
+    /// Antigravity is listed from this machine's store, and never named in a
+    /// request to a host that may predate it.
+    #[test]
+    fn antigravity_is_listed_here_and_never_asked_of_a_remote_host() {
+        assert!(LOCAL_AGENTS.contains(&AgentKind::Antigravity));
+        assert!(!REMOTE_AGENTS.contains(&AgentKind::Antigravity));
+        assert!(
+            REMOTE_AGENTS
+                .iter()
+                .all(|agent| LOCAL_AGENTS.contains(agent))
+        );
     }
 
     fn found_only(found: Option<SessionSummary>) -> Arc<dyn SessionProvider> {
@@ -1557,6 +1600,51 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, vec!["s".to_string(), "s.jsonl".to_string()]);
+    }
+
+    /// A store its provider removes from is asked to, and its answer is what
+    /// the client hears: gone, or why not.
+    #[gpui::test]
+    async fn a_delete_from_a_providers_own_store_reports_what_the_store_said(
+        cx: &mut TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.executor());
+        for (id, expected) in [
+            ("s", WireDeleteOutcome::Gone),
+            (
+                "busy",
+                WireDeleteOutcome::Failed {
+                    message: "the store is in use".to_string(),
+                },
+            ),
+        ] {
+            let provider: Arc<dyn SessionProvider> = Arc::new(StubProvider {
+                agent: AgentKind::Antigravity,
+                found: Some(stub_session(id, AgentKind::Antigravity)),
+                deletion: Deletion::Store,
+            });
+            let service = service_with(provider, fs.clone(), cx);
+            let answer = cx
+                .spawn(async move |mut cx| {
+                    AgentSessionService::answer(
+                        &service,
+                        SessionOp::Delete {
+                            agent: WireAgent::Antigravity,
+                            id: id.to_string(),
+                        },
+                        &mut cx,
+                    )
+                    .await
+                })
+                .await
+                .expect("a delete of a held session answers");
+            assert_eq!(
+                answer,
+                SessionOpResult::Delete { outcome: expected },
+                "{id}"
+            );
+        }
+        assert!(fs.trash_entries().is_empty(), "nothing goes to the trash");
     }
 
     /// A trash that fails is a failure the client hears about. Nothing falls

@@ -82,8 +82,29 @@ mod tests {
     fn the_default_font_families_are_embedded() {
         let embedded = Assets::embedded_font_paths();
 
-        for family in ["JetBrainsMono", "JetBrainsMonoNL"] {
-            for style in ["Regular", "Italic", "Bold", "BoldItalic"] {
+        // The design draws weights 400, 500, 600 and 700 in both families, so
+        // each of them needs its own file -- a missing one is faked by the
+        // platform rather than reported.
+        for (family, styles) in [
+            (
+                "JetBrainsMono",
+                &[
+                    "Regular",
+                    "Italic",
+                    "Medium",
+                    "MediumItalic",
+                    "SemiBold",
+                    "SemiBoldItalic",
+                    "Bold",
+                    "BoldItalic",
+                ][..],
+            ),
+            (
+                "JetBrainsMonoNL",
+                &["Regular", "Italic", "Bold", "BoldItalic"][..],
+            ),
+        ] {
+            for style in styles {
                 let path = format!("fonts/jetbrains-mono/{family}-{style}.ttf");
                 assert!(
                     embedded.contains(&path),
@@ -93,11 +114,19 @@ mod tests {
         }
 
         // `ui_font_family` defaults to `Inter`, and `.ZodeSans` resolves to it too
-        // (`gpui::font_name_with_fallbacks`), so both routes land here. Only these
-        // four styles: the UI asks for regular and semibold, upright and italic,
-        // and `Assets::load_fonts` takes `.ttf` alone -- the `.otf` and variable
-        // builds Inter also ships would be skipped in silence.
-        for style in ["Regular", "Italic", "SemiBold", "SemiBoldItalic"] {
+        // (`gpui::font_name_with_fallbacks`), so both routes land here. Only the
+        // `.ttf` builds: `Assets::load_fonts` takes `.ttf` alone -- the `.otf` and
+        // variable builds Inter also ships would be skipped in silence.
+        for style in [
+            "Regular",
+            "Italic",
+            "Medium",
+            "MediumItalic",
+            "SemiBold",
+            "SemiBoldItalic",
+            "Bold",
+            "BoldItalic",
+        ] {
             let path = format!("fonts/inter/Inter-{style}.ttf");
             assert!(
                 embedded.contains(&path),

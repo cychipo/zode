@@ -20,7 +20,9 @@ use workspace::{
 };
 
 use crate::{
-    TerminalView, default_working_directory,
+    TerminalView,
+    agent_resume::AgentSession,
+    default_working_directory,
     terminal_panel::{TerminalPanel, new_terminal_pane},
 };
 
@@ -419,6 +421,11 @@ impl Domain for TerminalDb {
         sql! (
             ALTER TABLE terminals ADD COLUMN custom_title TEXT;
         ),
+        // The agent session running in the tab, as JSON, so a restart can
+        // resume it. Absent for a tab with no agent in it.
+        sql! (
+            ALTER TABLE terminals ADD COLUMN agent_session TEXT;
+        ),
     ];
 }
 
@@ -510,6 +517,52 @@ impl TerminalDb {
             WHERE item_id = ? AND workspace_id = ?
         }
     }
+
+    pub async fn save_agent_session(
+        &self,
+        item_id: ItemId,
+        workspace_id: WorkspaceId,
+        agent_session: Option<AgentSession>,
+    ) -> Result<()> {
+        let agent_session = agent_session
+            .map(|session| serde_json::to_string(&session))
+            .transpose()?;
+        self.write(move |conn| {
+            let query = "INSERT INTO terminals (item_id, workspace_id, agent_session)
+                VALUES (?1, ?2, ?3)
+                ON CONFLICT (workspace_id, item_id) DO UPDATE SET
+                    agent_session = excluded.agent_session";
+            let mut statement = Statement::prepare(conn, query)?;
+            let mut next_index = statement.bind(&item_id, 1)?;
+            next_index = statement.bind(&workspace_id, next_index)?;
+            statement.bind(&agent_session, next_index)?;
+            statement.exec()
+        })
+        .await
+    }
+
+    /// The agent session the tab was running. A row this build cannot read —
+    /// written by a later one in another shape — reads as no session, so the
+    /// tab still comes back as a shell. Its flags are typed into that shell,
+    /// so they pass the same checks as ones read off a live command line.
+    pub fn get_agent_session(
+        &self,
+        item_id: ItemId,
+        workspace_id: WorkspaceId,
+    ) -> Result<Option<AgentSession>> {
+        Ok(self
+            .get_agent_session_json(item_id, workspace_id)?
+            .and_then(|json| serde_json::from_str::<AgentSession>(&json).log_err())
+            .map(AgentSession::revalidated))
+    }
+
+    query! {
+        fn get_agent_session_json(item_id: ItemId, workspace_id: WorkspaceId) -> Result<Option<String>> {
+            SELECT agent_session
+            FROM terminals
+            WHERE item_id = ? AND workspace_id = ?
+        }
+    }
 }
 
 #[cfg(test)]
@@ -518,7 +571,7 @@ mod tests {
     use gpui::TestAppContext;
     use project::FakeFs;
     use settings::SettingsStore;
-    use workspace::MultiWorkspace;
+    use workspace::{MultiWorkspace, WorkspaceDb};
 
     fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -553,6 +606,130 @@ mod tests {
         let weak_workspace = cx.weak_entity();
         let project = workspace.project().downgrade();
         cx.new(|cx| TerminalView::new(terminal, weak_workspace, None, project, window, cx))
+    }
+
+    /// The tab's other columns are written by their own upserts, so writing
+    /// the agent must neither wipe them nor be wiped by them, and a tab whose
+    /// agent has exited must stop resuming it.
+    #[gpui::test]
+    async fn an_agent_session_round_trips_beside_the_folder_and_the_title(
+        _cx: &mut TestAppContext,
+    ) {
+        // Opened first and under the same name: `terminals` has a foreign key
+        // into `workspaces`.
+        let workspaces = WorkspaceDb::open_test_db("an_agent_session_round_trips").await;
+        let db = TerminalDb::open_test_db("an_agent_session_round_trips").await;
+        let workspace_id = workspaces.next_id().await.expect("workspace row inserts");
+        let session = AgentSession {
+            session_id: "52350b06-89c9-4d88-b65b-ccc7f914a079".to_string(),
+            flags: vec!["--dangerously-skip-permissions".to_string()],
+        };
+
+        assert_eq!(
+            db.get_agent_session(7, workspace_id).expect("query runs"),
+            None
+        );
+        db.save_working_directory(7, workspace_id, PathBuf::from("/elsewhere"))
+            .await
+            .expect("folder saves");
+        db.save_agent_session(7, workspace_id, Some(session.clone()))
+            .await
+            .expect("agent saves");
+        db.save_custom_title(7, workspace_id, Some("work".to_string()))
+            .await
+            .expect("title saves");
+
+        assert_eq!(
+            db.get_agent_session(7, workspace_id).expect("query runs"),
+            Some(session)
+        );
+        assert_eq!(
+            db.get_working_directory(7, workspace_id)
+                .expect("query runs"),
+            Some(PathBuf::from("/elsewhere"))
+        );
+        assert_eq!(
+            db.get_custom_title(7, workspace_id).expect("query runs"),
+            Some("work".to_string())
+        );
+
+        db.save_agent_session(7, workspace_id, None)
+            .await
+            .expect("agent clears");
+        assert_eq!(
+            db.get_agent_session(7, workspace_id).expect("query runs"),
+            None
+        );
+    }
+
+    /// A row in a shape this build cannot read still lets the tab come back,
+    /// as a shell.
+    #[gpui::test]
+    async fn an_unreadable_agent_session_reads_as_none(_cx: &mut TestAppContext) {
+        let workspaces = WorkspaceDb::open_test_db("an_unreadable_agent_session").await;
+        let db = TerminalDb::open_test_db("an_unreadable_agent_session").await;
+        let workspace_id = workspaces.next_id().await.expect("workspace row inserts");
+        db.write(move |conn| {
+            let mut statement = Statement::prepare(
+                conn,
+                "INSERT INTO terminals (item_id, workspace_id, agent_session) VALUES (?1, ?2, ?3)",
+            )?;
+            let mut next_index = statement.bind(&3_u64, 1)?;
+            next_index = statement.bind(&workspace_id, next_index)?;
+            statement.bind(&"{\"agent\":\"from the future\"}", next_index)?;
+            statement.exec()
+        })
+        .await
+        .expect("row inserts");
+
+        assert_eq!(
+            db.get_agent_session(3, workspace_id).expect("query runs"),
+            None
+        );
+    }
+
+    /// The flags are typed into a shell on restore, so a row edited outside
+    /// this editor is held to the same rules as a command line read live.
+    #[gpui::test]
+    async fn flags_read_back_are_held_to_the_launch_rules(_cx: &mut TestAppContext) {
+        let workspaces = WorkspaceDb::open_test_db("flags_read_back_are_held").await;
+        let db = TerminalDb::open_test_db("flags_read_back_are_held").await;
+        let workspace_id = workspaces.next_id().await.expect("workspace row inserts");
+        let tampered = serde_json::json!({
+            "session_id": "52350b06-89c9-4d88-b65b-ccc7f914a079",
+            "flags": [
+                "--mcp-config", "x",
+                "$(x)",
+                "--model", "$(whoami)",
+                "--model", "opus",
+                "--dangerously-skip-permissions",
+            ],
+        })
+        .to_string();
+        db.write(move |conn| {
+            let mut statement = Statement::prepare(
+                conn,
+                "INSERT INTO terminals (item_id, workspace_id, agent_session) VALUES (?1, ?2, ?3)",
+            )?;
+            let mut next_index = statement.bind(&4_u64, 1)?;
+            next_index = statement.bind(&workspace_id, next_index)?;
+            statement.bind(&tampered.as_str(), next_index)?;
+            statement.exec()
+        })
+        .await
+        .expect("row inserts");
+
+        assert_eq!(
+            db.get_agent_session(4, workspace_id).expect("query runs"),
+            Some(AgentSession {
+                session_id: "52350b06-89c9-4d88-b65b-ccc7f914a079".to_string(),
+                flags: vec![
+                    "--model".to_string(),
+                    "opus".to_string(),
+                    "--dangerously-skip-permissions".to_string(),
+                ],
+            })
+        );
     }
 
     #[gpui::test]

@@ -8,11 +8,12 @@ use settings::{Settings as _, SettingsStore};
 
 use crate::panel::RemindersPanel;
 
-/// The white glyph drawn as a template, so macOS colors it for the menu bar.
+/// The cube mark drawn as a template, so macOS colors it for the menu bar. Its
+/// three faces differ only in alpha, the one thing a template keeps.
 #[cfg(target_os = "macos")]
 const ICON: (&[u8], bool) = (include_bytes!("../resources/status-icon@2x.png"), true);
-/// The app icon in color: trays elsewhere have light and dark panels alike, and
-/// no template convention.
+/// The frameless logo mark in color: trays elsewhere have light and dark panels
+/// alike, and no template convention.
 #[cfg(not(target_os = "macos"))]
 const ICON: (&[u8], bool) = (include_bytes!("../resources/tray-icon.png"), false);
 

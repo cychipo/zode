@@ -208,6 +208,30 @@ fn project_of(fixture: &Fixture, containers: &[(&str, RunState)]) -> Vec<Resourc
         .collect()
 }
 
+/// The branch and its button sit in the detail header, not in a row of
+/// their own under it.
+#[gpui::test]
+async fn the_branch_chip_and_its_button_are_in_the_header(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let containers = project_of(&fixture, &[("web", RunState::Running)]);
+    let (harness, cx) = harness(cx, FakeBackend::docker().holding(containers)).await;
+
+    harness.open("web", cx).await;
+    let header = cx
+        .debug_bounds("container-detail-header")
+        .expect("the header is drawn");
+    for selector in ["container-checkout-state", "container-switch-branch"] {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"));
+        assert!(
+            bounds.origin.y >= header.origin.y
+                && bounds.origin.y + bounds.size.height <= header.origin.y + header.size.height,
+            "{selector} at {bounds:?} is outside the header at {header:?}"
+        );
+    }
+}
+
 #[gpui::test]
 async fn the_button_is_shown_only_for_a_compose_container_in_a_git_checkout(
     cx: &mut TestAppContext,

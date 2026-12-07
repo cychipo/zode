@@ -2,19 +2,23 @@ use alacritty_terminal::vte::ansi::{
     CursorShape as AlacCursorShape, CursorStyle as AlacCursorStyle,
 };
 use collections::HashMap;
-use gpui::{FontFallbacks, FontFeatures, FontWeight, Pixels, px};
+use gpui::{
+    AbsoluteLength, App, FontFallbacks, FontFeatures, FontWeight, Pixels, SharedString,
+    TextStyleRefinement, px, relative,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use settings::AlternateScroll;
 
+use settings::Settings as _;
 use settings::{
     IntoGpui, PathHyperlinkRegex, RegisterSetting, ShowScrollbar, TerminalBlink,
     TerminalDockPosition, TerminalLineHeight, VenvSettings, WorkingDirectory,
     merge_from::MergeFrom,
 };
 use task::Shell;
-use theme_settings::FontFamilyName;
+use theme_settings::{FontFamilyName, ThemeSettings};
 
 #[derive(Copy, Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 pub struct Toolbar {
@@ -137,6 +141,62 @@ impl settings::Settings for TerminalSettings {
     }
 }
 
+/// The font a standalone terminal draws its cells in, resolved from the
+/// `terminal` settings, falling back to the buffer font, and following the
+/// buffer font zoom. Anything that should read like the terminal -- an agent's
+/// chat drawn over its CLI -- takes it from here so the two never drift.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalFont {
+    pub family: SharedString,
+    pub fallbacks: Option<FontFallbacks>,
+    pub features: FontFeatures,
+    pub weight: FontWeight,
+    pub size: Pixels,
+    /// A multiple of `size`.
+    pub line_height: f32,
+}
+
+impl TerminalFont {
+    pub fn resolve(cx: &App) -> Self {
+        let theme = ThemeSettings::get_global(cx);
+        let terminal = TerminalSettings::get_global(cx);
+        Self {
+            family: terminal.font_family.as_ref().map_or_else(
+                || theme.buffer_font.family.clone(),
+                |family| family.0.clone().into(),
+            ),
+            fallbacks: terminal
+                .font_fallbacks
+                .as_ref()
+                .or(theme.buffer_font.fallbacks.as_ref())
+                .cloned(),
+            features: terminal
+                .font_features
+                .clone()
+                .unwrap_or_else(FontFeatures::disable_ligatures),
+            weight: terminal.font_weight.unwrap_or_default(),
+            size: terminal.font_size.map_or_else(
+                || theme.buffer_font_size(cx),
+                |size| theme_settings::adjusted_font_size(size, cx),
+            ),
+            line_height: terminal.line_height.value(),
+        }
+    }
+
+    /// The font as a text style, its line height relative to its size.
+    pub fn refinement(&self) -> TextStyleRefinement {
+        TextStyleRefinement {
+            font_family: Some(self.family.clone()),
+            font_fallbacks: self.fallbacks.clone(),
+            font_features: Some(self.features.clone()),
+            font_weight: Some(self.weight),
+            font_size: Some(AbsoluteLength::Pixels(self.size)),
+            line_height: Some(relative(self.line_height)),
+            ..TextStyleRefinement::default()
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CursorShape {
@@ -179,5 +239,103 @@ impl From<CursorShape> for AlacCursorStyle {
             shape: value.into(),
             blinking: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, UpdateGlobal as _};
+    use settings::SettingsStore;
+
+    fn init(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+    }
+
+    fn update(cx: &mut TestAppContext, change: impl FnOnce(&mut settings::SettingsContent)) {
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, change);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn the_terminal_font_follows_the_terminal_settings(cx: &mut TestAppContext) {
+        init(cx);
+        update(cx, |settings| {
+            let terminal = settings.terminal.get_or_insert_default();
+            terminal.font_family = Some(FontFamilyName("Terminal Mono".into()));
+            terminal.font_size = Some(settings::FontSize(15.));
+            terminal.line_height = Some(TerminalLineHeight::Custom(1.6));
+            terminal.font_fallbacks = Some(vec![FontFamilyName("Fallback Mono".into())]);
+            terminal.font_weight = Some(settings::FontWeightContent(500.));
+            terminal.font_features = Some(settings::FontFeaturesContent(
+                [("calt".to_string(), 1)].into_iter().collect(),
+            ));
+        });
+        cx.update(|cx| {
+            let font = TerminalFont::resolve(cx);
+            assert_eq!(font.family.as_ref(), "Terminal Mono");
+            assert_eq!(font.size, px(15.));
+            assert_eq!(font.line_height, 1.6);
+            assert_eq!(font.weight, FontWeight(500.));
+            assert_eq!(
+                font.fallbacks,
+                Some(FontFallbacks::from_fonts(vec!["Fallback Mono".to_string()]))
+            );
+            assert_eq!(font.features.tag_value_list(), &[("calt".to_string(), 1)]);
+            let refinement = font.refinement();
+            assert_eq!(refinement.line_height, Some(relative(1.6)));
+            assert_eq!(refinement.font_size, Some(AbsoluteLength::Pixels(px(15.))));
+        });
+    }
+
+    /// With nothing set for the terminal, it draws in the buffer font at the
+    /// buffer size, without ligatures.
+    #[gpui::test]
+    fn an_unset_terminal_font_falls_back_to_the_buffer_font(cx: &mut TestAppContext) {
+        init(cx);
+        update(cx, |settings| {
+            settings.theme.buffer_font_family = Some(FontFamilyName("Buffer Mono".into()));
+            settings.theme.buffer_font_size = Some(settings::FontSize(13.));
+        });
+        // The shipped defaults name a terminal font, so a user file cannot
+        // unset it; the settings are cleared where they are read instead.
+        cx.update(|cx| {
+            let mut terminal = TerminalSettings::get_global(cx).clone();
+            terminal.font_family = None;
+            terminal.font_size = None;
+            terminal.font_fallbacks = None;
+            terminal.font_weight = None;
+            terminal.font_features = None;
+            TerminalSettings::override_global(terminal, cx);
+        });
+        cx.update(|cx| {
+            let font = TerminalFont::resolve(cx);
+            assert_eq!(font.family.as_ref(), "Buffer Mono");
+            assert_eq!(font.size, px(13.));
+            assert_eq!(font.weight, FontWeight::default());
+            assert_eq!(font.features, FontFeatures::disable_ligatures());
+        });
+    }
+
+    /// The buffer zoom moves the terminal's own size by the same step.
+    #[gpui::test]
+    fn the_terminal_font_follows_the_buffer_zoom(cx: &mut TestAppContext) {
+        init(cx);
+        update(cx, |settings| {
+            settings.terminal.get_or_insert_default().font_size = Some(settings::FontSize(12.));
+            settings.theme.buffer_font_size = Some(settings::FontSize(13.));
+        });
+        cx.update(|cx| {
+            theme_settings::increase_buffer_font_size(cx);
+            theme_settings::increase_buffer_font_size(cx);
+            assert_eq!(TerminalFont::resolve(cx).size, px(14.));
+        });
     }
 }

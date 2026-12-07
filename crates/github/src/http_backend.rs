@@ -996,6 +996,26 @@ impl GithubBackend for HttpBackend {
         })
     }
 
+    fn close_pull_request(&self, pull_request_id: String) -> GithubFuture<()> {
+        let variables = json!({ "pullRequestId": pull_request_id });
+        self.run_write(move |transport, ticket| async move {
+            transport
+                .graphql_mutation(ticket, documents::CLOSE_PULL_REQUEST, variables)
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn reopen_pull_request(&self, pull_request_id: String) -> GithubFuture<()> {
+        let variables = json!({ "pullRequestId": pull_request_id });
+        self.run_write(move |transport, ticket| async move {
+            transport
+                .graphql_mutation(ticket, documents::REOPEN_PULL_REQUEST, variables)
+                .await?;
+            Ok(())
+        })
+    }
+
     fn delete_branch_at(
         &self,
         repository_node_id: String,

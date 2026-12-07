@@ -11,7 +11,7 @@ use project::{AgentId, Project};
 use util::command::CommandHost;
 use workspace::{RemoteConnectionIdentity, StatusBarSettings, item::Settings as _};
 
-use crate::{Outcome, SourceState, UNAVAILABLE_FOR_CONNECTION, claude, codex};
+use crate::{Outcome, SourceState, UNAVAILABLE_FOR_CONNECTION, UsageWindow, claude, codex};
 
 /// How often the quota is re-read while some window has the user's attention.
 ///
@@ -30,14 +30,156 @@ const POLL_INTERVAL: Duration = Duration::from_secs(60);
 /// screen.
 const ACTIVATION_MIN_INTERVAL: Duration = Duration::from_secs(30);
 
-/// Whether an ask came from a person or from a window regaining focus, which
-/// decides whether it may be skipped.
+/// Longest Claude's reads are put off after the endpoint refused for tempo,
+/// whatever the server asked for.
+const RATE_LIMIT_WAIT_CAP: Duration = Duration::from_secs(30 * 60);
+
+/// Whether an ask came from a person, a window regaining focus or the poll
+/// loop, which decides whether it may be skipped.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PollReason {
     /// A window regained focus. Skippable when an attempt was made recently.
     Activation,
+    /// The poll loop came round.
+    Tick,
     /// Someone pressed refresh. Never skipped.
     Manual,
+}
+
+/// How Claude's quota is being read, decided by what the endpoint last said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ClaudePolling {
+    /// The last read worked, or none has been made.
+    Reading,
+    /// The last read failed for a reason that asking at the usual pace does
+    /// not make worse.
+    Failing(claude::Unavailable),
+    /// Refused for tempo: no read before `until`.
+    BackingOff { refusals: u32, until: DateTime<Utc> },
+    /// The token was refused. Reads go no further than the keychain until
+    /// Claude Code holds a different token or someone presses refresh.
+    Halted(claude::TokenFingerprint),
+}
+
+/// What the next read does about Claude.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClaudeAsk {
+    Skip,
+    /// Read, but send nothing while Claude Code still holds `refused`.
+    Ask {
+        refused: Option<claude::TokenFingerprint>,
+    },
+}
+
+pub(crate) fn claude_ask(
+    polling: &ClaudePolling,
+    reason: PollReason,
+    now: DateTime<Utc>,
+) -> ClaudeAsk {
+    match polling {
+        _ if reason == PollReason::Manual => ClaudeAsk::Ask { refused: None },
+        ClaudePolling::Reading | ClaudePolling::Failing(_) => ClaudeAsk::Ask { refused: None },
+        ClaudePolling::BackingOff { until, .. } if now < *until => ClaudeAsk::Skip,
+        ClaudePolling::BackingOff { .. } => ClaudeAsk::Ask { refused: None },
+        ClaudePolling::Halted(refused) => ClaudeAsk::Ask {
+            refused: Some(*refused),
+        },
+    }
+}
+
+/// The pace after an answer. `jitter`, in `0..1`, takes up to a quarter off a
+/// wait the server did not name, so every machine refused at once does not
+/// come back at once.
+pub(crate) fn next_claude_polling(
+    previous: &ClaudePolling,
+    answer: &Result<Vec<UsageWindow>, claude::Unavailable>,
+    now: DateTime<Utc>,
+    jitter: f64,
+) -> ClaudePolling {
+    match answer {
+        Ok(_) => ClaudePolling::Reading,
+        Err(claude::Unavailable::Unauthorized(token)) => ClaudePolling::Halted(*token),
+        Err(claude::Unavailable::RateLimited { retry_after }) => {
+            let refusals = match previous {
+                ClaudePolling::BackingOff { refusals, .. } => refusals.saturating_add(1),
+                _ => 1,
+            };
+            let wait = rate_limit_wait(refusals, *retry_after, jitter);
+            let until = chrono::Duration::from_std(wait)
+                .ok()
+                .and_then(|wait| now.checked_add_signed(wait))
+                .unwrap_or(now);
+            ClaudePolling::BackingOff { refusals, until }
+        }
+        Err(other) => ClaudePolling::Failing(other.clone()),
+    }
+}
+
+/// How long to wait after the `refusals`-th refusal in a row: what the server
+/// asked for when it said, else double the poll interval per refusal. Both are
+/// capped.
+pub(crate) fn rate_limit_wait(
+    refusals: u32,
+    retry_after: Option<Duration>,
+    jitter: f64,
+) -> Duration {
+    if let Some(asked) = retry_after {
+        return asked.min(RATE_LIMIT_WAIT_CAP);
+    }
+    let doublings = refusals.min(16);
+    let wait = POLL_INTERVAL
+        .saturating_mul(2u32.pow(doublings))
+        .min(RATE_LIMIT_WAIT_CAP);
+    wait.mul_f64(1.0 - 0.25 * jitter.clamp(0.0, 1.0))
+}
+
+/// What to log when the pace changes. Nothing while it stays the same, so a
+/// refusal that lasts all day is one line, not one a minute.
+pub(crate) fn claude_polling_change(
+    previous: &ClaudePolling,
+    next: &ClaudePolling,
+    now: DateTime<Utc>,
+) -> Option<(log::Level, String)> {
+    match (previous, next) {
+        (ClaudePolling::Reading, ClaudePolling::Reading) => None,
+        (_, ClaudePolling::Reading) => Some((log::Level::Info, "claude usage: reading again".into())),
+        (ClaudePolling::Failing(before), ClaudePolling::Failing(after)) if before == after => None,
+        (_, ClaudePolling::Failing(reason)) => Some((
+            log::Level::Warn,
+            format!("claude usage: no read ({reason:?})"),
+        )),
+        (ClaudePolling::BackingOff { .. }, ClaudePolling::BackingOff { .. }) => None,
+        (_, ClaudePolling::BackingOff { until, .. }) => Some((
+            log::Level::Warn,
+            format!(
+                "claude usage: rate limited; the next read waits {}s",
+                (*until - now).num_seconds().max(0)
+            ),
+        )),
+        (ClaudePolling::Halted(_), ClaudePolling::Halted(_)) => None,
+        (_, ClaudePolling::Halted(_)) => Some((
+            log::Level::Warn,
+            "claude usage: the endpoint refused the sign-in (401); reads stop until Claude Code signs in again or refresh is pressed".into(),
+        )),
+    }
+}
+
+/// A number in `0..1` that differs from call to call, for spreading waits.
+fn jitter() -> f64 {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let bits = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    (bits >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// What one read brought back.
+struct Answers {
+    /// `None` when Claude was skipped, which leaves its source as it was.
+    claude_outcome: Option<Outcome>,
+    /// The raw answer, when one was asked for, to set the pace from.
+    claude_answer: Option<Result<Vec<UsageWindow>, claude::Unavailable>>,
+    codex: Outcome,
 }
 
 struct GlobalAgentUsageStore(Entity<AgentUsageStore>);
@@ -129,6 +271,8 @@ pub(crate) struct AgentUsageStore {
     /// leave every activation unthrottled, and each one now costs a retry chain
     /// rather than one request.
     last_polled_at: Option<DateTime<Utc>>,
+    /// The pace Claude is read at, set by its last answer.
+    claude_polling: ClaudePolling,
     /// The interval loop, held so it stops when no window is active.
     _poll: Option<Task<()>>,
     _fetch: Option<Task<()>>,
@@ -348,6 +492,7 @@ impl AgentUsageStore {
             ],
             fetching: false,
             last_polled_at: None,
+            claude_polling: ClaudePolling::Reading,
             _poll: None,
             _fetch: None,
         }
@@ -423,7 +568,7 @@ impl AgentUsageStore {
             }
             return;
         }
-        self.refresh(cx);
+        self.refresh(reason, cx);
         self.restart_timer(cx);
     }
 
@@ -458,7 +603,9 @@ impl AgentUsageStore {
                 if !cx.update(|cx| Self::should_keep_polling(cx)) {
                     return;
                 }
-                let carry_on = this.update(cx, |this, cx| this.refresh(cx)).is_ok();
+                let carry_on = this
+                    .update(cx, |this, cx| this.refresh(PollReason::Tick, cx))
+                    .is_ok();
                 if !carry_on {
                     return;
                 }
@@ -479,14 +626,30 @@ impl AgentUsageStore {
         Outcome::Clear("switched off in status bar settings".into())
     }
 
+    /// What this read does about Claude.
+    pub(crate) fn claude_ask(
+        &self,
+        claude_on: bool,
+        reason: PollReason,
+        now: DateTime<Utc>,
+    ) -> Option<ClaudeAsk> {
+        claude_on.then(|| claude_ask(&self.claude_polling, reason, now))
+    }
+
     /// Reads both agents' quota once, concurrently.
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    ///
+    /// The read runs on the background executor: it spawns `codex`, may shell
+    /// out to the keychain, and waits on HTTP, and any one of those blocking
+    /// for a moment is a moment the whole UI does not draw.
+    fn refresh(&mut self, reason: PollReason, cx: &mut Context<Self>) {
         if self.fetching {
             return;
         }
 
         let (claude_on, codex_on) = Self::agents_to_fetch(StatusBarSettings::get_global(cx));
-        if !claude_on && !codex_on {
+        let claude = self.claude_ask(claude_on, reason, Utc::now());
+        let asks_claude = matches!(claude, Some(ClaudeAsk::Ask { .. }));
+        if !asks_claude && !codex_on {
             // Returning before `fetching` and `last_polled_at` are stamped is
             // load-bearing: stamping them and then never landing an `apply` to
             // clear `fetching` would wedge the store for good.
@@ -505,16 +668,44 @@ impl AgentUsageStore {
 
         let http_client = cx.http_client();
         let executor = cx.background_executor().clone();
+        let reading =
+            cx.background_spawn(read_both(target, claude, codex_on, http_client, executor));
         self._fetch = Some(cx.spawn(async move |this, cx| {
-            let (claude_outcome, codex_outcome) =
-                read_both(target, claude_on, codex_on, http_client, executor).await;
-
+            let answers = reading.await;
             this.update(cx, |this, cx| {
-                this.apply(claude_outcome, codex_outcome, Utc::now());
+                this.apply_answers(answers, Utc::now(), jitter());
                 cx.notify();
             })
             .ok();
         }));
+    }
+
+    fn apply_answers(&mut self, answers: Answers, now: DateTime<Utc>, jitter: f64) {
+        match answers.claude_outcome {
+            Some(claude) => self.apply(claude, answers.codex, now),
+            // Skipped: Claude's source stays exactly as it was.
+            None => {
+                self.fetching = false;
+                self.sources[1].apply(answers.codex, now);
+            }
+        }
+        if let Some(answer) = &answers.claude_answer {
+            self.record_claude_answer(answer, now, jitter);
+        }
+    }
+
+    /// Sets Claude's pace from its answer, and says so when it changes.
+    pub(crate) fn record_claude_answer(
+        &mut self,
+        answer: &Result<Vec<UsageWindow>, claude::Unavailable>,
+        now: DateTime<Utc>,
+        jitter: f64,
+    ) {
+        let next = next_claude_polling(&self.claude_polling, answer, now, jitter);
+        if let Some((level, line)) = claude_polling_change(&self.claude_polling, &next, now) {
+            log::log!(level, "{line}");
+        }
+        self.claude_polling = next;
     }
 
     /// Folds both outcomes into the displayed state.
@@ -542,51 +733,59 @@ impl AgentUsageStore {
 /// Reads both agents' quota once, concurrently, from wherever `target` says.
 ///
 /// Concurrently, and neither waits on the other: one agent being absent must
-/// not delay the other's numbers by a process spawn. A disabled agent
-/// substitutes a `ready` future rather than dropping out of the `join`, so the
-/// concurrency shape is unchanged whichever agents are on.
+/// not delay the other's numbers by a process spawn. A disabled or skipped
+/// agent substitutes a `ready` future rather than dropping out of the `join`,
+/// so the concurrency shape is unchanged whichever agents are on. `claude` is
+/// `None` when Claude is switched off.
 async fn read_both(
     target: FetchTarget,
-    claude_on: bool,
+    claude: Option<ClaudeAsk>,
     codex_on: bool,
     http_client: Arc<dyn http_client::HttpClient>,
     executor: gpui::BackgroundExecutor,
-) -> (Outcome, Outcome) {
+) -> Answers {
     use futures::future::Either;
 
+    let unavailable = || Answers {
+        claude_outcome: match claude {
+            Some(ClaudeAsk::Skip) => None,
+            _ => Some(Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into())),
+        },
+        claude_answer: None,
+        codex: Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into()),
+    };
     let (host, label) = match target {
         FetchTarget::ThisMachine => (None, None),
-        FetchTarget::NoConnection => {
-            return (
-                Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into()),
-                Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into()),
-            );
-        }
+        FetchTarget::NoConnection => return unavailable(),
         FetchTarget::Host { label, host } => match host.await {
             Ok(host) => (Some(host), Some(label)),
             Err(error) => {
                 log::warn!("agent usage: {label} could not be asked: {error:#}");
-                return (
-                    Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into()),
-                    Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into()),
-                );
+                return unavailable();
             }
         },
     };
 
-    let claude_future = if claude_on {
-        let executor = executor.clone();
-        let host = host.clone();
-        let label = label.clone();
-        Either::Left(async move {
-            let result = match host {
-                Some(host) => claude::fetch_on_host(http_client, executor, host).await,
-                None => claude::fetch(http_client, executor).await,
-            };
-            Outcome::from_claude(result, label.as_ref().map(SharedString::as_str))
-        })
-    } else {
-        Either::Right(std::future::ready(AgentUsageStore::disabled_outcome()))
+    let claude_future = match claude {
+        Some(ClaudeAsk::Ask { refused }) => {
+            let executor = executor.clone();
+            let host = host.clone();
+            let label = label.clone();
+            Either::Left(async move {
+                let answer = match host {
+                    Some(host) => claude::fetch_on_host(http_client, executor, host, refused).await,
+                    None => claude::fetch(http_client, executor, refused).await,
+                };
+                let outcome =
+                    Outcome::from_claude(answer.clone(), label.as_ref().map(SharedString::as_str));
+                (Some(outcome), Some(answer))
+            })
+        }
+        Some(ClaudeAsk::Skip) => Either::Right(std::future::ready((None, None))),
+        None => Either::Right(std::future::ready((
+            Some(AgentUsageStore::disabled_outcome()),
+            None,
+        ))),
     };
     let codex_future = if codex_on {
         Either::Left(async move {
@@ -600,12 +799,185 @@ async fn read_both(
         Either::Right(std::future::ready(AgentUsageStore::disabled_outcome()))
     };
 
-    futures::future::join(claude_future, codex_future).await
+    let ((claude_outcome, claude_answer), codex) =
+        futures::future::join(claude_future, codex_future).await;
+    Answers {
+        claude_outcome,
+        claude_answer,
+        codex,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn seconds(count: i64) -> chrono::Duration {
+        chrono::Duration::seconds(count)
+    }
+
+    fn rate_limited(
+        retry_after: Option<Duration>,
+    ) -> Result<Vec<UsageWindow>, claude::Unavailable> {
+        Err(claude::Unavailable::RateLimited { retry_after })
+    }
+
+    /// The server's own wait is honoured: no read before it is up, the first
+    /// tick after it reads again.
+    #[test]
+    fn a_rate_limit_waits_as_long_as_the_server_asked() {
+        let now = Utc::now();
+        let polling = next_claude_polling(
+            &ClaudePolling::Reading,
+            &rate_limited(Some(Duration::from_secs(300))),
+            now,
+            0.5,
+        );
+        assert_eq!(
+            polling,
+            ClaudePolling::BackingOff {
+                refusals: 1,
+                until: now + seconds(300)
+            }
+        );
+        for reason in [PollReason::Tick, PollReason::Activation] {
+            assert_eq!(
+                claude_ask(&polling, reason, now + seconds(299)),
+                ClaudeAsk::Skip
+            );
+            assert_eq!(
+                claude_ask(&polling, reason, now + seconds(300)),
+                ClaudeAsk::Ask { refused: None }
+            );
+        }
+        assert_eq!(
+            claude_ask(&polling, PollReason::Manual, now),
+            ClaudeAsk::Ask { refused: None },
+            "a person pressing refresh is never held back"
+        );
+    }
+
+    #[test]
+    fn a_rate_limit_with_no_wait_named_doubles_up_to_a_cap() {
+        assert_eq!(rate_limit_wait(1, None, 0.0), Duration::from_secs(120));
+        assert_eq!(rate_limit_wait(2, None, 0.0), Duration::from_secs(240));
+        assert_eq!(rate_limit_wait(40, None, 0.0), RATE_LIMIT_WAIT_CAP);
+        assert_eq!(
+            rate_limit_wait(1, Some(Duration::from_secs(24 * 3600)), 0.0),
+            RATE_LIMIT_WAIT_CAP,
+            "a day-long Retry-After is capped"
+        );
+
+        let jittered = rate_limit_wait(3, None, 0.999);
+        assert!(jittered < Duration::from_secs(480) && jittered >= Duration::from_secs(360));
+
+        let now = Utc::now();
+        let first = next_claude_polling(&ClaudePolling::Reading, &rate_limited(None), now, 0.0);
+        let second = next_claude_polling(&first, &rate_limited(None), now, 0.0);
+        assert_eq!(
+            second,
+            ClaudePolling::BackingOff {
+                refusals: 2,
+                until: now + seconds(240)
+            },
+            "a second refusal in a row waits longer"
+        );
+    }
+
+    /// A 401 stops the reads that would only repeat it. The keychain is still
+    /// read, so a new sign-in is picked up; a person pressing refresh asks the
+    /// endpoint again whatever the token.
+    #[test]
+    fn a_refused_sign_in_stops_reading_until_it_changes_or_a_person_asks() {
+        let now = Utc::now();
+        let token = claude::TokenFingerprint::of("fake-token");
+        let polling = next_claude_polling(
+            &ClaudePolling::Reading,
+            &Err(claude::Unavailable::Unauthorized(token)),
+            now,
+            0.0,
+        );
+        assert_eq!(polling, ClaudePolling::Halted(token));
+        for reason in [PollReason::Tick, PollReason::Activation] {
+            assert_eq!(
+                claude_ask(&polling, reason, now + seconds(3600)),
+                ClaudeAsk::Ask {
+                    refused: Some(token)
+                }
+            );
+        }
+        assert_eq!(
+            claude_ask(&polling, PollReason::Manual, now),
+            ClaudeAsk::Ask { refused: None }
+        );
+        assert_eq!(
+            next_claude_polling(&polling, &Ok(Vec::new()), now, 0.0),
+            ClaudePolling::Reading
+        );
+    }
+
+    /// One line when the pace changes, none while it holds.
+    #[test]
+    fn the_pace_is_logged_once_per_change() {
+        let now = Utc::now();
+        let token = claude::TokenFingerprint::of("fake-token");
+        let backing_off = ClaudePolling::BackingOff {
+            refusals: 1,
+            until: now + seconds(120),
+        };
+        let later = ClaudePolling::BackingOff {
+            refusals: 2,
+            until: now + seconds(240),
+        };
+        let blink = ClaudePolling::Failing(claude::Unavailable::Request("blink".into()));
+        let other = ClaudePolling::Failing(claude::Unavailable::Request("down".into()));
+
+        let level = |previous: &ClaudePolling, next: &ClaudePolling| {
+            claude_polling_change(previous, next, now).map(|(level, _)| level)
+        };
+        assert_eq!(
+            level(&ClaudePolling::Reading, &ClaudePolling::Reading),
+            None
+        );
+        assert_eq!(
+            level(&ClaudePolling::Reading, &backing_off),
+            Some(log::Level::Warn)
+        );
+        assert_eq!(level(&backing_off, &later), None);
+        assert_eq!(
+            level(&later, &ClaudePolling::Reading),
+            Some(log::Level::Info)
+        );
+        assert_eq!(level(&blink, &blink), None);
+        assert_eq!(level(&blink, &other), Some(log::Level::Warn));
+        assert_eq!(
+            level(&ClaudePolling::Reading, &ClaudePolling::Halted(token)),
+            Some(log::Level::Warn)
+        );
+        assert_eq!(
+            level(&ClaudePolling::Halted(token), &ClaudePolling::Halted(token)),
+            None
+        );
+    }
+
+    /// The store holds the pace between reads: a refusal skips the next tick.
+    #[test]
+    fn the_store_skips_claude_while_backing_off() {
+        let now = Utc::now();
+        let mut store = AgentUsageStore::test_new();
+        assert_eq!(
+            store.claude_ask(true, PollReason::Tick, now),
+            Some(ClaudeAsk::Ask { refused: None })
+        );
+
+        store.record_claude_answer(&rate_limited(None), now, 0.0);
+
+        assert_eq!(
+            store.claude_ask(true, PollReason::Tick, now + seconds(60)),
+            Some(ClaudeAsk::Skip)
+        );
+        assert_eq!(store.claude_ask(false, PollReason::Tick, now), None);
+    }
 
     fn store_with(last_polled_at: Option<DateTime<Utc>>, fetching: bool) -> AgentUsageStore {
         let mut store = AgentUsageStore::new();
@@ -853,16 +1225,17 @@ mod tests {
         let http_client = http_client::FakeHttpClient::with_404_response();
         let outcomes = read_both(
             FetchTarget::NoConnection,
-            true,
+            Some(ClaudeAsk::Ask { refused: None }),
             true,
             http_client,
             cx.executor(),
         )
         .await;
+        let outcomes = (outcomes.claude_outcome, outcomes.codex);
         assert_eq!(
             outcomes,
             (
-                Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into()),
+                Some(Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into())),
                 Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into()),
             )
         );
@@ -878,16 +1251,17 @@ mod tests {
                 label: "Ubuntu-22.04".into(),
                 host: Task::ready(Err(anyhow::anyhow!("Ubuntu-22.04 is not connected"))),
             },
-            true,
+            Some(ClaudeAsk::Ask { refused: None }),
             true,
             http_client,
             cx.executor(),
         )
         .await;
+        let outcomes = (outcomes.claude_outcome, outcomes.codex);
         assert_eq!(
             outcomes,
             (
-                Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into()),
+                Some(Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into())),
                 Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into()),
             )
         );
@@ -905,16 +1279,17 @@ mod tests {
                 label: "Ubuntu-22.04".into(),
                 host: Task::ready(Ok(disconnected)),
             },
-            true,
+            Some(ClaudeAsk::Ask { refused: None }),
             true,
             http_client,
             cx.executor(),
         )
         .await;
+        let outcomes = (outcomes.claude_outcome, outcomes.codex);
         assert_eq!(
             outcomes,
             (
-                Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into()),
+                Some(Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into())),
                 Outcome::Keep(UNAVAILABLE_FOR_CONNECTION.into()),
             ),
             "a host that could not run the read is unavailable, not signed out"

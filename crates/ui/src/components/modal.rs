@@ -1,10 +1,15 @@
-use crate::{IconButtonShape, prelude::*};
+use crate::design_metrics::overlay;
+use crate::{IconButtonShape, TintColor, prelude::*};
+use component::{Component, ComponentScope, example_group, single_example};
 
 use gpui::{prelude::FluentBuilder, *};
 use smallvec::SmallVec;
 use theme::ActiveTheme;
 
-#[derive(IntoElement)]
+/// The modal title's size, in the design's pixels.
+const MODAL_TITLE_SIZE: f32 = 15.;
+
+#[derive(IntoElement, RegisterComponent)]
 pub struct Modal {
     id: ElementId,
     header: ModalHeader,
@@ -74,6 +79,7 @@ impl RenderOnce for Modal {
                     .id(self.container_id.clone())
                     .w_full()
                     .flex_1()
+                    .py(rems_from_px(overlay::MODAL_BODY_PADDING_Y))
                     .gap(DynamicSpacing::Base08.rems(cx))
                     .when_some(
                         self.container_scroll_handler,
@@ -88,9 +94,59 @@ impl RenderOnce for Modal {
     }
 }
 
+impl Component for Modal {
+    fn scope() -> ComponentScope {
+        ComponentScope::Notification
+    }
+
+    fn description() -> Option<&'static str> {
+        Some(
+            "A header with a title and subtitle, a body, and a footer bar under a hairline with the actions right aligned.",
+        )
+    }
+
+    fn preview(_window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let modal = Modal::new("modal-preview", None)
+            .header(
+                ModalHeader::new()
+                    .headline("Discard changes")
+                    .description("The open files will be reverted to their last saved state.")
+                    .show_dismiss_button(true),
+            )
+            .section(Section::new().child(Label::new("This cannot be undone.")))
+            .footer(
+                ModalFooter::new()
+                    .start_slot(Button::new("modal-preview-help", "Learn more"))
+                    .end_slot(
+                        h_flex()
+                            .gap_2()
+                            .child(Button::new("modal-preview-cancel", "Cancel"))
+                            .child(
+                                Button::new("modal-preview-confirm", "Discard")
+                                    .style(ButtonStyle::Tinted(TintColor::Error)),
+                            ),
+                    ),
+            );
+
+        Some(
+            example_group(vec![single_example(
+                "Header, body, footer",
+                v_flex()
+                    .w(px(460.))
+                    .elevation_3(cx)
+                    .overflow_hidden()
+                    .child(modal)
+                    .into_any_element(),
+            )])
+            .into_any_element(),
+        )
+    }
+}
+
 #[derive(IntoElement)]
 pub struct ModalHeader {
     icon: Option<Icon>,
+    tile: Option<AnyElement>,
     headline: Option<SharedString>,
     description: Option<SharedString>,
     children: SmallVec<[AnyElement; 2]>,
@@ -108,12 +164,20 @@ impl ModalHeader {
     pub fn new() -> Self {
         Self {
             icon: None,
+            tile: None,
             headline: None,
             description: None,
             children: SmallVec::new(),
             show_dismiss_button: false,
             show_back_button: false,
         }
+    }
+
+    /// A tile at the header's leading edge, as tall as the title and its
+    /// description together.
+    pub fn tile(mut self, tile: impl IntoElement) -> Self {
+        self.tile = Some(tile.into_any_element());
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -152,16 +216,21 @@ impl ParentElement for ModalHeader {
     }
 }
 
+/// Space a modal leaves free at the right of its top row, where the workspace
+/// floats a close button over modals that draw none of their own.
+pub const MODAL_CLOSE_BUTTON_GUTTER: Pixels = px(40.);
+
 impl RenderOnce for ModalHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut children = self.children;
+        let has_description = self.description.is_some();
 
         if let Some(headline) = self.headline {
             children.insert(
                 0,
-                Headline::new(headline)
-                    .size(HeadlineSize::Small)
-                    .color(Color::Muted)
+                Label::new(headline)
+                    .size(LabelSize::Custom(rems_from_px(MODAL_TITLE_SIZE)))
+                    .weight(FontWeight::SEMIBOLD)
                     .into_any_element(),
             );
         }
@@ -171,10 +240,23 @@ impl RenderOnce for ModalHeader {
             .flex_none()
             .justify_between()
             .w_full()
-            .px(DynamicSpacing::Base12.rems(cx))
-            .pt(DynamicSpacing::Base08.rems(cx))
+            .px(rems_from_px(overlay::MODAL_HEADER_PADDING_X))
+            // A header without its own dismiss button is a modal's top row, under
+            // the close button the workspace floats there.
+            .when(!self.show_dismiss_button, |this| {
+                this.pr(rems_from_px(MODAL_CLOSE_BUTTON_GUTTER.as_f32()))
+            })
+            .pt(rems_from_px(overlay::MODAL_HEADER_PADDING_TOP))
             .pb(DynamicSpacing::Base04.rems(cx))
             .gap(DynamicSpacing::Base08.rems(cx))
+            .when_some(self.tile, |this, tile| {
+                // A title alone sits level with the tile's middle; with a
+                // description under it the two stack against the tile's height.
+                this.when(has_description, |this| this.items_start())
+                    .when(!has_description, |this| this.items_center())
+                    .gap(rems_from_px(overlay::MODAL_HEADER_TILE_GAP))
+                    .child(tile)
+            })
             .when(self.show_back_button, |this| {
                 this.child(
                     IconButton::new("back", IconName::ArrowLeft)
@@ -210,7 +292,13 @@ impl RenderOnce for ModalHeader {
                             }),
                     )
                     .when_some(self.description, |this, description| {
-                        this.child(Label::new(description).color(Color::Muted).mb_2().flex_1())
+                        this.child(
+                            Label::new(description)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .mb_2()
+                                .flex_1(),
+                        )
                     }),
             )
     }
@@ -280,16 +368,47 @@ impl ModalFooter {
 
 impl RenderOnce for ModalFooter {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = ModalFooterColors::resolve(cx);
         h_flex()
             .w_full()
-            .p(DynamicSpacing::Base08.rems(cx))
+            .px(rems_from_px(overlay::MODAL_FOOTER_PADDING_X))
+            .py(rems_from_px(overlay::MODAL_FOOTER_PADDING_Y))
             .flex_none()
             .justify_between()
-            .gap_1()
+            .gap(rems_from_px(overlay::MODAL_FOOTER_GAP))
+            .bg(colors.background)
             .border_t_1()
-            .border_color(cx.theme().colors().border_variant)
-            .child(div().when_some(self.start_slot, |this, start_slot| this.child(start_slot)))
-            .child(div().when_some(self.end_slot, |this, end_slot| this.child(end_slot)))
+            .border_color(colors.border)
+            // The shell is drawn one border inside the modal's own corners.
+            .rounded_b(px(overlay::MODAL_RADIUS - 1.))
+            .child(
+                h_flex()
+                    .gap(rems_from_px(overlay::MODAL_FOOTER_GAP))
+                    .when_some(self.start_slot, |this, start_slot| this.child(start_slot)),
+            )
+            .child(
+                h_flex()
+                    .gap(rems_from_px(overlay::MODAL_FOOTER_GAP))
+                    .when_some(self.end_slot, |this, end_slot| this.child(end_slot)),
+            )
+    }
+}
+
+/// The footer bar: the editor's fill, so it reads as a step below the modal body,
+/// under a hairline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ModalFooterColors {
+    background: Hsla,
+    border: Hsla,
+}
+
+impl ModalFooterColors {
+    fn resolve(cx: &App) -> Self {
+        let colors = cx.theme().colors();
+        Self {
+            background: colors.editor_background,
+            border: colors.border,
+        }
     }
 }
 
@@ -363,7 +482,9 @@ impl RenderOnce for Section {
         let children = if self.contained {
             v_flex()
                 .flex_1()
-                .when(self.padded, |this| this.px(DynamicSpacing::Base12.rems(cx)))
+                .when(self.padded, |this| {
+                    this.px(rems_from_px(overlay::MODAL_BODY_PADDING_X))
+                })
                 .child(
                     v_flex()
                         .w_full()
@@ -387,7 +508,7 @@ impl RenderOnce for Section {
                 .gap_y(DynamicSpacing::Base04.rems(cx))
                 .pb_2()
                 .when(self.padded, |this| {
-                    this.px(DynamicSpacing::Base06.rems(cx) + DynamicSpacing::Base06.rems(cx))
+                    this.px(rems_from_px(overlay::MODAL_BODY_PADDING_X))
                 })
                 .children(self.children)
         };
@@ -398,7 +519,7 @@ impl RenderOnce for Section {
             .child(
                 v_flex()
                     .flex_none()
-                    .px(DynamicSpacing::Base12.rems(cx))
+                    .px(rems_from_px(overlay::MODAL_BODY_PADDING_X))
                     .children(self.header)
                     .when_some(self.meta, |this, meta| {
                         this.child(Label::new(meta).size(LabelSize::Small).color(Color::Muted))
@@ -469,5 +590,64 @@ impl From<&'static str> for SectionHeader {
     fn from(val: &'static str) -> Self {
         let label: SharedString = val.into();
         SectionHeader::new(label)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AbsoluteLength, TestAppContext};
+
+    use super::ModalFooterColors;
+    use crate::prelude::*;
+    use crate::styles::test_support::{APPEARANCES, use_appearance};
+    use crate::{ElevationIndex, OverlayShadow};
+
+    #[gpui::test]
+    fn the_footer_bar_is_the_editor_fill_under_a_hairline(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                let colors = cx.theme().colors().clone();
+                let footer = ModalFooterColors::resolve(cx);
+                assert_eq!(
+                    footer.background, colors.editor_background,
+                    "{appearance:?}"
+                );
+                assert_eq!(footer.border, colors.border, "{appearance:?}");
+                assert_ne!(footer.background, colors.elevated_surface_background);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn a_modal_shell_is_14_round_outlined_with_the_control_border(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                assert_eq!(ElevationIndex::ModalSurface.corner_radius(), px(14.));
+                let mut shell = div().elevation_3(cx);
+                let style = shell.style();
+                assert_eq!(
+                    style.border_color,
+                    Some(cx.theme().colors().border_selected),
+                    "{appearance:?}"
+                );
+                assert_eq!(
+                    style.background,
+                    Some(cx.theme().colors().elevated_surface_background.into()),
+                    "{appearance:?}"
+                );
+                assert_eq!(
+                    style.corner_radii.top_left,
+                    Some(AbsoluteLength::Pixels(px(14.))),
+                    "{appearance:?}"
+                );
+                assert_eq!(
+                    style.box_shadow,
+                    Some(OverlayShadow::Modal.shadows(cx)),
+                    "{appearance:?}"
+                );
+            });
+        }
     }
 }

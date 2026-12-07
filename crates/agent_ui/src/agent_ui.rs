@@ -1,10 +1,8 @@
 //! The agent, as a tab in the editor's panes.
 //!
-//! An agent here is a **terminal session and nothing else**. There is no chat
-//! view, no message editor, no model or mode selector, no diff review pane — that
-//! whole surface, and the Agent Client Protocol stack underneath it, is gone. The
-//! agent's own CLI already has an interface; this crate's job is to give it a tab,
-//! a name, and a way back to it.
+//! An agent here is a **terminal session and nothing else**: the agent's own
+//! CLI already has an interface, so this crate's job is to give it a tab, a
+//! name, and a way back to it.
 
 mod actions;
 mod agent_attention;
@@ -31,9 +29,10 @@ pub use agent_view::{
 pub use agent_view::SessionIntent;
 pub use permission_bypass::{BypassHost, PermissionBypassStore};
 pub use session_history::{
-    AgentHistoryPanel, DeleteAll, DeleteTarget, PROJECT_SCOPE, ResumeRefusal, delete_all_detail,
-    delete_session, execute_session_deletion, plan_delete_all, resume_refusal, resume_refusal_on,
-    resume_session, resume_session_with_prompts, sessions_in_project,
+    AgentHistoryPanel, DeleteAll, DeleteTarget, PROJECT_SCOPE, ResumeRefusal,
+    close_session_tabs_and_wait, delete_all_detail, delete_session, execute_session_deletion,
+    notify_checkout_sessions_kept, plan_delete_all, resume_refusal, resume_refusal_on,
+    resume_session, resume_session_with_prompts, sessions_in_project, stop_agent_tabs_and_wait,
 };
 pub use session_names::SessionNames;
 #[cfg(any(test, feature = "test-support"))]

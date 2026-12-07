@@ -7,14 +7,14 @@
 //! is holding -- the backend's answers arrive as [`RowCapabilities`].
 
 use container::resource::row_key;
-use container::{Op, Resource, ResourceAction, ResourceKind, RunState};
+use container::{ComposeOp, Op, Resource, ResourceAction, ResourceKind, RunState};
 use gpui::{
     App, ClipboardItem, Context, DismissEvent, Focusable as _, Modifiers, Pixels, Point,
     WeakEntity, Window,
 };
 use ui::{ContextMenu, ContextMenuEntry, DocumentationSide, prelude::*};
 
-use crate::compose_actions::{ComposeEntry, is_service_row};
+use crate::compose_actions::{ComposeCommand, ComposeEntry, is_service_row};
 use crate::container_panel::ContainerPanel;
 use crate::detail_tabs::DetailTab;
 use crate::network_membership::Membership;
@@ -109,6 +109,21 @@ impl MenuItem {
             MenuItem::DisconnectContainer => "Disconnect Container\u{2026}".to_string(),
             MenuItem::Compose(entry) => entry.command.label().to_string(),
             MenuItem::Separator => String::new(),
+        }
+    }
+
+    /// Whether the entry takes something away or stops something running, and so
+    /// is drawn in the error colour.
+    fn is_destructive(&self) -> bool {
+        match self {
+            MenuItem::Remove | MenuItem::Act(ResourceAction::Stop) => true,
+            MenuItem::Compose(entry) => matches!(
+                entry.command,
+                ComposeCommand::Down
+                    | ComposeCommand::Run(ComposeOp::Stop)
+                    | ComposeCommand::RunService(ComposeOp::Stop)
+            ),
+            _ => false,
         }
     }
 
@@ -360,6 +375,9 @@ pub(crate) fn render_items(
                             .ok();
                     },
                 );
+                if other.is_destructive() {
+                    menu = menu.destructive_entry();
+                }
             }
         }
     }

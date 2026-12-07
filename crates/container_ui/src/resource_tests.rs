@@ -1619,6 +1619,35 @@ mod removal {
         assert!(!fake.destroyed()[0].is_forced());
     }
 
+    /// The dialog is the design's 460px card with a 34px warning tile in its
+    /// header, at the design's 16px UI size.
+    #[gpui::test]
+    async fn the_dialog_has_the_design_width_and_a_warning_tile(cx: &mut TestAppContext) {
+        let fake = world();
+        let (workspace, panel, cx) = panel_on(fake, ResourceKind::Volume, cx).await;
+        cx.update(|_, cx| {
+            use gpui::UpdateGlobal as _;
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(settings::FontSize(16.));
+                });
+            });
+        });
+        panel.update_in(cx, |panel, window, cx| {
+            panel.start_removal("spare", window, cx)
+        });
+        draw(cx);
+        the_dialog(&workspace, cx);
+        let dialog = cx
+            .debug_bounds("confirm-destructive")
+            .expect("the dialog is drawn");
+        assert_eq!(dialog.size.width, gpui::px(460.));
+        let tile = cx
+            .debug_bounds("confirm-destructive-tile")
+            .expect("the header carries the warning tile");
+        assert_eq!(tile.size, gpui::size(gpui::px(34.), gpui::px(34.)));
+    }
+
     #[gpui::test]
     async fn a_volume_nobody_uses_offers_no_force(cx: &mut TestAppContext) {
         let fake = world();

@@ -9,7 +9,8 @@ use crate::project_appearance_actions::{prompt_for_colour, prompt_for_initials};
 use crate::sidebar_tests::init_test;
 use fs::FakeFs;
 use gpui::{
-    AppContext as _, Entity, ManagedView, SharedString, TestAppContext, VisualTestContext, px, rems,
+    AppContext as _, Entity, ManagedView, SharedString, TestAppContext, UpdateGlobal as _,
+    VisualTestContext, px,
 };
 use project::{Project, ProjectGroupKey};
 use serde_json::json;
@@ -89,17 +90,29 @@ fn modal_is_open<V: ManagedView>(open: &OpenProject, cx: &mut VisualTestContext)
     })
 }
 
-/// The small modal tier: a confirm-sized box, not the old `w_80`.
+/// The test store starts at 14px, and a rem-sized width only reads as the
+/// design's pixels at 16.
+fn use_design_font_size(cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(settings::FontSize(16.));
+            });
+        });
+    });
+}
+
+/// The project-appearance dialogs are 440 wide.
 #[gpui::test]
-async fn the_colour_modal_is_a_small_modal(cx: &mut TestAppContext) {
+async fn the_colour_modal_is_440_wide(cx: &mut TestAppContext) {
     let (open, cx) = one_open_project(cx).await;
+    use_design_font_size(cx);
     open_colour_modal(&open, cx);
 
     let modal = cx
         .debug_bounds("colour-modal")
         .expect("the colour modal must be drawn");
-    let rem_size = cx.update(|window, _| window.rem_size());
-    assert_eq!(modal.size.width, rems(28.).to_pixels(rem_size));
+    assert_eq!(modal.size.width, px(440.));
 }
 
 #[gpui::test]
@@ -137,15 +150,15 @@ async fn confirm_writes_the_colour_and_closes_the_colour_modal(cx: &mut TestAppC
 }
 
 #[gpui::test]
-async fn the_initials_modal_is_a_small_modal(cx: &mut TestAppContext) {
+async fn the_initials_modal_is_440_wide(cx: &mut TestAppContext) {
     let (open, cx) = one_open_project(cx).await;
+    use_design_font_size(cx);
     open_initials_modal(&open, cx);
 
     let modal = cx
         .debug_bounds("initials-modal")
         .expect("the initials modal must be drawn");
-    let rem_size = cx.update(|window, _| window.rem_size());
-    assert_eq!(modal.size.width, rems(28.).to_pixels(rem_size));
+    assert_eq!(modal.size.width, px(440.));
 }
 
 /// The footer is drawn beside `Modal` rather than inside it, so it has to land
@@ -204,4 +217,75 @@ async fn confirm_writes_the_typed_initials(cx: &mut TestAppContext) {
         initials.map(|text| text.to_string()),
         Some("qz".to_string())
     );
+}
+
+fn active_colour_modal(open: &OpenProject, cx: &mut VisualTestContext) -> Entity<ColourModal> {
+    open.multi_workspace.read_with(cx, |mw, cx| {
+        mw.workspace()
+            .read(cx)
+            .active_modal::<ColourModal>(cx)
+            .expect("the colour modal is open")
+    })
+}
+
+#[gpui::test]
+async fn the_colour_modal_previews_the_initials_the_rail_tile_draws(cx: &mut TestAppContext) {
+    let (mut open, cx) = one_open_project(cx).await;
+    open.label = "my-cool-app".into();
+    open_colour_modal(&open, cx);
+    let modal = active_colour_modal(&open, cx);
+    assert_eq!(
+        modal
+            .read_with(cx, |modal, cx| modal.preview_initials(cx))
+            .as_ref(),
+        "MC",
+        "a project with none of its own gets the initials its name gives"
+    );
+
+    cx.dispatch_action(menu::Cancel);
+    redraw(cx);
+    open.multi_workspace.update(cx, |mw, cx| {
+        mw.set_project_initials(&open.key, "qx", cx);
+    });
+    open_colour_modal(&open, cx);
+    let modal = active_colour_modal(&open, cx);
+    assert_eq!(
+        modal
+            .read_with(cx, |modal, cx| modal.preview_initials(cx))
+            .as_ref(),
+        "qx",
+        "and one with its own gets those"
+    );
+}
+
+/// The colour dialog offers a grid of presets above the free-form picker, and a
+/// click on one is the colour Set Colour writes. The whole dialog, footer
+/// included, stays inside the box it is drawn in.
+#[gpui::test]
+async fn a_preset_swatch_picks_its_colour_and_the_dialog_still_fits(cx: &mut TestAppContext) {
+    let (open, cx) = one_open_project(cx).await;
+    use_design_font_size(cx);
+    open_colour_modal(&open, cx);
+
+    let modal = cx
+        .debug_bounds("colour-modal")
+        .expect("the colour modal must be drawn");
+    assert!(
+        modal.size.height < px(640.),
+        "the grid pushed the dialog to its height cap, where the footer is cut off: {modal:?}"
+    );
+
+    let swatch = cx
+        .debug_bounds("COLOR_SWATCH-3")
+        .expect("the preset grid is on the dialog");
+    cx.simulate_click(swatch.center(), gpui::Modifiers::default());
+    redraw(cx);
+    cx.dispatch_action(menu::Confirm);
+    redraw(cx);
+
+    let colour = open
+        .multi_workspace
+        .read_with(cx, |mw, _| mw.project_presentation(&open.key).colour)
+        .expect("Set Colour wrote the picked colour");
+    assert_eq!(ui::preset_index(colour), Some(3));
 }

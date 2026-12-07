@@ -2427,3 +2427,642 @@ mod chrome {
         assert!(cx.debug_bounds("floating-pane-title-bar-add").is_none());
     }
 }
+
+/// The window's own strip, as the design draws it.
+mod frame {
+    use gpui::px;
+
+    #[gpui::test]
+    async fn the_title_strip_is_36_high_and_each_window_control_an_11_pixel_dot(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_window, cx) = super::a_painted_window(cx).await;
+
+        let strip = cx
+            .debug_bounds("floating-pane-title")
+            .expect("the window draws its title strip");
+        assert_eq!(strip.size.height, px(36.));
+
+        for name in [
+            "floating-pane-close",
+            "floating-pane-minimise",
+            "floating-pane-maximise",
+        ] {
+            let dot = cx
+                .debug_bounds(name)
+                .unwrap_or_else(|| panic!("the strip draws {name}"));
+            assert_eq!(dot.size.width, px(11.), "{name}");
+            assert_eq!(dot.size.height, px(11.), "{name}");
+        }
+    }
+}
+
+/// What a window with nothing in it offers, laid out as a grid of tiles.
+mod launcher_list {
+    use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, TouchPhase, point, px, size};
+
+    use crate::entries::Entry;
+
+    fn tile_bounds(entry: Entry, cx: &mut gpui::VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+        cx.debug_bounds(Box::leak(
+            format!("floating-pane-entry-{}", entry.id()).into_boxed_str(),
+        ))
+        .unwrap_or_else(|| panic!("{} is drawn", entry.label()))
+    }
+
+    /// One entry per row left most of a 720-wide window empty. The tiles share
+    /// rows instead, the first row starts at the top, and the wheel still
+    /// reaches the last tile when the grid is taller than the window.
+    #[gpui::test]
+    async fn at_its_opening_size_the_launcher_lays_tiles_in_columns_and_scrolls_to_the_last(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, cx) = super::a_painted_window(cx).await;
+        let container = window
+            .read_with(cx, |window, _| window.last_container)
+            .expect("the canvas measured the layer");
+        let placement = window.read_with(cx, |window, _| window.bounds_within(container));
+        assert_eq!(placement.size, size(px(720.), px(440.)));
+
+        let body = cx
+            .debug_bounds("floating-pane-empty")
+            .expect("an empty window shows its launcher");
+        let all = Entry::all();
+        let first = tile_bounds(all[0], cx);
+        let second = tile_bounds(all[1], cx);
+        assert_eq!(
+            second.origin.y, first.origin.y,
+            "the second tile shares the first one's row: {first:?} then {second:?}"
+        );
+        assert!(
+            second.left() >= first.right(),
+            "and stands to its right: {first:?} then {second:?}"
+        );
+        let first_row = all
+            .iter()
+            .filter(|entry| tile_bounds(**entry, cx).origin.y == first.origin.y)
+            .count();
+        assert!(
+            first_row >= 3,
+            "a 720-wide window fits at least three tiles a row, drew {first_row}"
+        );
+        assert!(
+            first.origin.y >= body.origin.y,
+            "the first row is cut off above the window: {first:?} in {body:?}"
+        );
+
+        cx.simulate_event(ScrollWheelEvent {
+            position: body.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-600.))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+        });
+        cx.run_until_parked();
+        cx.update(|_window, _cx| {});
+        cx.run_until_parked();
+
+        let last = tile_bounds(all[all.len() - 1], cx);
+        assert!(
+            last.bottom() <= body.bottom() && last.top() >= body.top(),
+            "the last tile is not in view after scrolling: {last:?} in {body:?}"
+        );
+    }
+}
+
+/// A scrollbar in a pane that reaches the window's edge sits clear of the
+/// strips that resize the window.
+mod resize_strips {
+    use gpui::{Modifiers, MouseButton, Point, px};
+
+    use crate::host::Grab;
+
+    #[gpui::test]
+    async fn an_edge_strip_does_not_reach_a_scrollbars_inset(cx: &mut gpui::TestAppContext) {
+        let (pane, cx) = super::a_painted_window(cx).await;
+        let container = pane
+            .read_with(cx, |pane, _| pane.last_container)
+            .expect("the canvas measured the layer");
+        let bounds = pane.read_with(cx, |pane, _| pane.bounds_within(container));
+        let middle = bounds.origin.y + bounds.size.height / 2.;
+
+        // The window's frame is a pixel of border; scrollbars keep 4px clear.
+        for (inset, resizes) in [(px(2.), true), (px(5.), false)] {
+            pane.update(cx, |pane, _| pane.dragging = None);
+            let x = bounds.origin.x + bounds.size.width - inset;
+            cx.simulate_mouse_down(
+                Point { x, y: middle },
+                MouseButton::Left,
+                Modifiers::default(),
+            );
+            let grabbed = pane.read_with(cx, |pane, _| pane.dragging.map(|dragging| dragging.grab));
+            assert_eq!(
+                grabbed.is_some_and(|grab| matches!(grab, Grab::Resize(_))),
+                resizes,
+                "a press {inset:?} in from the right edge"
+            );
+        }
+    }
+}
+
+/// The window's tab strip is the design's compact one.
+mod tab_strip {
+    use gpui::px;
+
+    #[gpui::test]
+    async fn the_tab_strip_is_36_high_with_a_26_high_pill(cx: &mut gpui::TestAppContext) {
+        let (window, cx) = super::a_painted_window(cx).await;
+        window.update_in(cx, |window, window_handle, cx| {
+            window.new_markdown_note(window_handle, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_window, _cx| {});
+        cx.run_until_parked();
+
+        let bar = cx
+            .debug_bounds("TAB_BAR")
+            .expect("the window draws a tab bar");
+        assert_eq!(bar.size.height, px(36.));
+        let pill = cx
+            .debug_bounds("TAB_ACTIVE_FILL")
+            .expect("and its active tab's pill");
+        assert_eq!(pill.size.height, px(26.));
+    }
+}
+
+/// The floating window is drawn over every section of the workspace, the seams
+/// between them included.
+mod layering {
+    use gpui::{
+        AppContext as _, Context, EventEmitter, FocusHandle, Focusable, Modifiers, MouseButton,
+        Pixels, Render, VisualTestContext, Window, div, point, px,
+    };
+    use workspace::dock::{DockPosition, test::TestPanel};
+    use workspace::{Sidebar, SidebarEvent};
+
+    use crate::host::{FloatingPane, Grab, Grip};
+
+    /// The least a sidebar needs to be drawn beside the workspace, with the
+    /// strip that resizes it.
+    struct TestSidebar {
+        width: Pixels,
+        focus_handle: FocusHandle,
+    }
+
+    impl EventEmitter<SidebarEvent> for TestSidebar {}
+
+    impl Focusable for TestSidebar {
+        fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for TestSidebar {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut Context<Self>,
+        ) -> impl gpui::IntoElement {
+            div()
+        }
+    }
+
+    impl Sidebar for TestSidebar {
+        fn width(&self, _cx: &gpui::App) -> Pixels {
+            self.width
+        }
+
+        fn set_width(&mut self, width: Option<Pixels>, cx: &mut Context<Self>) {
+            self.width = width.unwrap_or(px(240.));
+            cx.notify();
+        }
+
+        fn has_notifications(&self, _cx: &gpui::App) -> bool {
+            false
+        }
+    }
+
+    fn settle(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+
+    /// The left dock's resize strip runs the full height of the window, and it
+    /// used to be drawn last of all -- over the floating window too. A press on
+    /// the stretch of it the floating window covers resized the dock behind
+    /// the window and never reached the window's own title bar.
+    #[gpui::test]
+    async fn a_press_on_a_dock_seam_under_the_window_moves_the_window_not_the_dock(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        super::init_test(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        let project = project::Project::test(fs, [], cx).await;
+        let (multi_workspace, cx) = cx
+            .add_window_view(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        let pane = workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            workspace.left_dock().update(cx, |dock, cx| {
+                dock.show_panel(0, window, cx);
+                dock.set_open(true, window, cx);
+            });
+            let handle = cx.weak_entity();
+            let project = workspace.project().clone();
+            let pane = cx.new(|cx| FloatingPane::new(handle, project, window, cx));
+            workspace.register_floating_layer(pane.clone(), cx);
+            pane
+        });
+        pane.update_in(cx, |pane, window, cx| pane.toggle(window, cx));
+        settle(cx);
+
+        let seam_x = cx
+            .debug_bounds("dock-panel")
+            .expect("the left dock is open")
+            .right();
+        let title = cx
+            .debug_bounds("floating-pane-title")
+            .expect("the floating window is open");
+        // Well clear of the window controls at the title's left end.
+        let shift = seam_x - (title.left() + px(120.));
+        pane.update(cx, |pane, cx| {
+            let container = pane
+                .last_container
+                .expect("the canvas measured the floating layer");
+            let placement = pane.bounds_within(container);
+            pane.move_to(
+                point(placement.origin.x + shift, placement.origin.y),
+                container,
+            );
+            cx.notify();
+        });
+        settle(cx);
+
+        let title = cx
+            .debug_bounds("floating-pane-title")
+            .expect("the floating window is open");
+        let press = point(seam_x, title.center().y);
+        assert!(
+            title.contains(&press),
+            "the test needs the title bar over the seam: {press:?} in {title:?}"
+        );
+        let dock_width = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("dock-panel")
+                .expect("the left dock is open")
+                .size
+                .width
+        };
+        let dock_before = dock_width(cx);
+
+        let modifiers = Modifiers::none();
+        cx.simulate_mouse_move(press, None, modifiers);
+        cx.simulate_mouse_down(press, MouseButton::Left, modifiers);
+        let mut end = press;
+        for step in [10., 20., 30., 40.] {
+            end = point(press.x + px(step), press.y);
+            cx.simulate_mouse_move(end, MouseButton::Left, modifiers);
+        }
+        cx.simulate_mouse_up(end, MouseButton::Left, modifiers);
+        settle(cx);
+
+        assert_eq!(
+            dock_width(cx),
+            dock_before,
+            "the dock behind the floating window must not be resized"
+        );
+        let moved = cx
+            .debug_bounds("floating-pane-title")
+            .expect("the floating window is open");
+        assert_eq!(
+            moved.left() - title.left(),
+            px(40.),
+            "the press belongs to the floating window's title bar, which moves it"
+        );
+    }
+
+    /// The sidebar's resize strip straddles its right edge, so half of it lies
+    /// over the workspace -- where the floating window can be. It used to be
+    /// drawn last of all, over the window, and a press on the window's left
+    /// edge resized the sidebar behind it instead of the window.
+    #[gpui::test]
+    async fn a_press_on_the_sidebar_seam_under_the_window_is_the_windows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        super::init_test(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        let project = project::Project::test(fs, [], cx).await;
+        let (multi_workspace, cx) = cx
+            .add_window_view(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+        multi_workspace.update(cx, |multi, cx| {
+            let sidebar = cx.new(|cx| TestSidebar {
+                width: px(240.),
+                focus_handle: cx.focus_handle(),
+            });
+            multi.register_sidebar(sidebar, cx);
+            multi.open_sidebar(cx);
+        });
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        let pane = workspace.update_in(cx, |workspace, window, cx| {
+            let handle = cx.weak_entity();
+            let project = workspace.project().clone();
+            let pane = cx.new(|cx| FloatingPane::new(handle, project, window, cx));
+            workspace.register_floating_layer(pane.clone(), cx);
+            pane
+        });
+        pane.update_in(cx, |pane, window, cx| pane.toggle(window, cx));
+        settle(cx);
+        // Pushed flush against the floating layer's left edge, which is the
+        // seam between the sidebar and the workspace.
+        pane.update(cx, |pane, cx| {
+            let container = pane
+                .last_container
+                .expect("the canvas measured the floating layer");
+            let placement = pane.bounds_within(container);
+            pane.move_to(point(px(0.), placement.origin.y), container);
+            cx.notify();
+        });
+        settle(cx);
+
+        let sidebar_width = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("sidebar-container")
+                .expect("the sidebar is open")
+                .size
+                .width
+        };
+        let seam_x = cx
+            .debug_bounds("sidebar-container")
+            .expect("the sidebar is open")
+            .right();
+        let title = cx
+            .debug_bounds("floating-pane-title")
+            .expect("the floating window is open");
+        // The title strip sits inside the window's one-pixel border.
+        assert!(
+            title.left() >= seam_x && title.left() <= seam_x + px(1.),
+            "the test needs the window against the seam: {title:?}, seam at {seam_x:?}"
+        );
+        let width_before = sidebar_width(cx);
+
+        // One pixel inside the window: its west edge, and the half of the
+        // sidebar's strip that lies over the workspace.
+        let press = point(seam_x + px(1.), title.center().y);
+        let modifiers = Modifiers::none();
+        cx.simulate_mouse_move(press, None, modifiers);
+        cx.simulate_mouse_down(press, MouseButton::Left, modifiers);
+        let grabbed = pane.read_with(cx, |pane, _| pane.dragging.map(|dragging| dragging.grab));
+        assert!(
+            matches!(grabbed, Some(Grab::Resize(Grip::West))),
+            "the press belongs to the window's west edge, grabbed {grabbed:?}"
+        );
+        let mut end = press;
+        for step in [10., 20., 30., 40.] {
+            end = point(press.x + px(step), press.y);
+            cx.simulate_mouse_move(end, MouseButton::Left, modifiers);
+        }
+        cx.simulate_mouse_up(end, MouseButton::Left, modifiers);
+        settle(cx);
+
+        assert_eq!(
+            sidebar_width(cx),
+            width_before,
+            "the sidebar behind the floating window must not be resized"
+        );
+        assert!(
+            !multi_workspace.read_with(cx, |multi, _| multi.test_sidebar_resize_in_progress()),
+            "no sidebar drag may be left running"
+        );
+    }
+
+    /// Puts an editor with some text in the centre pane, which is what is
+    /// drawn right of every seam these strips sit on. An empty centre pane
+    /// takes no presses, so it would hide what an editor does to them: its
+    /// gutter turns a press into a selection of the line.
+    fn open_an_editor_in_the_centre(
+        workspace: &gpui::Entity<workspace::Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> gpui::Entity<editor::Editor> {
+        let editor = workspace.update_in(cx, |workspace, window, cx| {
+            let editor = cx.new(|cx| {
+                let mut editor = editor::Editor::multi_line(window, cx);
+                editor.set_text("one\ntwo\nthree\nfour\nfive\n", window, cx);
+                editor
+            });
+            workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+            editor
+        });
+        settle(cx);
+        editor
+    }
+
+    /// Whether `editor` took any of a press: a press on its gutter selects
+    /// the line under it.
+    fn editor_selected_anything(
+        editor: &gpui::Entity<editor::Editor>,
+        cx: &mut VisualTestContext,
+    ) -> bool {
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            editor.has_non_empty_selection(&snapshot)
+        })
+    }
+
+    /// Presses at `press`, drags 40px right in steps the way a hand does, and
+    /// releases. Returns where the pointer was let go.
+    fn drag_right_by_40(press: gpui::Point<Pixels>, cx: &mut VisualTestContext) -> Pixels {
+        let modifiers = Modifiers::none();
+        cx.simulate_mouse_move(press, None, modifiers);
+        cx.simulate_mouse_down(press, MouseButton::Left, modifiers);
+        let mut end = press;
+        for step in [10., 20., 30., 40.] {
+            end = point(press.x + px(step), press.y);
+            cx.simulate_mouse_move(end, MouseButton::Left, modifiers);
+        }
+        cx.simulate_mouse_up(end, MouseButton::Left, modifiers);
+        settle(cx);
+        end.x
+    }
+
+    /// Where on a strip of `strip` a press is tried: both of its edges and its
+    /// middle. Every one of them shows the resize cursor, so every one of them
+    /// has to resize.
+    fn presses_across(strip: gpui::Bounds<Pixels>) -> [gpui::Point<Pixels>; 3] {
+        let y = strip.center().y;
+        [
+            point(strip.left() + px(1.), y),
+            point(strip.center().x, y),
+            point(strip.right() - px(1.), y),
+        ]
+    }
+
+    /// With nothing floating, a press anywhere on the left dock's strip
+    /// resizes the dock. The centre is drawn after the dock, so a strip that
+    /// reached over the seam lost the presses on that part to the editor.
+    #[gpui::test]
+    async fn every_press_on_the_left_docks_strip_resizes_the_dock(cx: &mut gpui::TestAppContext) {
+        super::init_test(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        let project = project::Project::test(fs, [], cx).await;
+        let (multi_workspace, cx) = cx
+            .add_window_view(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            workspace.left_dock().update(cx, |dock, cx| {
+                dock.show_panel(0, window, cx);
+                dock.set_open(true, window, cx);
+            });
+        });
+        let editor = open_an_editor_in_the_centre(&workspace, cx);
+
+        let seam = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("dock-panel")
+                .expect("the left dock is open")
+                .right()
+        };
+        let strip = cx
+            .debug_bounds("dock-resize-handle:Left")
+            .expect("the open dock's edge carries a strip");
+        assert!(
+            strip.right() <= seam(cx),
+            "the strip {strip:?} reaches past the seam at {:?}, under the centre, \
+             which is drawn after it and takes presses there",
+            seam(cx)
+        );
+        let dock_width = cx
+            .debug_bounds("dock-panel")
+            .expect("the left dock is open")
+            .size
+            .width;
+        for press in presses_across(strip) {
+            let before = seam(cx);
+            let released_at = drag_right_by_40(press, cx);
+            let after = seam(cx);
+            assert!(
+                after != before && (after - released_at).abs() <= px(1.),
+                "a press at {press:?} on the strip {strip:?} must drag the seam to the \
+                 pointer at {released_at:?}; the seam went from {before:?} to {after:?}"
+            );
+            assert!(
+                !editor_selected_anything(&editor, cx),
+                "a press at {press:?} on the strip {strip:?} must be the strip's alone, \
+                 but the editor beside it selected text"
+            );
+            // Back to where it was, so the next press finds the strip where
+            // it was measured.
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.left_dock().update(cx, |dock, cx| {
+                    dock.resize_active_panel(Some(dock_width), None, window, cx);
+                });
+            });
+            settle(cx);
+        }
+    }
+
+    /// The same for the sidebar's strip: with nothing floating, a press
+    /// anywhere on it resizes the sidebar, editor beside it or not.
+    #[gpui::test]
+    async fn every_press_on_the_sidebars_strip_resizes_the_sidebar(cx: &mut gpui::TestAppContext) {
+        super::init_test(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        let project = project::Project::test(fs, [], cx).await;
+        let (multi_workspace, cx) = cx
+            .add_window_view(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+        let sidebar = multi_workspace.update(cx, |multi, cx| {
+            let sidebar = cx.new(|cx| TestSidebar {
+                width: px(240.),
+                focus_handle: cx.focus_handle(),
+            });
+            multi.register_sidebar(sidebar.clone(), cx);
+            multi.open_sidebar(cx);
+            sidebar
+        });
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        let editor = open_an_editor_in_the_centre(&workspace, cx);
+
+        let seam = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("sidebar-container")
+                .expect("the sidebar is open")
+                .right()
+        };
+        let strip = cx
+            .debug_bounds("SPLIT_GRIP")
+            .expect("the open sidebar's edge carries a strip");
+        assert!(
+            strip.right() <= seam(cx),
+            "the strip {strip:?} reaches past the seam at {:?}, under the workspace, \
+             which is drawn after it and takes presses there",
+            seam(cx)
+        );
+        for press in presses_across(strip) {
+            let before = seam(cx);
+            let released_at = drag_right_by_40(press, cx);
+            let after = seam(cx);
+            assert!(
+                after != before && (after - released_at).abs() <= px(1.),
+                "a press at {press:?} on the strip {strip:?} must drag the seam to the \
+                 pointer at {released_at:?}; the seam went from {before:?} to {after:?}"
+            );
+            assert!(
+                !editor_selected_anything(&editor, cx),
+                "a press at {press:?} on the strip {strip:?} must be the strip's alone, \
+                 but the editor beside it selected text"
+            );
+            sidebar.update(cx, |sidebar, cx| {
+                sidebar.width = px(240.);
+                cx.notify();
+            });
+            settle(cx);
+        }
+    }
+}
+
+/// The launcher sits in the workspace's bottom-right corner, over whatever is
+/// there. A browser page is a native view drawn above GPUI, and anything GPUI
+/// draws over it hides the whole page -- so a zoomed browser tab, which fills
+/// that corner, went blank.
+mod over_a_browser_page {
+    use gpui::{AppContext as _, VisualContext as _};
+
+    #[gpui::test]
+    async fn a_zoomed_browser_tab_keeps_its_page_under_the_launcher(cx: &mut gpui::TestAppContext) {
+        super::init_test(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        let project = project::Project::test(fs, [], cx).await;
+        let (multi_workspace, cx) = cx
+            .add_window_view(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let ws_project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let handle = workspace.downgrade();
+        let floating = cx.new_window_entity(|window, cx| {
+            crate::host::FloatingPane::new(handle, ws_project, window, cx)
+        });
+        workspace.update(cx, |workspace, cx| {
+            workspace.register_floating_layer(floating.clone(), cx);
+        });
+
+        let page = workspace.update_in(cx, |workspace, window, cx| {
+            let page = cx.new(|cx| {
+                browser_ui::BrowserView::new("https://example.com".into(), 1.0, window, cx)
+            });
+            workspace.add_item_to_active_pane(Box::new(page.clone()), None, true, window, cx);
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.toggle_zoom(&workspace::ToggleZoom, window, cx)
+            });
+            page
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        assert!(
+            cx.debug_bounds("floating-pane-launcher").is_some(),
+            "the launcher is drawn over the zoomed tab"
+        );
+        assert!(
+            page.read_with(cx, |page, _| page.shows_page()),
+            "the launcher in the corner must not hide the page"
+        );
+    }
+}

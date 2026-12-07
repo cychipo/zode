@@ -621,7 +621,7 @@ impl TeamVaultSession {
                 let context = context(&account, cx).await?;
                 let credentials =
                     account.read_with(cx, |account, _| account.credentials_provider());
-                let dek = zode_sync::keystore::read(&credentials, cx)
+                let dek = zode_sync::keystore::read(&credentials, &context.credential.user_id, cx)
                     .await
                     .ok_or_else(|| {
                         TeamVaultError::Storage("this machine has no recovery key".into())
@@ -973,7 +973,7 @@ async fn load_team(
     ensure_trust(this, &user_id, cx).await?;
 
     let credentials = account.read_with(cx, |account, _| account.credentials_provider());
-    let Some(dek) = zode_sync::keystore::read(&credentials, cx).await else {
+    let Some(dek) = zode_sync::keystore::read(&credentials, &user_id, cx).await else {
         return Err(Stop::NeedsRecoveryKey);
     };
     let me = Arc::new(load_or_create_sharing_key(&context, &dek).await?);
@@ -1602,10 +1602,12 @@ async fn context(
     account: &Entity<Account>,
     cx: &mut AsyncApp,
 ) -> Result<SyncContext, TeamVaultError> {
-    // `api_credential` answers `None` for every reason not to proceed:
-    // signed out, credential rejected, service unreachable.
+    // Every request here follows something the user did, so the backoff that
+    // holds automatic refreshes back does not apply. `None` still covers every
+    // reason not to proceed: signed out, credential rejected, service
+    // unreachable.
     let credential = account
-        .update(cx, |account, cx| account.api_credential(cx))
+        .update(cx, |account, cx| account.api_credential_for_user_action(cx))
         .await
         .ok_or_else(no_credential)?;
     let (http_client, api_url) = account.read_with(cx, |account, _| {

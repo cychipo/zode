@@ -8,11 +8,12 @@
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    Subscription, Task, Window, black, canvas, fill, point, px, size, white,
+    App, Bounds, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task,
+    Window, black, canvas, fill, point, px, size, white,
 };
 use qrcode::{Color as ModuleColor, EcLevel, QrCode};
-use ui::{Modal, ModalFooter, ModalHeader, Section, prelude::*};
+use ui::design_metrics::dialog;
+use ui::{Modal, ModalFooter, ModalHeader, Section, code_boxes, prelude::*};
 use workspace::{ModalView, Workspace};
 
 use crate::remote_host::{HostState, QrPairing, RemoteHost, RemoteHostEvent, problem_message};
@@ -25,6 +26,8 @@ const MODULE_PIXELS: f32 = 5.;
 /// The blank border a scanner needs to find the code's edges, in modules. The
 /// QR standard asks for four.
 const QUIET_ZONE_MODULES: f32 = 4.;
+/// The frame round the QR code.
+const CODE_FRAME_RADIUS: f32 = 12.;
 
 /// A QR code as runs of dark modules, which is far fewer quads to paint than
 /// one per module.
@@ -193,7 +196,9 @@ impl QrPairingModal {
                     .debug_selector(|| "remote-qr-code".into())
                     .bg(white())
                     .p(px(QUIET_ZONE_MODULES * MODULE_PIXELS))
-                    .rounded_md()
+                    .rounded(px(CODE_FRAME_RADIUS))
+                    .border_1()
+                    .border_color(cx.theme().colors().border_focused)
                     .child(
                         canvas(
                             |_, _, _| (),
@@ -229,12 +234,7 @@ impl QrPairingModal {
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
-                    .child(
-                        Label::new(confirm_code.to_string())
-                            .size(LabelSize::Large)
-                            .weight(FontWeight::MEDIUM)
-                            .buffer_font(cx),
-                    ),
+                    .child(code_boxes(confirm_code, cx)),
             )
             .child(
                 Label::new(format!("Expires in {}", remaining_text(remaining)))
@@ -348,8 +348,9 @@ impl Render for QrPairingModal {
             .track_focus(&self.focus_handle)
             .elevation_3(cx)
             .occlude()
-            .w(rems(28.))
+            .w(rems_from_px(dialog::DEVICES_WIDTH))
             .max_h(rems(40.))
+            .debug_selector(|| "remote-qr-pairing-modal".into())
             .on_action(cx.listener(|_, _: &menu::Cancel, _window, cx| cx.emit(DismissEvent)))
             .child(
                 Modal::new("remote-qr-pairing", None)
@@ -369,6 +370,7 @@ impl Render for QrPairingModal {
                     .footer(
                         ModalFooter::new().end_slot(
                             Button::new("remote-qr-close", "Close")
+                                .style(ButtonStyle::Filled)
                                 .on_click(cx.listener(|_, _, _window, cx| cx.emit(DismissEvent))),
                         ),
                     ),

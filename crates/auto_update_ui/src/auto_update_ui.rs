@@ -161,49 +161,103 @@ fn view_release_notes_locally(
 }
 
 struct UpdateAvailableNotification;
+struct RestartToUpdateNotification;
+
+/// What to put in front of the person after the updater's status changes.
+#[derive(Clone, Debug, PartialEq)]
+enum Offer {
+    /// A newer release was found: update to it, or not now.
+    Update(semver::Version),
+    /// The update is installed and waits for a restart.
+    Restart(semver::Version),
+}
+
+/// The offer `status` calls for, unless the same one was already made this session.
+///
+/// The updater notifies on every status change, and a notification someone closed must stay
+/// closed, so each offer is only ever made once per version per session.
+fn next_offer(status: &AutoUpdateStatus, last_offer: &mut Option<Offer>) -> Option<Offer> {
+    let offer = match status {
+        AutoUpdateStatus::UpdateAvailable {
+            version: VersionCheckType::Semantic(version),
+        } => Offer::Update(version.clone()),
+        AutoUpdateStatus::Updated {
+            version: VersionCheckType::Semantic(version),
+        } => Offer::Restart(version.clone()),
+        _ => {
+            // Leaving the offered state (a failed download, a dismissal) ends that offer,
+            // so the same release found again by a later check is worth offering again.
+            *last_offer = None;
+            return None;
+        }
+    };
+    if last_offer.as_ref() == Some(&offer) {
+        return None;
+    }
+    *last_offer = Some(offer.clone());
+    Some(offer)
+}
 
 /// Asks before spending the bandwidth. A check that turns up a newer release stops there and
-/// leaves the updater holding it; this puts that offer in front of the person with a button
-/// that starts the download, so nothing over a hundred megabytes moves unasked.
+/// leaves the updater holding it; this puts that offer in front of the person, who can start
+/// the download or leave it for later -- nothing over a hundred megabytes moves unasked. Once
+/// the update is installed, it asks whether to restart into it now.
+///
+/// Declining closes the notification only: the status bar keeps showing the update, so it can
+/// still be taken later in the session.
 fn notify_when_update_is_available(cx: &mut App) {
     let Some(updater) = AutoUpdater::get(cx) else {
         return;
     };
 
-    // The updater notifies on every status change, and a dismissed notification must stay
-    // dismissed, so each version is only ever offered once per session.
-    let mut offered: Option<VersionCheckType> = None;
+    let mut last_offer: Option<Offer> = None;
     cx.observe(&updater, move |updater, cx| {
-        let AutoUpdateStatus::UpdateAvailable { version } = updater.read(cx).status() else {
+        let status = updater.read(cx).status();
+        let Some(offer) = next_offer(&status, &mut last_offer) else {
             return;
         };
-        if offered.as_ref() == Some(&version) {
-            return;
-        }
-        offered = Some(version.clone());
-
-        let VersionCheckType::Semantic(version) = version;
         let app_name = ReleaseChannel::global(cx).display_name();
-        show_app_notification(
-            NotificationId::unique::<UpdateAvailableNotification>(),
-            cx,
-            move |cx| {
-                cx.new(|cx| {
-                    MessageNotification::new(
-                        format!("{app_name} {version} is available to download"),
-                        cx,
-                    )
-                    .primary_message("Download")
-                    .primary_on_click(move |_, cx| {
-                        if let Some(updater) = AutoUpdater::get(cx) {
-                            updater.update(cx, |updater, cx| updater.download_update(cx));
-                        }
-                        cx.emit(DismissEvent);
+        match offer {
+            Offer::Update(version) => show_app_notification(
+                NotificationId::unique::<UpdateAvailableNotification>(),
+                cx,
+                move |cx| {
+                    cx.new(|cx| {
+                        MessageNotification::new(
+                            format!("{app_name} {version} is available. Update now?"),
+                            cx,
+                        )
+                        .primary_message("Update")
+                        .primary_on_click(|_, cx| {
+                            if let Some(updater) = AutoUpdater::get(cx) {
+                                updater.update(cx, |updater, cx| updater.download_update(cx));
+                            }
+                            cx.emit(DismissEvent);
+                        })
+                        .secondary_message("Not Now")
+                        .secondary_on_click(|_, cx| cx.emit(DismissEvent))
+                        .show_suppress_button(false)
                     })
-                    .show_suppress_button(false)
-                })
-            },
-        );
+                },
+            ),
+            Offer::Restart(version) => show_app_notification(
+                NotificationId::unique::<RestartToUpdateNotification>(),
+                cx,
+                move |cx| {
+                    cx.new(|cx| {
+                        MessageNotification::new(
+                            format!("{app_name} {version} is installed. Restart to use it?"),
+                            cx,
+                        )
+                        .primary_message("Restart Now")
+                        .primary_on_click(|_, cx| cx.restart())
+                        .secondary_message("Later")
+                        .secondary_on_click(|_, cx| cx.emit(DismissEvent))
+                        .show_suppress_button(false)
+                    })
+                },
+            ),
+        }
     })
     .detach();
 }
@@ -271,4 +325,86 @@ pub fn notify_if_app_was_updated(cx: &mut App) {
         Ok::<(), anyhow::Error>(())
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn version(minor: u64) -> semver::Version {
+        semver::Version::new(0, minor, 0)
+    }
+
+    fn available(minor: u64) -> AutoUpdateStatus {
+        AutoUpdateStatus::UpdateAvailable {
+            version: VersionCheckType::Semantic(version(minor)),
+        }
+    }
+
+    fn installed(minor: u64) -> AutoUpdateStatus {
+        AutoUpdateStatus::Updated {
+            version: VersionCheckType::Semantic(version(minor)),
+        }
+    }
+
+    #[test]
+    fn a_found_release_is_offered_once_and_its_install_asks_to_restart_once() {
+        let mut last = None;
+        assert_eq!(
+            next_offer(&available(2), &mut last),
+            Some(Offer::Update(version(2)))
+        );
+        assert_eq!(
+            next_offer(&available(2), &mut last),
+            None,
+            "a closed offer stays closed while the status repeats"
+        );
+        assert_eq!(next_offer(&AutoUpdateStatus::Checking, &mut last), None);
+        assert_eq!(
+            next_offer(&installed(2), &mut last),
+            Some(Offer::Restart(version(2)))
+        );
+        assert_eq!(next_offer(&installed(2), &mut last), None);
+    }
+
+    #[test]
+    fn a_newer_release_found_later_is_offered_again() {
+        let mut last = None;
+        next_offer(&available(2), &mut last);
+        assert_eq!(
+            next_offer(&available(3), &mut last),
+            Some(Offer::Update(version(3)))
+        );
+    }
+
+    #[test]
+    fn a_release_offered_again_after_a_failed_download_is_offered_anew() {
+        let mut last = None;
+        next_offer(&available(2), &mut last);
+        let failed = AutoUpdateStatus::Errored {
+            error: std::sync::Arc::new(anyhow::anyhow!("download failed")),
+        };
+        assert_eq!(next_offer(&failed, &mut last), None);
+        assert_eq!(
+            next_offer(&available(2), &mut last),
+            Some(Offer::Update(version(2)))
+        );
+    }
+
+    #[test]
+    fn idle_checking_and_failed_statuses_offer_nothing() {
+        let mut last = None;
+        for status in [
+            AutoUpdateStatus::Idle,
+            AutoUpdateStatus::Checking,
+            AutoUpdateStatus::Downloading {
+                version: VersionCheckType::Semantic(version(2)),
+            },
+            AutoUpdateStatus::Installing {
+                version: VersionCheckType::Semantic(version(2)),
+            },
+        ] {
+            assert_eq!(next_offer(&status, &mut last), None, "{status:?}");
+        }
+    }
 }

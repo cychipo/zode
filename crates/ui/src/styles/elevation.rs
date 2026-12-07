@@ -1,7 +1,10 @@
 use std::fmt::{self, Display, Formatter};
 
-use gpui::{App, BoxShadow, Hsla, hsla, point, px};
-use theme::{ActiveTheme, Appearance};
+use gpui::{App, BoxShadow, Hsla, Pixels, px};
+use theme::ActiveTheme;
+
+use super::OverlayShadow;
+use crate::design_metrics::overlay;
 
 /// Today, elevation is primarily used to add shadows to elements, and set the correct background for elements like buttons.
 ///
@@ -40,55 +43,24 @@ impl Display for ElevationIndex {
 impl ElevationIndex {
     /// Returns an appropriate shadow for the given elevation index.
     pub fn shadow(self, cx: &App) -> Vec<BoxShadow> {
-        let is_light = cx.theme().appearance() == Appearance::Light;
-
         match self {
-            ElevationIndex::Surface => vec![],
-            ElevationIndex::EditorSurface => vec![],
+            ElevationIndex::ElevatedSurface => OverlayShadow::Popover.shadows(cx),
+            ElevationIndex::ModalSurface => OverlayShadow::Modal.shadows(cx),
+            ElevationIndex::Background
+            | ElevationIndex::Surface
+            | ElevationIndex::EditorSurface => vec![],
+        }
+    }
 
-            ElevationIndex::ElevatedSurface => vec![
-                BoxShadow {
-                    color: hsla(0., 0., 0., 0.12),
-                    offset: point(px(0.), px(2.)),
-                    blur_radius: px(3.),
-                    spread_radius: px(0.),
-                },
-                BoxShadow {
-                    color: hsla(0., 0., 0., if is_light { 0.03 } else { 0.06 }),
-                    offset: point(px(0.), px(1.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(0.),
-                },
-            ],
-
-            ElevationIndex::ModalSurface => vec![
-                BoxShadow {
-                    color: hsla(0., 0., 0., if is_light { 0.06 } else { 0.12 }),
-                    offset: point(px(0.), px(2.)),
-                    blur_radius: px(3.),
-                    spread_radius: px(0.),
-                },
-                BoxShadow {
-                    color: hsla(0., 0., 0., if is_light { 0.06 } else { 0.08 }),
-                    offset: point(px(0.), px(3.)),
-                    blur_radius: px(6.),
-                    spread_radius: px(0.),
-                },
-                BoxShadow {
-                    color: hsla(0., 0., 0., 0.04),
-                    offset: point(px(0.), px(6.)),
-                    blur_radius: px(12.),
-                    spread_radius: px(0.),
-                },
-                BoxShadow {
-                    color: hsla(0., 0., 0., if is_light { 0.04 } else { 0.12 }),
-                    offset: point(px(0.), px(1.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(0.),
-                },
-            ],
-
-            _ => vec![],
+    /// The corner radius of a surface at this elevation: a menu or popover is a
+    /// little rounder than a control, a modal a little rounder again.
+    pub fn corner_radius(self) -> Pixels {
+        match self {
+            ElevationIndex::ModalSurface => px(overlay::MODAL_RADIUS),
+            ElevationIndex::ElevatedSurface => px(overlay::MENU_RADIUS),
+            ElevationIndex::Background
+            | ElevationIndex::Surface
+            | ElevationIndex::EditorSurface => px(overlay::SURFACE_RADIUS),
         }
     }
 
@@ -125,5 +97,43 @@ impl ElevationIndex {
             ElevationIndex::ElevatedSurface => cx.theme().colors().editor_background,
             ElevationIndex::ModalSurface => cx.theme().colors().editor_background,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, point, px};
+    use theme::Appearance;
+
+    use super::*;
+    use crate::styles::test_support::{APPEARANCES, use_appearance};
+
+    #[gpui::test]
+    fn a_modal_casts_the_one_design_shadow_in_both_appearances(cx: &mut TestAppContext) {
+        for appearance in APPEARANCES {
+            cx.update(|cx| {
+                use_appearance(cx, appearance);
+                let shadows = ElevationIndex::ModalSurface.shadow(cx);
+                assert_eq!(shadows.len(), 1, "{appearance:?}");
+                assert_eq!(shadows[0].offset, point(px(0.), px(24.)), "{appearance:?}");
+                assert_eq!(shadows[0].blur_radius, px(60.), "{appearance:?}");
+                let alpha = match appearance {
+                    Appearance::Dark => 0.6,
+                    Appearance::Light => 0.15,
+                };
+                assert_eq!(shadows[0].color.a, alpha, "{appearance:?}");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn a_popover_casts_a_smaller_shadow_than_a_modal(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            use_appearance(cx, Appearance::Dark);
+            let shadows = ElevationIndex::ElevatedSurface.shadow(cx);
+            assert_eq!(shadows.len(), 1);
+            assert_eq!(shadows[0].offset, point(px(0.), px(20.)));
+            assert_eq!(shadows[0].blur_radius, px(50.));
+        });
     }
 }

@@ -60,7 +60,7 @@ Zode đọc remote `origin` và `upstream` của từng git repo trong dự án 
 
 ## Issue
 
-Mục Issues liệt kê issue của repo. Mỗi dòng có biểu tượng trạng thái (đang mở, đóng vì đã xong, hoặc đóng vì không làm, mỗi loại một hình riêng), số, tiêu đề và label, ảnh đại diện của người được giao, số bình luận và lần đổi gần nhất. Pull request không nằm trong danh sách này.
+Mục Issues liệt kê issue của repo. Mỗi dòng có biểu tượng trạng thái (đang mở, đóng vì đã xong, hoặc đóng vì không làm, mỗi loại một hình riêng), số, tiêu đề và label, người tạo, ảnh đại diện của người được giao, số bình luận và lần đổi gần nhất. Pull request không nằm trong danh sách này.
 
 - **Bộ lọc**: Open, Closed hoặc All; Assigned to me, Created by me hoặc Mentioning me; một label; một milestone; và issue type khi repo có type.
 - **Tìm kiếm**: gõ vào ô sẽ lọc các issue đã tải. Bấm Enter để tìm trên toàn repo qua GitHub. Tìm kiếm có hạn mức chặt hơn, nên chỉ chạy khi bấm Enter.
@@ -113,7 +113,9 @@ Sửa project cần scope `project`, chỉ `read:project` là không đủ; mụ
 
 Mục Pull requests liệt kê pull request kèm trạng thái check (đạt, lỗi hay đang chạy), trạng thái review, nhánh và nhãn _Draft_. Lọc theo Open, Closed, Merged hoặc All, và theo Created by me hoặc Review requested. Hai bộ lọc sau chỉ lọc các trang đã tải; bấm **Load more** để xem xa hơn.
 
-Pull request mở trong tab riêng với mô tả, bình luận, các check kèm link tới lần chạy, review, và các file đổi kèm số dòng thêm, bớt. Bạn bình luận được ngay ở đó.
+Pull request mở trong tab riêng. Phần đầu cho biết ai muốn merge bao nhiêu commit, từ nhánh nào vào nhánh nào, và bao nhiêu check đã qua. Bên dưới có bốn tab: **Conversation** (mô tả và bình luận, bạn bình luận được ngay ở đó), **Commits**, **Checks** (kèm thời gian chạy của từng check và link tới lần chạy) và **Files changed** (số dòng thêm, bớt). Cột bên chứa thẻ merge, các check, người review, label và những issue mà pull request sẽ đóng.
+
+**Close pull request** (hoặc **Reopen** với pull request đã đóng) nằm cạnh nút **Comment**. Pull request đã merge thì không đóng hay mở lại được. **New pull request** trong danh sách mở trang compare của GitHub trên trình duyệt.
 
 ### Checkout pull request
 

@@ -46,7 +46,7 @@ mod tests;
 #[cfg(test)]
 mod write_side_tests;
 
-pub use backend::{BackendEvent, BackendKind, ContainerBackend, ContainerError};
+pub use backend::{BackendEvent, BackendKind, ContainerBackend, ContainerError, LOG_TAIL_LINES};
 pub use destructive::{Dependents, DestructivePlan, FORCE_CONFIRMATION, Intent, PruneScope};
 pub use docker_backend::DockerBackend;
 pub use inspect::{InspectRow, InspectSection, Inspection, looks_secret, mask_secrets_in_text};

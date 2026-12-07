@@ -18,10 +18,7 @@ fail_on_stderr() {
 echo -n "" >"$OUTPUT_FILE"
 
 {
-    echo -e "# ###### THEME LICENSES ######\n"
-    cat assets/themes/LICENSES
-
-    echo -e "\n# ###### ICON LICENSES ######\n"
+    echo -e "# ###### ICON LICENSES ######\n"
     cat assets/icons/LICENSES
 
     echo -e "\n# ###### CODE LICENSES ######\n"

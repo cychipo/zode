@@ -1,4 +1,7 @@
+use super::status_letter::{status_chip, status_letter};
 use super::*;
+use gpui::Hsla;
+use ui::design_metrics::row as row_metrics;
 
 impl GitPanel {
     /// A thin line under the commit box, not a full-panel splash: the commit box is always
@@ -168,11 +171,37 @@ impl GitPanel {
     }
 
     fn entry_label(&self, label: impl Into<SharedString>, color: Color) -> Label {
-        Label::new(label.into()).color(color)
+        Label::new(label.into()).size(LabelSize::Row).color(color)
     }
 
     fn list_item_height(&self) -> Rems {
-        rems(1.75)
+        rems_from_px(row_metrics::TREE_HEIGHT)
+    }
+
+    /// The fill, hover fill and ring of a row, drawn like an Explorer row: a selected
+    /// or marked row is raised with a one-pixel ring, the focused one in the focus colour.
+    fn row_colors(&self, raised: bool, focused: bool, cx: &App) -> RowColors {
+        let colors = cx.theme().colors();
+        RowColors {
+            background: if raised {
+                colors.ghost_element_selected
+            } else {
+                colors.ghost_element_background
+            },
+            hover: if raised {
+                colors.ghost_element_selected
+            } else {
+                colors.ghost_element_hover
+            },
+            active: colors.ghost_element_active,
+            ring: if raised && focused {
+                colors.panel_focused_border
+            } else if raised {
+                colors.border_selected
+            } else {
+                gpui::transparent_black()
+            },
+        }
     }
 
     fn render_list_header(
@@ -188,57 +217,56 @@ impl GitPanel {
         let toggle_state = self.header_state(header.header);
         let section = header.header;
         let weak = cx.weak_entity();
-        let show_checkbox_persistently = !matches!(&toggle_state, ToggleState::Unselected);
+        let all_staged = matches!(&toggle_state, ToggleState::Selected);
 
         h_flex()
             .id(id)
             .h(self.list_item_height())
             .w_full()
             .items_center()
-            .pl_3()
-            .pr_1()
+            .px(px(ROW_PADDING_X))
             .gap_1p5()
-            .border_1()
-            .border_r_2()
             .child(
                 // Smaller than the enclosing `PanelSection` header so the two header tiers read
                 // as a hierarchy rather than as rivals (R5).
                 h_flex().flex_1().child(
-                    Label::new(header.title())
+                    Label::new(header.title().to_uppercase())
                         .color(Color::Muted)
                         .size(LabelSize::XSmall)
+                        .weight(FontWeight::SEMIBOLD)
                         .line_height_style(LineHeightStyle::UiLabel)
                         .single_line(),
                 ),
             )
             .child(
-                div()
-                    .flex_none()
-                    .cursor_pointer()
-                    .child(
-                        Checkbox::new(checkbox_id, toggle_state)
-                            .disabled(!has_write_access)
-                            .fill()
-                            .elevation(ElevationIndex::Surface)
-                            .on_click_ext(move |_, _, window, cx| {
-                                if !has_write_access {
-                                    return;
-                                }
+                Button::new(
+                    checkbox_id,
+                    if all_staged {
+                        "Unstage all"
+                    } else {
+                        "Stage all"
+                    },
+                )
+                .style(ButtonStyle::Subtle)
+                .size(ButtonSize::Compact)
+                .label_size(LabelSize::XSmall)
+                .color(Color::Muted)
+                .disabled(!has_write_access)
+                .on_click(move |_, window, cx| {
+                    if !has_write_access {
+                        return;
+                    }
 
-                                weak.update(cx, |this, cx| {
-                                    this.toggle_staged_for_entry(
-                                        &GitListEntry::Header(GitHeaderEntry { header: section }),
-                                        window,
-                                        cx,
-                                    );
-                                    cx.stop_propagation();
-                                })
-                                .ok();
-                            }),
-                    )
-                    .when(!show_checkbox_persistently, |this| {
-                        this.visible_on_hover("entries")
-                    }),
+                    weak.update(cx, |this, cx| {
+                        this.toggle_staged_for_entry(
+                            &GitListEntry::Header(GitHeaderEntry { header: section }),
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    })
+                    .ok();
+                }),
             )
             .into_any_element()
     }
@@ -315,35 +343,17 @@ impl GitPanel {
 
         let handle = cx.weak_entity();
 
-        let selected_bg_alpha = 0.08;
-        let marked_bg_alpha = 0.12;
-        let state_opacity_step = 0.04;
-
-        let info_color = cx.theme().status().info;
-
-        let base_bg = match (selected, marked) {
-            (true, true) => info_color.alpha(selected_bg_alpha + marked_bg_alpha),
-            (true, false) => info_color.alpha(selected_bg_alpha),
-            (false, true) => info_color.alpha(marked_bg_alpha),
-            _ => cx.theme().colors().ghost_element_background,
-        };
-
-        let (hover_bg, active_bg) = if selected {
-            (
-                info_color.alpha(selected_bg_alpha + state_opacity_step),
-                info_color.alpha(selected_bg_alpha + state_opacity_step * 2.0),
-            )
-        } else {
-            (
-                cx.theme().colors().ghost_element_hover,
-                cx.theme().colors().ghost_element_active,
-            )
-        };
+        let colors = self.row_colors(
+            selected || marked,
+            selected && self.focus_handle.is_focused(window),
+            cx,
+        );
+        let (letter, letter_color) = status_letter(status, cx);
 
         let name_row = h_flex()
             .min_w_0()
             .flex_1()
-            .gap_1()
+            .gap(px(row_metrics::ICON_TEXT_GAP))
             .when(settings.file_icons, |this| {
                 this.child(
                     file_icon
@@ -358,9 +368,6 @@ impl GitPanel {
                                 .color(Color::Muted)
                         }),
                 )
-            })
-            .when(status_style != StatusStyle::LabelColor, |el| {
-                el.child(git_status_icon(status))
             })
             .map(|this| {
                 if tree_view {
@@ -386,19 +393,20 @@ impl GitPanel {
 
         h_flex()
             .id(id)
+            .debug_selector(move || format!("git-entry-{ix}"))
             .h(self.list_item_height())
             .w_full()
-            .pl_3()
-            .pr_1()
+            .px(px(ROW_PADDING_X))
             .gap_1p5()
+            .rounded(px(row_metrics::RADIUS))
             .border_1()
-            .border_r_2()
-            .when(selected && self.focus_handle.is_focused(window), |el| {
-                el.border_color(cx.theme().colors().panel_focused_border)
+            .border_color(colors.ring)
+            .bg(colors.background)
+            .hover(|s| s.bg(colors.hover))
+            .active(|s| s.bg(colors.active))
+            .when(status_style != StatusStyle::LabelColor, |el| {
+                el.child(status_chip(letter, letter_color))
             })
-            .bg(base_bg)
-            .hover(|s| s.bg(hover_bg))
-            .active(|s| s.bg(active_bg))
             .child(name_row)
             .when(GitPanelSettings::get_global(cx).diff_stats, |el| {
                 el.when_some(entry.diff_stat, move |this, stat| {
@@ -509,25 +517,11 @@ impl GitPanel {
         let checkbox_wrapper_id: ElementId =
             ElementId::Name(format!("dir_checkbox_wrapper_{}_{}", entry.name, ix).into());
 
-        let selected_bg_alpha = 0.08;
-        let state_opacity_step = 0.04;
-
-        let info_color = cx.theme().status().info;
-        let colors = cx.theme().colors();
-
-        let (base_bg, hover_bg, active_bg) = if selected {
-            (
-                info_color.alpha(selected_bg_alpha),
-                info_color.alpha(selected_bg_alpha + state_opacity_step),
-                info_color.alpha(selected_bg_alpha + state_opacity_step * 2.0),
-            )
-        } else {
-            (
-                colors.ghost_element_background,
-                colors.ghost_element_hover,
-                colors.ghost_element_active,
-            )
-        };
+        let colors = self.row_colors(
+            selected,
+            selected && self.focus_handle.is_focused(window),
+            cx,
+        );
 
         let settings = GitPanelSettings::get_global(cx);
         let folder_icon = if settings.folder_icons {
@@ -566,7 +560,7 @@ impl GitPanel {
 
         let name_row = h_flex()
             .min_w_0()
-            .gap_1()
+            .gap(px(row_metrics::ICON_TEXT_GAP))
             .pl(px(entry.depth as f32 * TREE_INDENT))
             .child(
                 folder_icon
@@ -588,18 +582,15 @@ impl GitPanel {
             .h(self.list_item_height())
             .min_w_0()
             .w_full()
-            .pl_3()
-            .pr_1()
+            .px(px(ROW_PADDING_X))
             .gap_1p5()
             .justify_between()
+            .rounded(px(row_metrics::RADIUS))
             .border_1()
-            .border_r_2()
-            .when(selected && self.focus_handle.is_focused(window), |el| {
-                el.border_color(cx.theme().colors().panel_focused_border)
-            })
-            .bg(base_bg)
-            .hover(|s| s.bg(hover_bg))
-            .active(|s| s.bg(active_bg))
+            .border_color(colors.ring)
+            .bg(colors.background)
+            .hover(|s| s.bg(colors.hover))
+            .active(|s| s.bg(colors.active))
             .child(name_row)
             .child(
                 div()
@@ -688,4 +679,13 @@ impl GitPanel {
                 )
             })
     }
+}
+
+const ROW_PADDING_X: f32 = 8.;
+
+struct RowColors {
+    background: Hsla,
+    hover: Hsla,
+    active: Hsla,
+    ring: Hsla,
 }

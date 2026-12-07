@@ -350,8 +350,11 @@ pub fn screen_asks_for_approval(lines: &[String]) -> bool {
     lines.iter().enumerate().any(|(index, line)| {
         let line = strip_frame(line);
         let below = &lines[index + 1..];
+        // A plan approval asks on the row that says the plan is ready, so its
+        // question can sit mid-row.
         let yes_or_no = (line.starts_with("Do you want to")
-            || line.starts_with("Would you like to"))
+            || line.starts_with("Would you like to")
+            || line.contains("Would you like to proceed?"))
             && below.iter().any(|below| below.contains("1. Yes"));
         let menu =
             is_selected_option(line) && below.iter().any(|below| below.contains("Enter to select"));
@@ -1153,6 +1156,19 @@ mod tests {
 
     fn screen(lines: &[&str]) -> Vec<String> {
         lines.iter().map(|line| line.to_string()).collect()
+    }
+
+    /// Claude Code 2.1.335 asks to approve a plan on one row, its question
+    /// after a sentence. Reconstructed from the CLI's strings, not captured.
+    #[test]
+    fn a_plan_approval_asked_mid_row_is_recognised() {
+        assert!(screen_asks_for_approval(&screen(&[
+            "Claude has written up a plan and is ready to execute. Would you like to proceed?",
+            "",
+            "❯ 1. Yes, and auto-accept edits",
+            "  2. Yes, and manually approve edits",
+            "  3. No, keep planning",
+        ])));
     }
 
     /// Captured from a real `claude` in a pty, ANSI stripped.

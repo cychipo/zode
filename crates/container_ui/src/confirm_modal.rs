@@ -25,6 +25,8 @@ use ui_input::InputField;
 
 use crate::container_panel::{Busy, ContainerPanel};
 
+const CONFIRM_WIDTH: f32 = 460.;
+
 /// What a `compose down` dialog needs to list the project's volumes too: the
 /// engine to ask again, and the project to ask it about.
 #[derive(Clone)]
@@ -440,12 +442,34 @@ impl Render for ConfirmDestructive {
             .elevation_3(cx)
             .occlude()
             .debug_selector(|| "confirm-destructive".into())
-            .w(rems(28.))
+            .w(rems_from_px(CONFIRM_WIDTH))
             .max_h(rems(40.))
             .child(
                 Modal::new("confirm-destructive", None)
                     .header(
-                        ModalHeader::new().child(Headline::new(title).size(HeadlineSize::Small)),
+                        ModalHeader::new().child(
+                            h_flex()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .debug_selector(|| "confirm-destructive-tile".into())
+                                        .size(px(34.))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(9.))
+                                        .bg(ui::brand_danger_background(cx))
+                                        .border_1()
+                                        .border_color(ui::brand_danger_border(cx))
+                                        .child(
+                                            Icon::new(IconName::Warning)
+                                                .size(IconSize::Medium)
+                                                .color(Color::Custom(ui::brand_danger_text(cx))),
+                                        ),
+                                )
+                                .child(Headline::new(title).size(HeadlineSize::Small)),
+                        ),
                     )
                     .section(
                         Section::new().child(
@@ -493,12 +517,30 @@ impl Render for ConfirmDestructive {
                                         .child(
                                             h_flex()
                                                 .gap_1()
+                                                .items_center()
                                                 .child(
-                                                    Label::new(format!(
-                                                        "Type \"{confirmation}\" to confirm"
-                                                    ))
-                                                    .size(LabelSize::Small)
-                                                    .color(Color::Muted),
+                                                    Label::new("Type")
+                                                        .size(LabelSize::Small)
+                                                        .color(Color::Muted),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px(px(5.))
+                                                        .rounded(px(4.))
+                                                        .border_1()
+                                                        .border_color(cx.theme().colors().border)
+                                                        .bg(cx.theme().colors().element_background)
+                                                        .font_data(cx)
+                                                        .child(
+                                                            Label::new(confirmation.clone())
+                                                                .size(LabelSize::Small)
+                                                                .color(Color::Default),
+                                                        ),
+                                                )
+                                                .child(
+                                                    Label::new("to confirm")
+                                                        .size(LabelSize::Small)
+                                                        .color(Color::Muted),
                                                 )
                                                 // Copying is offered because the name has
                                                 // to be read off the list above either way,
@@ -905,8 +947,8 @@ mod tests {
         });
     }
 
-    /// A confirmation is the small kind of modal, however long the name it
-    /// asks for.
+    /// A confirmation is the small kind of modal -- the design's 460px card --
+    /// however long the name it asks for.
     #[gpui::test]
     async fn the_dialog_is_a_small_modal(cx: &mut TestAppContext) {
         init(cx);
@@ -919,7 +961,7 @@ mod tests {
         let bounds = cx
             .debug_bounds("confirm-destructive")
             .expect("the dialog was not drawn");
-        let small = cx.update(|window, _| window.rem_size() * 28.);
+        let small = cx.update(|window, _| window.rem_size() * rems_from_px(460.).0);
         assert_eq!(bounds.size.width, small);
     }
 

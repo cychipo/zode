@@ -60,7 +60,7 @@ Zode reads the `origin` and `upstream` remotes of each git repository in the pro
 
 ## Issues
 
-The Issues section lists the repository's issues. Each row shows a state icon (open, closed as completed, or closed as not planned, each with its own shape), the number, title and labels, the assignees' profile pictures, the comment count and when the issue last changed. Pull requests are left out.
+The Issues section lists the repository's issues. Each row shows a state icon (open, closed as completed, or closed as not planned, each with its own shape), the number, title and labels, who opened it, the assignees' profile pictures, the comment count and when the issue last changed. Pull requests are left out.
 
 - **Filters**: Open, Closed or All; Assigned to me, Created by me or Mentioning me; a label; a milestone; and an issue type when the repository has types.
 - **Search**: typing in the field narrows the issues already loaded. Press Enter to search the whole repository on GitHub. Search has a tighter rate limit, so it only runs on Enter.
@@ -113,7 +113,9 @@ Changing a project needs the `project` scope, not just `read:project`; the secti
 
 The Pull requests section lists pull requests with their checks (passed, failed or running), review state, branches and a _Draft_ label. Filter by Open, Closed, Merged or All, and by Created by me or Review requested. Those last two narrow only the pages already loaded; press **Load more** to look further back.
 
-A pull request opens in its own tab with its description, comments, checks with links to their runs, reviews, and changed files with lines added and removed. You can comment from there.
+A pull request opens in its own tab. The header shows who wants to merge how many commits, from which branch into which, and how many checks passed. Below it are four tabs: **Conversation** (description and comments, where you can comment), **Commits**, **Checks** (with how long each took and links to their runs) and **Files changed** (lines added and removed). The side column holds the merge card, the checks, reviewers, labels and the issues the pull request closes.
+
+**Close pull request** (or **Reopen** on a closed one) sits next to **Comment**. A merged pull request can be neither. **New pull request** in the list opens GitHub's compare page in your browser.
 
 ### Checking out a pull request
 

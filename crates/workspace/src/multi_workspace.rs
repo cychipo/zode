@@ -19,7 +19,8 @@ use gpui::UpdateGlobal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use ui::prelude::*;
+use ui::design_metrics::split_handle as grip_metrics;
+use ui::{prelude::*, split_grip_color};
 use util::ResultExt;
 use util::path_list::PathList;
 
@@ -28,6 +29,24 @@ use crate::notifications::NotificationId;
 use crate::project_avatar::PROJECT_SQUARE_SIZE;
 
 const SIDEBAR_RESIZE_HANDLE_SIZE: Pixels = px(6.0);
+const SIDEBAR_GRIP_GROUP: &str = "sidebar-grip";
+
+/// The grip mark on the sidebar's edge, drawn without `SplitGrip`'s opaque
+/// strip. The docks have a margin for that strip to sit in; the sidebar's rows
+/// run to its edge, so the strip painted over their rightmost 3px.
+fn sidebar_grip(highlighted: bool, cx: &App) -> impl IntoElement {
+    let hover_color = cx.theme().colors().border_focused;
+    div()
+        .debug_selector(|| "SPLIT_GRIP_BAR".to_string())
+        .w(px(grip_metrics::GRIP_THICKNESS))
+        .h(px(grip_metrics::GRIP_LENGTH))
+        .flex_none()
+        .rounded(px(grip_metrics::GRIP_RADIUS))
+        .bg(split_grip_color(highlighted, cx))
+        .when(!highlighted, |bar| {
+            bar.group_hover(SIDEBAR_GRIP_GROUP, move |style| style.bg(hover_color))
+        })
+}
 
 use crate::open_remote_project_with_existing_connection;
 use crate::{
@@ -255,7 +274,7 @@ impl Render for DraggedProject {
         let colors = cx.theme().colors();
         gpui::div()
             .size(PROJECT_SQUARE_SIZE)
-            .rounded_md()
+            .rounded(px(crate::project_avatar::PROJECT_SQUARE_RADIUS))
             .border_1()
             .border_color(colors.border_selected)
             .child(
@@ -265,6 +284,7 @@ impl Render for DraggedProject {
                     self.logo.clone(),
                 )
                 .size(PROJECT_SQUARE_SIZE)
+                .corner_radius(px(crate::project_avatar::PROJECT_SQUARE_RADIUS - 1.))
                 .background(colors.element_background),
             )
     }
@@ -401,6 +421,7 @@ pub struct MultiWorkspace {
     active_workspace: Entity<Workspace>,
     sidebar: Option<Box<dyn SidebarHandle>>,
     sidebar_open: bool,
+    sidebar_drag: crate::dock::HandleDrag,
     sidebar_overlay: Option<AnyView>,
     pending_removal_tasks: Vec<Task<()>>,
     _serialize_task: Option<Task<()>>,
@@ -585,6 +606,7 @@ impl MultiWorkspace {
             active_workspace: workspace,
             sidebar: None,
             sidebar_open: false,
+            sidebar_drag: Default::default(),
             sidebar_overlay: None,
             pending_removal_tasks: Vec::new(),
             _serialize_task: None,
@@ -2894,6 +2916,12 @@ impl MultiWorkspace {
         });
     }
 
+    /// Whether a drag of the sidebar's resize handle is under way.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_sidebar_resize_in_progress(&self) -> bool {
+        self.sidebar_drag.is_active()
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_new(project: Entity<Project>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let workspace = cx.new(|cx| Workspace::test_new(project, window, cx));
@@ -3286,43 +3314,60 @@ impl Render for MultiWorkspace {
                     } else {
                         px(0.)
                     };
-                let resize_handle = deferred(
-                    div()
-                        .id("sidebar-resize-handle")
-                        .absolute()
-                        // The sidebar stands on the left, so its resize handle
-                        // straddles its right edge -- the one facing the editor.
-                        .right(-SIDEBAR_RESIZE_HANDLE_SIZE / 2.)
-                        .top(px(0.))
-                        .h_full()
-                        .w(SIDEBAR_RESIZE_HANDLE_SIZE)
-                        .cursor_col_resize()
-                        .on_drag(DraggedSidebar, |dragged, _, _, cx| {
+                let dragging = self.sidebar_drag.is_active();
+                let drag_tracker = weak.clone();
+                // In line rather than `deferred`, so it paints in the sidebar's
+                // place in the stack. `deferred` painted it after everything
+                // in the window, over the floating window that the workspace
+                // draws beside it, and took that window's presses.
+                let resize_handle = div()
+                    .id("sidebar-resize-handle")
+                    .debug_selector(|| "SPLIT_GRIP".to_string())
+                    .group(SIDEBAR_GRIP_GROUP)
+                    .flex()
+                    .items_center()
+                    // The bar's edge on the seam, where the sidebar ends.
+                    .justify_end()
+                    .absolute()
+                    // Wholly inside the sidebar's right edge. The workspace is
+                    // drawn after the sidebar, so any part of the strip past the
+                    // seam lies under the editor: the press there reaches the
+                    // editor too, and the pointer shows the editor's cursor.
+                    .right_0()
+                    .top(title_bar_row_height.unwrap_or(px(0.)))
+                    .bottom_0()
+                    .w(SIDEBAR_RESIZE_HANDLE_SIZE)
+                    .cursor_col_resize()
+                    .child(sidebar_grip(dragging, cx))
+                    .on_drag(DraggedSidebar, move |dragged, _, _, cx| {
+                        cx.stop_propagation();
+                        let view = cx.new(|_| dragged.clone());
+                        drag_tracker
+                            .update(cx, |this, _| this.sidebar_drag.begin(&view))
+                            .log_err();
+                        view
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_up(MouseButton::Left, move |event, _, cx| {
+                        if event.click_count == 2 {
+                            weak.update(cx, |this, cx| {
+                                if let Some(sidebar) = this.sidebar.as_mut() {
+                                    sidebar.set_width(None, cx);
+                                }
+                                this.serialize(cx);
+                            })
+                            .ok();
                             cx.stop_propagation();
-                            cx.new(|_| dragged.clone())
-                        })
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .on_mouse_up(MouseButton::Left, move |event, _, cx| {
-                            if event.click_count == 2 {
-                                weak.update(cx, |this, cx| {
-                                    if let Some(sidebar) = this.sidebar.as_mut() {
-                                        sidebar.set_width(None, cx);
-                                    }
-                                    this.serialize(cx);
-                                })
-                                .ok();
-                                cx.stop_propagation();
-                            } else {
-                                weak.update(cx, |this, cx| {
-                                    this.serialize(cx);
-                                })
-                                .ok();
-                            }
-                        })
-                        .occlude(),
-                );
+                        } else {
+                            weak.update(cx, |this, cx| {
+                                this.serialize(cx);
+                            })
+                            .ok();
+                        }
+                    })
+                    .occlude();
 
                 // No surface treatment here, unlike the docks. Its margin and
                 // border would have to come out of the column's own 48px, which
@@ -3343,6 +3388,7 @@ impl Render for MultiWorkspace {
                 // `self_stretch` and, together with the surface margin, overflows
                 // the column.
                 v_flex()
+                    .relative()
                     .h_full()
                     .w(sidebar_width)
                     .flex_shrink_0()
@@ -3360,11 +3406,11 @@ impl Render for MultiWorkspace {
                             .flex_1()
                             .min_h_0()
                             .overflow_hidden()
-                            .child(sidebar_handle.to_any())
-                            // Nothing to resize while only the rail is showing --
-                            // its width is fixed.
-                            .when(panel_open, |this| this.child(resize_handle)),
+                            .child(sidebar_handle.to_any()),
                     )
+                    // Nothing to resize while only the rail is showing -- its
+                    // width is fixed.
+                    .when(panel_open, |this| this.child(resize_handle))
                     .into_any_element()
             })
         } else {

@@ -232,6 +232,27 @@ async fn the_board_groups_by_the_views_field_and_keeps_hidden_items(cx: &mut Tes
     );
 }
 
+/// The table keeps every column at its own width in a narrow window and
+/// scrolls sideways, rather than squeezing the columns into the pane.
+#[gpui::test]
+async fn a_narrow_table_keeps_its_columns_wide_enough_to_read(cx: &mut TestAppContext) {
+    let backend = Arc::new(backend());
+    let (_workspace, view, cx) = projects_tab(backend, granted(), cx).await;
+    let section = section(&view, cx);
+    section.update(cx, |section, cx| section.select_view(2, cx));
+    cx.run_until_parked();
+    cx.simulate_resize(gpui::size(gpui::px(300.), gpui::px(600.)));
+    cx.run_until_parked();
+    let row = cx
+        .debug_bounds("github-project-row-0")
+        .expect("the table view draws rows");
+    assert!(
+        row.size.width > gpui::px(300.),
+        "the row is {:?} wide in a 300px window: the columns were squeezed",
+        row.size.width
+    );
+}
+
 #[gpui::test]
 async fn clicking_a_card_opens_the_issue_and_a_hidden_card_opens_nothing(cx: &mut TestAppContext) {
     let backend = Arc::new(backend());

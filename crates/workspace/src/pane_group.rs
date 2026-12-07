@@ -31,7 +31,8 @@ use settings::Settings;
 use std::sync::Arc;
 use ui::prelude::*;
 
-pub const HANDLE_HITBOX_SIZE: f32 = 4.0;
+/// Wide enough to grab, and as wide as the strip drawn over the seam between panes.
+pub const HANDLE_HITBOX_SIZE: f32 = ui::design_metrics::split_handle::SIZE;
 const HORIZONTAL_MIN_SIZE: f32 = 80.;
 const VERTICAL_MIN_SIZE: f32 = 100.;
 
@@ -1130,7 +1131,63 @@ pub(crate) mod element {
 
     use super::{HANDLE_HITBOX_SIZE, HORIZONTAL_MIN_SIZE, VERTICAL_MIN_SIZE};
 
-    const DIVIDER_SIZE: f32 = 1.0;
+    /// The strip in the gap between two panes: its fill, a hairline down each long
+    /// edge, and a grip centred on it.
+    ///
+    /// `axis` is the axis the panes are laid out along, so the strip is thin along
+    /// it and runs the full length of the seam across it.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub(super) struct SplitHandleParts {
+        pub strip: Bounds<Pixels>,
+        pub edges: [Bounds<Pixels>; 2],
+        pub grip: Bounds<Pixels>,
+    }
+
+    impl SplitHandleParts {
+        pub(super) fn new(strip: Bounds<Pixels>, axis: Axis) -> Self {
+            let hairline = px(1.);
+            let edge = |offset: Pixels| Bounds {
+                origin: strip.origin.apply_along(axis, |origin| origin + offset),
+                size: strip.size.apply_along(axis, |_| hairline),
+            };
+            Self {
+                strip,
+                edges: [edge(px(0.)), edge(strip.size.along(axis) - hairline)],
+                grip: ui::split_grip_bounds(strip, axis),
+            }
+        }
+    }
+
+    /// The strip's hitbox for the seam at the end of `slot`, centred on it.
+    fn handle_bounds(slot: Bounds<Pixels>, axis: Axis) -> Bounds<Pixels> {
+        Bounds {
+            origin: slot.origin.apply_along(axis, |origin| {
+                origin + slot.size.along(axis) - px(HANDLE_HITBOX_SIZE / 2.)
+            }),
+            size: slot.size.apply_along(axis, |_| px(HANDLE_HITBOX_SIZE)),
+        }
+    }
+
+    /// Where a child is drawn inside its slot: the slot less half a strip on each side
+    /// that borders another child, so the strip fills the gap the neighbours leave and
+    /// covers none of either. The slot itself, which the resize maths and the pane
+    /// lookup use, is unchanged.
+    fn pane_content_bounds(
+        slot: Bounds<Pixels>,
+        axis: Axis,
+        has_previous: bool,
+        has_next: bool,
+    ) -> Bounds<Pixels> {
+        let half_strip = px(HANDLE_HITBOX_SIZE / 2.);
+        let leading = if has_previous { half_strip } else { px(0.) };
+        let trailing = if has_next { half_strip } else { px(0.) };
+        Bounds {
+            origin: slot.origin.apply_along(axis, |origin| origin + leading),
+            size: slot.size.apply_along(axis, |length| {
+                Pixels::max(length - leading - trailing, px(0.))
+            }),
+        }
+    }
 
     /// Lays children out along `axis`, split by `flexes`, with a draggable
     /// divider between each pair.
@@ -1178,7 +1235,10 @@ pub(crate) mod element {
     }
 
     struct PaneAxisChildLayout {
+        /// The child's share of the axis, seam strips included.
         bounds: Bounds<Pixels>,
+        /// Where the child is drawn: its share less what the strips take.
+        content: Bounds<Pixels>,
         element: AnyElement,
         handle: Option<PaneAxisHandleLayout>,
         is_leaf_pane: bool,
@@ -1186,7 +1246,6 @@ pub(crate) mod element {
 
     struct PaneAxisHandleLayout {
         hitbox: Hitbox,
-        divider_bounds: Bounds<Pixels>,
     }
 
     impl PaneAxisElement {
@@ -1304,24 +1363,9 @@ pub(crate) mod element {
             window: &mut Window,
             _cx: &mut App,
         ) -> PaneAxisHandleLayout {
-            let handle_bounds = Bounds {
-                origin: pane_bounds.origin.apply_along(axis, |origin| {
-                    origin + pane_bounds.size.along(axis) - px(HANDLE_HITBOX_SIZE / 2.)
-                }),
-                size: pane_bounds
-                    .size
-                    .apply_along(axis, |_| px(HANDLE_HITBOX_SIZE)),
-            };
-            let divider_bounds = Bounds {
-                origin: pane_bounds
-                    .origin
-                    .apply_along(axis, |origin| origin + pane_bounds.size.along(axis)),
-                size: pane_bounds.size.apply_along(axis, |_| px(DIVIDER_SIZE)),
-            };
-
             PaneAxisHandleLayout {
-                hitbox: window.insert_hitbox(handle_bounds, HitboxBehavior::BlockMouse),
-                divider_bounds,
+                hitbox: window
+                    .insert_hitbox(handle_bounds(pane_bounds, axis), HitboxBehavior::BlockMouse),
             }
         }
     }
@@ -1408,10 +1452,11 @@ pub(crate) mod element {
                     origin,
                     size: child_size,
                 };
+                let content = pane_content_bounds(child_bounds, self.axis, ix > 0, ix + 1 < len);
 
                 bounding_boxes.push(Some(child_bounds));
-                child.layout_as_root(child_size.into(), window, cx);
-                child.prepaint_at(origin, window, cx);
+                child.layout_as_root(content.size.into(), window, cx);
+                child.prepaint_at(content.origin, window, cx);
 
                 origin = origin.apply_along(self.axis, |val| val + child_size.along(self.axis));
 
@@ -1419,6 +1464,7 @@ pub(crate) mod element {
 
                 layout.children.push(PaneAxisChildLayout {
                     bounds: child_bounds,
+                    content,
                     element: child,
                     handle: None,
                     is_leaf_pane,
@@ -1471,18 +1517,7 @@ pub(crate) mod element {
 
             for (ix, child) in &mut layout.children.iter_mut().enumerate() {
                 if overlay_opacity.is_some() || overlay_border.is_some() {
-                    // the overlay has to be painted in origin+1px with size width-1px
-                    // in order to accommodate the divider between panels
-                    let overlay_bounds = Bounds {
-                        origin: child
-                            .bounds
-                            .origin
-                            .apply_along(Axis::Horizontal, |val| val + px(1.)),
-                        size: child
-                            .bounds
-                            .size
-                            .apply_along(Axis::Horizontal, |val| val - px(1.)),
-                    };
+                    let overlay_bounds = child.content;
 
                     if overlay_opacity.is_some()
                         && child.is_leaf_pane
@@ -1522,9 +1557,24 @@ pub(crate) mod element {
                         window.set_cursor_style(cursor_style, &handle.hitbox);
                     }
 
-                    window.paint_quad(gpui::fill(
-                        handle.divider_bounds,
-                        cx.theme().colors().pane_group_border,
+                    let colors = cx.theme().colors();
+                    let highlighted = handle.hitbox.is_hovered(window)
+                        || layout
+                            .dragged_handle
+                            .borrow()
+                            .is_some_and(|dragged_ix| dragged_ix == ix);
+                    let parts = SplitHandleParts::new(handle.hitbox.bounds, self.axis);
+                    window.paint_quad(gpui::fill(parts.strip, colors.background));
+                    for edge in parts.edges {
+                        window.paint_quad(gpui::fill(edge, colors.pane_group_border));
+                    }
+                    window.paint_quad(gpui::quad(
+                        parts.grip,
+                        px(ui::design_metrics::split_handle::GRIP_RADIUS),
+                        ui::split_grip_color(highlighted, cx),
+                        0.,
+                        gpui::transparent_black(),
+                        BorderStyle::Solid,
                     ));
 
                     window.on_mouse_event({
@@ -1554,8 +1604,17 @@ pub(crate) mod element {
                         let flexes = self.flexes.clone();
                         let child_bounds = child.bounds;
                         let axis = self.axis;
+                        let handle_hitbox = handle.hitbox.clone();
                         move |e: &MouseMoveEvent, phase, window, cx| {
                             let dragged_handle = dragged_handle.borrow();
+                            // The grip is painted, so it does not repaint itself when
+                            // the pointer reaches the strip; ask for a frame when what
+                            // the last one showed no longer holds.
+                            let highlighted_now =
+                                handle_hitbox.is_hovered(window) || *dragged_handle == Some(ix);
+                            if phase.bubble() && highlighted_now != highlighted {
+                                window.refresh();
+                            }
                             if phase.bubble() && *dragged_handle == Some(ix) {
                                 Self::compute_resize(
                                     &flexes,
@@ -1576,9 +1635,9 @@ pub(crate) mod element {
 
             window.on_mouse_event({
                 let dragged_handle = layout.dragged_handle.clone();
-                move |_: &MouseUpEvent, phase, _window, _cx| {
-                    if phase.bubble() {
-                        dragged_handle.replace(None);
+                move |_: &MouseUpEvent, phase, window, _cx| {
+                    if phase.bubble() && dragged_handle.replace(None).is_some() {
+                        window.refresh();
                     }
                 }
             });
@@ -1593,5 +1652,116 @@ pub(crate) mod element {
 
     fn flex_values_in_bounds(flexes: &[f32]) -> bool {
         (flexes.iter().copied().sum::<f32>() - flexes.len() as f32).abs() < 0.001
+    }
+
+    #[cfg(test)]
+    mod split_handle_tests {
+        use super::*;
+        use gpui::point;
+
+        fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+            Bounds {
+                origin: point(px(x), px(y)),
+                size: size(px(width), px(height)),
+            }
+        }
+
+        #[test]
+        fn a_seam_between_stacked_panes_is_a_six_pixel_strip_with_a_36_by_2_grip() {
+            let strip = bounds(0., 197., 1280., 6.);
+            let parts = SplitHandleParts::new(strip, Axis::Vertical);
+
+            assert_eq!(parts.strip.size.height, px(6.));
+            assert_eq!(parts.grip, bounds(622., 199., 36., 2.));
+            assert_eq!(
+                parts.edges,
+                [bounds(0., 197., 1280., 1.), bounds(0., 202., 1280., 1.)],
+                "one hairline on each long edge of the strip"
+            );
+        }
+
+        /// Three equal slots end to end along `axis`, 400 long and 300 across.
+        fn three_slots(axis: Axis) -> [Bounds<Pixels>; 3] {
+            std::array::from_fn(|ix| match axis {
+                Axis::Horizontal => bounds(10. + 400. * ix as f32, 20., 400., 300.),
+                Axis::Vertical => bounds(10., 20. + 400. * ix as f32, 300., 400.),
+            })
+        }
+
+        fn content_of(slots: &[Bounds<Pixels>; 3], ix: usize, axis: Axis) -> Bounds<Pixels> {
+            pane_content_bounds(slots[ix], axis, ix > 0, ix + 1 < slots.len())
+        }
+
+        #[test]
+        fn the_strip_on_a_seam_covers_no_pane() {
+            for axis in [Axis::Horizontal, Axis::Vertical] {
+                let slots = three_slots(axis);
+                for seam in 0..2 {
+                    let strip = SplitHandleParts::new(handle_bounds(slots[seam], axis), axis).strip;
+                    for neighbour in [seam, seam + 1] {
+                        let content = content_of(&slots, neighbour, axis);
+                        assert!(
+                            !strip.intersects(&content),
+                            "{axis:?}: the strip {strip:?} covers pane {neighbour} at {content:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn the_strip_fills_the_whole_gap_between_two_panes() {
+            for axis in [Axis::Horizontal, Axis::Vertical] {
+                let slots = three_slots(axis);
+                let seam = SplitHandleParts::new(handle_bounds(slots[0], axis), axis).strip;
+                let before = content_of(&slots, 0, axis);
+                let after = content_of(&slots, 1, axis);
+                assert_eq!(
+                    before.origin.along(axis) + before.size.along(axis),
+                    seam.origin.along(axis),
+                    "{axis:?}: the pane before ends where the strip starts"
+                );
+                assert_eq!(
+                    seam.origin.along(axis) + seam.size.along(axis),
+                    after.origin.along(axis),
+                    "{axis:?}: the pane after starts where the strip ends"
+                );
+            }
+        }
+
+        #[test]
+        fn the_outer_edges_of_the_first_and_last_pane_stay_where_they_were() {
+            for axis in [Axis::Horizontal, Axis::Vertical] {
+                let slots = three_slots(axis);
+                let first = content_of(&slots, 0, axis);
+                let last = content_of(&slots, 2, axis);
+                assert_eq!(first.origin, slots[0].origin, "{axis:?}");
+                assert_eq!(
+                    last.origin.along(axis) + last.size.along(axis),
+                    slots[2].origin.along(axis) + slots[2].size.along(axis),
+                    "{axis:?}"
+                );
+                assert_eq!(first.size.along(axis.invert()), px(300.), "{axis:?} across");
+            }
+        }
+
+        #[test]
+        fn a_pane_squeezed_below_the_strips_is_never_given_a_negative_size() {
+            let slot = bounds(0., 0., 4., 300.);
+            let content = pane_content_bounds(slot, Axis::Horizontal, true, true);
+            assert_eq!(content.size.width, px(0.));
+        }
+
+        #[test]
+        fn a_seam_between_side_by_side_panes_turns_the_grip_to_stand_upright() {
+            let strip = bounds(637., 0., 6., 760.);
+            let parts = SplitHandleParts::new(strip, Axis::Horizontal);
+
+            assert_eq!(parts.grip, bounds(639., 362., 2., 36.));
+            assert_eq!(
+                parts.edges,
+                [bounds(637., 0., 1., 760.), bounds(642., 0., 1., 760.)]
+            );
+        }
     }
 }

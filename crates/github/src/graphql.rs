@@ -41,6 +41,10 @@ pub(crate) mod documents {
         include_str!("graphql_documents/pull_request_details.graphql");
     pub const MERGE_PULL_REQUEST: &str =
         include_str!("graphql_documents/merge_pull_request.graphql");
+    pub const CLOSE_PULL_REQUEST: &str =
+        include_str!("graphql_documents/close_pull_request.graphql");
+    pub const REOPEN_PULL_REQUEST: &str =
+        include_str!("graphql_documents/reopen_pull_request.graphql");
     pub const DELETE_BRANCH_AT: &str = include_str!("graphql_documents/delete_branch_at.graphql");
     pub const REPOSITORY_ASSIGNABLE_USERS: &str =
         include_str!("graphql_documents/repository_assignable_users.graphql");

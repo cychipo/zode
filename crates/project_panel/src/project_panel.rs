@@ -1,4 +1,5 @@
 pub mod project_panel_settings;
+mod row_style;
 mod undo;
 mod utils;
 
@@ -59,11 +60,12 @@ use std::{
     time::{Duration, Instant},
 };
 use theme_settings::ThemeSettings;
+use ui::design_metrics::row as row_metrics;
 use ui::{
     Color, ContextMenu, ContextMenuEntry, DecoratedIcon, Divider, Icon, IconDecoration,
     IconDecorationKind, IndentGuideColors, IndentGuideLayout, Indicator, KeyBinding, Label,
-    LabelSize, ListItem, ListItemSpacing, ScrollAxes, ScrollableHandle, Scrollbars,
-    StickyCandidate, Tooltip, WithScrollbar, prelude::*, v_flex,
+    LabelSize, ListItem, ScrollAxes, ScrollableHandle, Scrollbars, StickyCandidate, Tooltip,
+    WithScrollbar, prelude::*, v_flex,
 };
 use util::{
     ResultExt, TakeUntilExt, TryFutureExt, maybe,
@@ -84,6 +86,7 @@ use zode_actions::{
 
 use crate::{
     project_panel_settings::ProjectPanelScrollbarProxy,
+    row_style::{entry_name_color, item_colors as row_item_colors},
     undo::{Change, UndoManager},
 };
 
@@ -93,6 +96,8 @@ const PROJECT_PANEL_KEY: &str = "ProjectPanel";
 /// guides. One const rather than two literals: a name that drifted would leave
 /// them hidden for good, and nothing would say so.
 const PANEL_GROUP: &str = "project-panel";
+/// The gap `ListItem` already puts between the parts of its content.
+const ROW_CONTENT_GAP: f32 = 6.;
 /// Long enough to be seen: a rescan of a small folder finishes in a frame, and an icon that spins
 /// for one frame reads as a click that did nothing.
 const MIN_RELOAD_SPINNER: Duration = Duration::from_millis(500);
@@ -639,34 +644,6 @@ struct DraggedProjectEntryView {
     filename: String,
     click_offset: Point<Pixels>,
     selections: Arc<[SelectedEntry]>,
-}
-
-struct ItemColors {
-    default: Hsla,
-    hover: Hsla,
-    drag_over: Hsla,
-    marked: Hsla,
-    focused: Hsla,
-}
-
-fn get_item_color(is_sticky: bool, cx: &App) -> ItemColors {
-    let colors = cx.theme().colors();
-
-    ItemColors {
-        default: if is_sticky {
-            colors.panel_overlay_background
-        } else {
-            colors.panel_background
-        },
-        hover: if is_sticky {
-            colors.panel_overlay_hover
-        } else {
-            colors.element_hover
-        },
-        marked: colors.element_selected,
-        focused: colors.panel_focused_border,
-        drag_over: colors.drop_target_background,
-    }
 }
 
 /// Opens an environment file, then runs an action that acts on it.
@@ -1238,6 +1215,7 @@ impl ProjectPanel {
             let entity = cx.entity();
             let context_menu = ContextMenu::build(window, cx, |menu, _, cx| {
                 menu.context(self.focus_handle.clone()).map(|menu| {
+                    let menu = style_explorer_menu(menu);
                     if is_read_only {
                         menu.when(is_dir, |menu| {
                             menu.action("Search Inside", Box::new(NewSearchInDirectory))
@@ -1341,9 +1319,11 @@ impl ProjectPanel {
                             })
                             .when(!is_root && !is_remote, |menu| {
                                 menu.action("Trash", Box::new(Trash { skip_prompt: false }))
+                                    .destructive_entry()
                             })
                             .when(!is_root, |menu| {
                                 menu.action("Delete", Box::new(Delete { skip_prompt: false }))
+                                    .destructive_entry()
                             })
                             .when(!is_collab && is_root, |menu| {
                                 menu.separator()
@@ -1352,6 +1332,7 @@ impl ProjectPanel {
                                         Box::new(workspace::AddFolderToProject),
                                     )
                                     .action("Remove from Project", Box::new(RemoveFromProject))
+                                    .destructive_entry()
                             })
                             .when(is_dir && !is_root, |menu| {
                                 menu.separator().action(
@@ -5492,8 +5473,14 @@ impl ProjectPanel {
 
         let kind = details.kind;
         let is_sticky = details.sticky.is_some();
-        let sticky_index = details.sticky.as_ref().map(|this| this.sticky_index);
         let settings = ProjectPanelSettings::get_global(cx);
+        // The row's own one-pixel border is inside this height.
+        let row_height = match settings.entry_spacing {
+            ProjectPanelEntrySpacing::Comfortable => row_metrics::TREE_HEIGHT,
+            ProjectPanelEntrySpacing::Standard => row_metrics::TREE_HEIGHT - 2.,
+        };
+        let content_height = rems_from_px(row_height - 2.);
+        let sticky_index = details.sticky.as_ref().map(|this| this.sticky_index);
         let show_editor = details.is_editing && !details.is_processing;
 
         let selection = SelectedEntry {
@@ -5516,11 +5503,11 @@ impl ProjectPanel {
             }
         }
 
-        let filename_text_color = details.filename_text_color;
+        let filename_text_color = entry_name_color(details.filename_text_color, kind.is_dir(), cx);
         let diagnostic_severity = details.diagnostic_severity;
         let diagnostic_count = details.diagnostic_count;
         let is_diagnostic_stale = details.is_diagnostic_stale;
-        let item_colors = get_item_color(is_sticky, cx);
+        let item_colors = row_item_colors(is_sticky, cx);
 
         let canonical_path = details
             .canonical_path
@@ -5544,14 +5531,15 @@ impl ProjectPanel {
             marked_selections: Arc::from(self.marked_entries.clone()),
         };
 
-        let bg_color = if is_marked {
-            item_colors.marked
+        let is_selected = is_marked || is_active;
+        let bg_color = if is_selected {
+            item_colors.selected
         } else {
             item_colors.default
         };
 
-        let bg_hover_color = if is_marked {
-            item_colors.marked
+        let bg_hover_color = if is_selected {
+            item_colors.selected
         } else {
             item_colors.hover
         };
@@ -5577,6 +5565,8 @@ impl ProjectPanel {
                     Some((color, _)) => color,
                     None => item_colors.focused,
                 }
+            } else if is_selected {
+                item_colors.ring
             } else {
                 bg_color
             };
@@ -5587,6 +5577,8 @@ impl ProjectPanel {
                     Some((color, _)) => color,
                     None => item_colors.focused,
                 }
+            } else if is_selected {
+                item_colors.ring
             } else {
                 bg_hover_color
             };
@@ -5631,13 +5623,16 @@ impl ProjectPanel {
 
         div()
             .id(id.clone())
+            .when(!is_sticky, |this| {
+                this.debug_selector(|| format!("ENTRY-{file_name}"))
+            })
             .relative()
             .group(GROUP_NAME)
             .cursor_pointer()
-            .rounded_none()
+            .rounded(px(row_metrics::RADIUS))
+            .h(rems_from_px(row_height))
             .bg(bg_color)
             .border_1()
-            .border_r_2()
             .border_color(border_color)
             .hover(|style| style.bg(bg_hover_color).border_color(border_hover_color))
             .when(is_sticky, |this| this.block_mouse_except_scroll())
@@ -5960,10 +5955,6 @@ impl ProjectPanel {
                 ListItem::new(id)
                     .indent_level(depth)
                     .indent_step_size(px(settings.indent_size))
-                    .spacing(match settings.entry_spacing {
-                        ProjectPanelEntrySpacing::Comfortable => ListItemSpacing::Dense,
-                        ProjectPanelEntrySpacing::Standard => ListItemSpacing::ExtraDense,
-                    })
                     .selectable(false)
                     .when(
                         canonical_path.is_some()
@@ -6136,7 +6127,9 @@ impl ProjectPanel {
                                 .into_any_element(),
                             )
                         } else {
-                            h_flex().child(Icon::from_path(icon.to_string()).color(Color::Muted))
+                            h_flex()
+                                .pr(rems_from_px(row_metrics::ICON_TEXT_GAP - ROW_CONTENT_GAP))
+                                .child(Icon::from_path(icon.to_string()).color(Color::Muted))
                         }
                     } else if let Some((icon_name, color)) =
                         entry_diagnostic_aware_icon_name_and_color(diagnostic_severity)
@@ -6148,6 +6141,7 @@ impl ProjectPanel {
                         };
                         h_flex()
                             .size(IconSize::default().rems())
+                            .pr(rems_from_px(row_metrics::ICON_TEXT_GAP - ROW_CONTENT_GAP))
                             .child(Icon::new(icon_name).color(color).size(IconSize::Small))
                     } else {
                         h_flex()
@@ -6156,11 +6150,13 @@ impl ProjectPanel {
                             .flex_none()
                     })
                     .child(if show_editor {
-                        h_flex().h_6().w_full().child(self.filename_editor.clone())
-                    } else {
                         h_flex()
-                            .h_6()
-                            .map(|this| match self.state.ancestors.get(&entry_id) {
+                            .h(content_height)
+                            .w_full()
+                            .child(self.filename_editor.clone())
+                    } else {
+                        h_flex().h(content_height).map(|this| {
+                            match self.state.ancestors.get(&entry_id) {
                                 Some(folded_ancestors) => {
                                     this.children(self.render_folder_elements(
                                         folded_ancestors,
@@ -6181,6 +6177,7 @@ impl ProjectPanel {
 
                                 None => this.child(
                                     Label::new(file_name)
+                                        .size(LabelSize::Row)
                                         .single_line()
                                         .color(filename_text_color)
                                         .when(
@@ -6189,7 +6186,8 @@ impl ProjectPanel {
                                         )
                                         .into_any_element(),
                                 ),
-                            })
+                            }
+                        })
                     })
                     .on_secondary_mouse_down(cx.listener(
                         move |this, event: &MouseDownEvent, window, cx| {
@@ -6349,6 +6347,7 @@ impl ProjectPanel {
                         )
                         .child(
                             Label::new(component)
+                                .size(LabelSize::Row)
                                 .single_line()
                                 .color(filename_text_color)
                                 .when(bold_folder_labels && !is_file, |this| {
@@ -6437,6 +6436,7 @@ impl ProjectPanel {
             })
             .child(
                 Label::new(delimiter.clone())
+                    .size(LabelSize::Row)
                     .single_line()
                     .color(filename_text_color),
             )
@@ -7573,6 +7573,10 @@ impl Panel for ProjectPanel {
         Some("Project Panel")
     }
 
+    fn header_title(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
+        Some("Explorer")
+    }
+
     fn toggle_action(&self) -> Box<dyn Action> {
         Box::new(ToggleFocus)
     }
@@ -7679,6 +7683,14 @@ fn git_status_indicator(git_status: GitSummary) -> Option<(&'static str, Color)>
         return Some(("A", Color::Created));
     }
     None
+}
+
+/// The Explorer menu as the ContextMenus board draws it: 28px rows whose text
+/// starts after a check column every row keeps, at least 280px wide.
+fn style_explorer_menu(menu: ContextMenu) -> ContextMenu {
+    menu.min_width(rems_from_px(280.).into())
+        .row_height(28.)
+        .reserve_check_column(true)
 }
 
 #[cfg(test)]

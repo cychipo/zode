@@ -2064,6 +2064,18 @@ mod with_a_window {
         (workspace, cx)
     }
 
+    /// The test store starts at 14px, and a rem-sized width only reads as the
+    /// design's pixels at 16.
+    pub(super) fn use_design_font_size(cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            gpui::UpdateGlobal::update_global(cx, |store: &mut settings::SettingsStore, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(settings::FontSize(16.));
+                });
+            });
+        });
+    }
+
     /// Drives a pairing as far as the question being asked.
     fn ask_the_question(rig: &Rig, browser: &Browser, cx: &mut VisualTestContext) -> u32 {
         let session_id = browser.client.open(HOST_DEVICE, OpenMode::Pair);
@@ -2306,6 +2318,88 @@ mod with_a_window {
              got a list {:?} tall",
             list.size.height
         );
+    }
+
+    /// The status bar menu: 300 wide, rows 30 high, and only turning remote
+    /// control off is drawn as destructive.
+    #[gpui::test]
+    async fn the_status_bar_menu_is_300_wide_with_30px_rows_and_a_destructive_turn_off(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{AvailableSpace, Styled as _, div, point, px, size};
+        let rig = rig(cx, true).await;
+        let (workspace, cx) = window(cx, &rig).await;
+        use_design_font_size(cx);
+        let menu = cx.update(|window, cx| {
+            RemoteControlIndicator::menu(rig.host.clone(), workspace.downgrade(), false, window, cx)
+        });
+        menu.update(cx, |menu, _| {
+            assert_eq!(
+                menu.entry_destructive("Turn Off Remote Control"),
+                Some(true)
+            );
+            for label in [
+                "Pair a Phone with QR Code\u{2026}",
+                "Manage Trusted Devices\u{2026}",
+            ] {
+                assert_eq!(menu.entry_destructive(label), Some(false), "{label}");
+            }
+        });
+        cx.draw(
+            point(px(0.), px(0.)),
+            size(
+                AvailableSpace::Definite(px(800.)),
+                AvailableSpace::Definite(px(800.)),
+            ),
+            // A popover sizes the menu to its content; a block div would stretch it to the cap.
+            |_, _| div().flex().child(menu),
+        );
+        let row = cx
+            .debug_bounds("MENU_ROW-Turn Off Remote Control")
+            .expect("the row is drawn");
+        assert_eq!(row.size.height, px(30.));
+        assert_eq!(row.size.width, px(300. - 2. * 6.));
+    }
+
+    /// The pairing question is 480 wide and sets its six digits in boxes 34
+    /// wide and 40 high.
+    #[gpui::test]
+    async fn the_pairing_question_is_480_wide_with_its_digits_in_boxes(cx: &mut TestAppContext) {
+        let rig = rig(cx, true).await;
+        let (_workspace, cx) = window(cx, &rig).await;
+        use_design_font_size(cx);
+        let browser = Browser::new(&rig, "browser-1");
+        ask_the_question(&rig, &browser, cx);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let modal = cx
+            .debug_bounds("remote-pairing-modal")
+            .expect("the question is drawn");
+        assert_eq!(modal.size.width, gpui::px(480.));
+        let boxes = cx.debug_bounds("code-boxes").expect("the digits are drawn");
+        assert_eq!(boxes.size.height, gpui::px(40.));
+        assert_eq!(boxes.size.width, gpui::px(6. * 34. + 5. * 6.));
+    }
+
+    #[gpui::test]
+    async fn the_trusted_devices_window_is_480_wide(cx: &mut TestAppContext) {
+        let rig = rig(cx, true).await;
+        let (workspace, cx) = window(cx, &rig).await;
+        use_design_font_size(cx);
+        let host = rig.host.clone();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_modal(window, cx, move |window, cx| {
+                TrustedDevicesModal::new(host, window, cx)
+            });
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let modal = cx
+            .debug_bounds("remote-trusted-devices-modal")
+            .expect("the window is drawn");
+        assert_eq!(modal.size.width, gpui::px(480.));
     }
 
     #[gpui::test]

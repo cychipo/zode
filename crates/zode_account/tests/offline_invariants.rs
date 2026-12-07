@@ -552,6 +552,8 @@ struct RotatingServer {
     revokes_hang: AtomicBool,
     /// Every `GET /account/plan`, as the full URL and the bearer it carried.
     plan_requests: Mutex<Vec<(String, String)>>,
+    /// Every refresh request, answered or not.
+    refresh_requests: AtomicUsize,
 }
 
 impl RotatingServer {
@@ -568,7 +570,12 @@ impl RotatingServer {
             revoked_tokens: Mutex::new(Vec::new()),
             revokes_hang: AtomicBool::new(false),
             plan_requests: Mutex::new(Vec::new()),
+            refresh_requests: AtomicUsize::new(0),
         })
+    }
+
+    fn refresh_requests(&self) -> usize {
+        self.refresh_requests.load(Ordering::SeqCst)
     }
 
     fn plan_requests(&self) -> Vec<(String, String)> {
@@ -666,6 +673,7 @@ impl RotatingServer {
         let path = request.uri().path().to_string();
 
         if path.ends_with("/auth/device/refresh") {
+            self.refresh_requests.fetch_add(1, Ordering::SeqCst);
             let overridden = self.refresh_override.lock().unwrap().clone();
             if let Some((status, body)) = overridden {
                 return Ok(Response::builder()
@@ -1383,6 +1391,125 @@ async fn a_keychain_that_stays_broken_is_retried_with_a_growing_pause(cx: &mut T
         ),
         (9, 3),
         "after a full minute the second retry is due"
+    );
+}
+
+/// The account service down for good, and something asking for a credential
+/// every second -- the relay reconnecting, a sync window open. Each ask used to
+/// be a refresh request and a warning, hundreds an hour. Asks inside the pause
+/// are answered no without a request, and the pause grows to a cap.
+#[gpui::test]
+async fn an_unreachable_service_is_asked_again_only_after_a_growing_pause(cx: &mut TestAppContext) {
+    let server = RotatingServer::new("test-refresh");
+    server.answer_refreshes_with(503, "");
+    let credentials = keychain_holding_the_account_tokens();
+    let account = signed_in_with_expired_tokens(cx, &server, &credentials);
+
+    assert!(!credential_of(&account, cx).await);
+    assert_eq!(server.refresh_requests(), 1);
+
+    for _ in 0..3 {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert!(!credential_of(&account, cx).await);
+    }
+    assert_eq!(
+        server.refresh_requests(),
+        1,
+        "asks straight after a failure each went to the service"
+    );
+
+    // Long enough for any pause up to the cap.
+    let mut previous = server.refresh_requests();
+    let mut asked_at = Vec::new();
+    for second in 1..=1_200u64 {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert!(!credential_of(&account, cx).await);
+        if server.refresh_requests() != previous {
+            previous = server.refresh_requests();
+            asked_at.push(second);
+        }
+    }
+    let pauses: Vec<u64> = asked_at.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(
+        pauses.first() < pauses.last(),
+        "the pause must grow while the service stays down: {pauses:?}"
+    );
+    assert!(
+        pauses.iter().all(|pause| *pause <= 5 * 60),
+        "the pause is capped: {pauses:?}"
+    );
+    assert!(
+        asked_at.len() < 15,
+        "twenty minutes of asks reached the service {} times",
+        asked_at.len()
+    );
+
+    // The service comes back: the next due attempt succeeds and the pause ends.
+    *server.refresh_override.lock().unwrap() = None;
+    cx.executor().advance_clock(Duration::from_secs(5 * 60));
+    assert!(credential_of(&account, cx).await, "the service is back");
+}
+
+/// The pause is for the asks nobody made by hand -- the relay reconnecting, a
+/// plan read. A button the user pressed once the network is back must not be
+/// told to sign in again because an earlier failure is still being waited out.
+#[gpui::test]
+async fn a_user_action_is_not_held_back_by_the_refresh_pause(cx: &mut TestAppContext) {
+    let server = RotatingServer::new("test-refresh");
+    server.issue_long_lived_tokens();
+    server.answer_refreshes_with(503, "");
+    let credentials = keychain_holding_the_account_tokens();
+    let account = signed_in_with_expired_tokens(cx, &server, &credentials);
+    assert!(!credential_of(&account, cx).await);
+
+    *server.refresh_override.lock().unwrap() = None;
+    assert!(
+        !credential_of(&account, cx).await,
+        "automatic asks still wait out the pause"
+    );
+    assert_eq!(server.refresh_requests(), 1);
+
+    let credential = account
+        .update(cx, |account: &mut Account, cx| {
+            account.api_credential_for_user_action(cx)
+        })
+        .await;
+
+    assert!(
+        credential.is_some(),
+        "the user's own action was refused by a pause meant for automatic retries"
+    );
+    assert_eq!(server.refresh_requests(), 2);
+    assert!(
+        credential_of(&account, cx).await,
+        "a refresh that went through ends the pause for everyone"
+    );
+}
+
+/// A pause earned by one session must not hold back the next: signing out
+/// ends everything the old session was waiting on.
+#[gpui::test]
+async fn signing_out_ends_the_refresh_pause(cx: &mut TestAppContext) {
+    let server = RotatingServer::new("test-refresh");
+    server.answer_refreshes_with(503, "");
+    let credentials = keychain_holding_the_account_tokens();
+    let account = signed_in_with_expired_tokens(cx, &server, &credentials);
+    assert!(!credential_of(&account, cx).await);
+    assert_eq!(server.refresh_requests(), 1);
+
+    account
+        .update(cx, |account: &mut Account, cx| account.sign_out(cx))
+        .await;
+    account.update(cx, |account: &mut Account, cx| {
+        account.set_status_for_test(AccountStatus::SignedIn(ada()), cx);
+        account.set_expired_tokens_for_test();
+    });
+    credential_of(&account, cx).await;
+
+    assert_eq!(
+        server.refresh_requests(),
+        2,
+        "the new session waited out the old session's pause"
     );
 }
 

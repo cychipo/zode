@@ -16,7 +16,7 @@ impl DiffStat {
             id: id.into(),
             added,
             removed,
-            label_size: LabelSize::Small,
+            label_size: LabelSize::Caption,
             tooltip: None,
         }
     }
@@ -33,7 +33,7 @@ impl DiffStat {
 }
 
 impl RenderOnce for DiffStat {
-    fn render(self, _: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tooltip = self.tooltip;
         h_flex()
             .id(self.id)
@@ -41,12 +41,14 @@ impl RenderOnce for DiffStat {
             .child(
                 Label::new(format!("+\u{2009}{}", self.added))
                     .color(Color::Success)
-                    .size(self.label_size),
+                    .size(self.label_size)
+                    .buffer_font(cx),
             )
             .child(
                 Label::new(format!("\u{2012}\u{2009}{}", self.removed))
                     .color(Color::Error)
-                    .size(self.label_size),
+                    .size(self.label_size)
+                    .buffer_font(cx),
             )
             .when_some(tooltip, |this, tooltip| {
                 this.tooltip(Tooltip::text(tooltip))

@@ -12,8 +12,8 @@ use cocoa::{
     },
     base::{BOOL, NO, YES, id, nil, selector},
     foundation::{
-        NSArray, NSAutoreleasePool, NSBundle, NSInteger, NSProcessInfo, NSRect, NSSize, NSString,
-        NSUInteger, NSURL,
+        NSArray, NSAutoreleasePool, NSBundle, NSInteger, NSPoint, NSProcessInfo, NSRect, NSSize,
+        NSString, NSUInteger, NSURL,
     },
 };
 use core_foundation::{
@@ -1082,6 +1082,25 @@ impl Platform for MacPlatform {
         }
     }
 
+    fn set_dock_icon(&self, image: &[u8]) {
+        unsafe {
+            let data: id = msg_send![
+                class!(NSData),
+                dataWithBytes: image.as_ptr()
+                length: image.len() as NSUInteger
+            ];
+            let icon: id = msg_send![class!(NSImage), alloc];
+            let icon: id = msg_send![icon, initWithData: data];
+            if icon.is_null() {
+                log::error!("the Dock icon is not an image macOS can read");
+                return;
+            }
+            let app: id = msg_send![APP_CLASS, sharedApplication];
+            let _: () = msg_send![app, setApplicationIconImage: icon];
+            let _: () = msg_send![icon, release];
+        }
+    }
+
     fn set_tray_icon(&self, icon: Option<gpui::TrayIcon>) {
         unsafe {
             let mut state = self.0.lock();
@@ -1377,11 +1396,19 @@ impl Platform for MacPlatform {
                 query_attrs.set(kSecClass as *const _, kSecClassInternetPassword as *const _);
                 query_attrs.set(kSecAttrServer as *const _, url.as_CFTypeRef());
 
-                let status = SecItemDelete(query_attrs.as_concrete_TypeRef());
-                anyhow::ensure!(status == errSecSuccess, "delete password failed: {status}");
+                deletion_result(SecItemDelete(query_attrs.as_concrete_TypeRef()))
             }
-            Ok(())
         })
+    }
+}
+
+/// An item that is not there is as deleted as it will ever be, so a delete
+/// can be repeated, and a caller clearing several entries is not stopped by
+/// one that never existed.
+fn deletion_result(status: OSStatus) -> Result<()> {
+    match status {
+        security::errSecSuccess | security::errSecItemNotFound => Ok(()),
+        _ => anyhow::bail!("delete password failed: {status}"),
     }
 }
 
@@ -1648,24 +1675,106 @@ unsafe fn status_item_anchor(item: id) -> Option<gpui::TrayIconAnchor> {
             return None;
         }
         let frame: NSRect = msg_send![window, frame];
-        let screen_frame = NSScreen::frame(screen);
-        let x = frame.origin.x - screen_frame.origin.x;
-        let y =
-            screen_frame.size.height - (frame.origin.y - screen_frame.origin.y) - frame.size.height;
-        Some(gpui::TrayIconAnchor {
-            bounds: gpui::Bounds::new(
-                gpui::point(gpui::px(x as f32), gpui::px(y as f32)),
-                gpui::size(
-                    gpui::px(frame.size.width as f32),
-                    gpui::px(frame.size.height as f32),
-                ),
-            ),
-            display_id: Some(gpui::DisplayId::new(crate::window::display_id_for_screen(
-                screen,
-            ))),
-            edge: gpui::TrayEdge::Top,
-        })
+        Some(anchor_on_screen(frame, screen))
     }
+}
+
+/// Where the status item the user just clicked is. Every display's menu bar
+/// has its own copy of the item, but the button reports only the copy on the
+/// main display, so a click on another display is placed by the click itself.
+unsafe fn clicked_status_item_anchor(item: id) -> Option<gpui::TrayIconAnchor> {
+    unsafe {
+        let app: id = msg_send![APP_CLASS, sharedApplication];
+        let event: id = msg_send![app, currentEvent];
+        let kind: NSUInteger = if event.is_null() {
+            0
+        } else {
+            msg_send![event, type]
+        };
+        if !is_mouse_click(kind) {
+            return status_item_anchor(item);
+        }
+        let mouse: NSPoint = msg_send![class!(NSEvent), mouseLocation];
+        let screens = NSScreen::screens(nil);
+        let screen = (0..NSArray::count(screens))
+            .map(|index| NSArray::objectAtIndex(screens, index))
+            .find(|screen| rect_contains(NSScreen::frame(*screen), mouse));
+        let Some(screen) = screen else {
+            return status_item_anchor(item);
+        };
+        let window: id = msg_send![event, window];
+        let clicked_window = if window.is_null() {
+            None
+        } else {
+            Some(msg_send![window, frame])
+        };
+        let status_bar: id = msg_send![class!(NSStatusBar), systemStatusBar];
+        let thickness: f64 = msg_send![status_bar, thickness];
+        let icon = clicked_icon_frame(
+            clicked_window,
+            mouse,
+            NSScreen::frame(screen),
+            NSScreen::visibleFrame(screen),
+            thickness,
+        );
+        Some(anchor_on_screen(icon, screen))
+    }
+}
+
+/// `frame`, in global coordinates, as an anchor on `screen`.
+unsafe fn anchor_on_screen(frame: NSRect, screen: id) -> gpui::TrayIconAnchor {
+    let screen_frame = unsafe { NSScreen::frame(screen) };
+    let x = frame.origin.x - screen_frame.origin.x;
+    let y = screen_frame.size.height - (frame.origin.y - screen_frame.origin.y) - frame.size.height;
+    gpui::TrayIconAnchor {
+        bounds: gpui::Bounds::new(
+            gpui::point(gpui::px(x as f32), gpui::px(y as f32)),
+            gpui::size(
+                gpui::px(frame.size.width as f32),
+                gpui::px(frame.size.height as f32),
+            ),
+        ),
+        display_id: Some(gpui::DisplayId::new(unsafe {
+            crate::window::display_id_for_screen(screen)
+        })),
+        edge: gpui::TrayEdge::Top,
+    }
+}
+
+/// `NSEventType` values of mouse button presses and releases.
+fn is_mouse_click(kind: NSUInteger) -> bool {
+    matches!(kind, 1..=4 | 25 | 26)
+}
+
+/// Bottom and left edges inclusive, top and right too: the pointer at the very
+/// top of a display, on its menu bar, is still on it.
+fn rect_contains(rect: NSRect, point: NSPoint) -> bool {
+    point.x >= rect.origin.x
+        && point.x <= rect.origin.x + rect.size.width
+        && point.y >= rect.origin.y
+        && point.y <= rect.origin.y + rect.size.height
+}
+
+/// The frame of the icon clicked at `mouse` on a screen: the window the click
+/// went to when it is under the pointer, else a sliver at the pointer spanning
+/// the menu bar, whose height is what the visible frame leaves at the top (the
+/// bar's `thickness` when the menu bar hides itself).
+fn clicked_icon_frame(
+    clicked_window: Option<NSRect>,
+    mouse: NSPoint,
+    screen: NSRect,
+    visible: NSRect,
+    thickness: f64,
+) -> NSRect {
+    if let Some(window) = clicked_window.filter(|window| rect_contains(*window, mouse)) {
+        return window;
+    }
+    let top = screen.origin.y + screen.size.height;
+    let bar = match top - (visible.origin.y + visible.size.height) {
+        height if height > 0. => height,
+        _ => thickness,
+    };
+    NSRect::new(NSPoint::new(mouse.x, top - bar), NSSize::new(1., bar))
 }
 
 /// `NSPopUpWindowLevel`, the level GPUI gives `WindowKind::PopUp` windows.
@@ -1701,7 +1810,7 @@ extern "C" fn tray_icon_clicked(this: &mut Object, _: Sel, _: id) {
         };
         // The state lock is released first: the callback opens windows, and those reach
         // back into the platform.
-        let anchor = item.and_then(|item| status_item_anchor(item));
+        let anchor = item.and_then(|item| clicked_status_item_anchor(item));
         callback(anchor);
         platform.0.lock().tray_icon_click.get_or_insert(callback);
     }
@@ -1803,4 +1912,79 @@ mod security {
     pub const errSecSuccess: OSStatus = 0;
     pub const errSecUserCanceled: OSStatus = -128;
     pub const errSecItemNotFound: OSStatus = -25300;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleting_an_item_that_is_not_there_succeeds() {
+        assert!(deletion_result(security::errSecSuccess).is_ok());
+        assert!(
+            deletion_result(security::errSecItemNotFound).is_ok(),
+            "a missing item is already deleted"
+        );
+        assert!(
+            deletion_result(security::errSecUserCanceled).is_err(),
+            "a refused delete left the item in place"
+        );
+    }
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
+        NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+    }
+
+    fn same(a: NSRect, b: NSRect) -> bool {
+        (a.origin.x, a.origin.y, a.size.width, a.size.height)
+            == (b.origin.x, b.origin.y, b.size.width, b.size.height)
+    }
+
+    // A laptop display left of and below the main one, as macOS lays them out.
+    const LAPTOP: (f64, f64, f64, f64) = (-1800., -19., 1800., 1169.);
+
+    #[test]
+    fn a_click_on_another_displays_menu_bar_is_placed_under_the_pointer() {
+        let (x, y, width, height) = LAPTOP;
+        let screen = rect(x, y, width, height);
+        let visible = rect(x, y, width, height - 38.);
+        let mouse = NSPoint::new(-300., 1140.);
+        // The copy of the item on the main display, nowhere near the click.
+        let main_copy = Some(rect(1309., 1045., 38., 39.));
+        let icon = clicked_icon_frame(main_copy, mouse, screen, visible, 24.);
+        assert!(same(icon, rect(-300., 1112., 1., 38.)));
+    }
+
+    #[test]
+    fn the_window_under_the_pointer_is_the_icon() {
+        let (x, y, width, height) = LAPTOP;
+        let screen = rect(x, y, width, height);
+        let clicked = rect(-320., 1112., 38., 38.);
+        let mouse = NSPoint::new(-300., 1130.);
+        let icon = clicked_icon_frame(Some(clicked), mouse, screen, screen, 24.);
+        assert!(same(icon, clicked));
+    }
+
+    #[test]
+    fn a_hidden_menu_bar_takes_the_status_bars_thickness() {
+        let screen = rect(1920., 0., 1920., 1080.);
+        let mouse = NSPoint::new(3000., 1079.);
+        let icon = clicked_icon_frame(None, mouse, screen, screen, 24.);
+        assert!(same(icon, rect(3000., 1056., 1., 24.)));
+    }
+
+    #[test]
+    fn the_top_edge_of_a_display_is_on_it() {
+        let screen = rect(0., 0., 1920., 1080.);
+        assert!(rect_contains(screen, NSPoint::new(1919.5, 1080.)));
+        assert!(!rect_contains(screen, NSPoint::new(1921., 500.)));
+    }
+
+    #[test]
+    fn only_mouse_presses_and_releases_are_clicks() {
+        assert!(is_mouse_click(2), "left mouse up");
+        assert!(is_mouse_click(4), "right mouse up");
+        assert!(!is_mouse_click(0), "no event");
+        assert!(!is_mouse_click(10), "key down");
+    }
 }
