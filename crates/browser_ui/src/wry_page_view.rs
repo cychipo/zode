@@ -241,7 +241,10 @@ impl WryPageView {
     fn give_keyboard_back(&self) {
         use windows::Win32::{
             Foundation::HWND,
-            UI::{Input::KeyboardAndMouse::GetFocus, WindowsAndMessaging::IsChild},
+            UI::{
+                Input::KeyboardAndMouse::GetFocus,
+                WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo, IsChild},
+            },
         };
         use wry::WebViewExtWindows as _;
 
@@ -258,11 +261,21 @@ impl WryPageView {
             return;
         }
         let container = HWND(container);
+        // GetFocus sees only this thread's input queue; the foreground
+        // thread's focus also covers a page window that queue is not linked to.
+        let mut foreground = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
         // SAFETY: plain window queries on handles that may already be gone,
-        // which both calls answer without touching them.
+        // which these calls answer without touching them; `foreground` outlives
+        // the call that fills it.
         let holds_keyboard = unsafe {
-            let focus = GetFocus();
-            !focus.is_invalid() && (focus == container || IsChild(container, focus).as_bool())
+            let inside = |focus: HWND| {
+                !focus.is_invalid() && (focus == container || IsChild(container, focus).as_bool())
+            };
+            inside(GetFocus())
+                || (GetGUIThreadInfo(0, &mut foreground).is_ok() && inside(foreground.hwndFocus))
         };
         if holds_keyboard {
             self.webview.focus_parent().log_err();
@@ -270,6 +283,8 @@ impl WryPageView {
     }
 }
 
+// Hands the keyboard back on drop, which moves focus and so runs WebView2's
+// message loop: a page must be dropped outside any app update.
 impl Drop for WryPageView {
     fn drop(&mut self) {
         self.give_keyboard_back();
