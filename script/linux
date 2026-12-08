@@ -79,6 +79,14 @@ if [[ -n $apt ]]; then
     deps+=( clang-18 libstdc++-11-dev )
   fi
 
+  # GitHub's runners hosted on AWS fetch from the EC2 Ubuntu mirror, which has
+  # served packages at a few kB/s and run this step past its 20-minute
+  # timeout, while runners on the Azure mirror fetch the same 44 MB in seconds.
+  apt_mirrors=/etc/apt/apt-mirrors.txt
+  if [[ ${GITHUB_ACTIONS:-} == true ]] && grep -q '\.ec2\.archive\.ubuntu\.com' "$apt_mirrors" 2>/dev/null; then
+    $maysudo sed -i -E 's#://[a-z0-9-]+\.ec2\.archive\.ubuntu\.com#://azure.archive.ubuntu.com#g' "$apt_mirrors"
+  fi
+
   $maysudo "$apt" update
   $maysudo "$apt" install -y "${deps[@]}"
 
