@@ -202,6 +202,7 @@ pub struct TerminalView {
     show_breadcrumbs: bool,
     block_below_cursor: Option<Rc<BlockProperties>>,
     align_rows_to_bottom: bool,
+    agent_line_height: bool,
     scroll_top: Pixels,
     scroll_handle: TerminalScrollHandle,
     ime_state: Option<ImeState>,
@@ -352,6 +353,7 @@ impl TerminalView {
             show_breadcrumbs: TerminalSettings::get_global(cx).toolbar.breadcrumbs,
             block_below_cursor: None,
             align_rows_to_bottom: false,
+            agent_line_height: false,
             scroll_top: Pixels::ZERO,
             scroll_handle,
             needs_serialize: false,
@@ -384,6 +386,13 @@ impl TerminalView {
     /// clear of that inset.
     pub fn set_align_rows_to_bottom(&mut self, align: bool, cx: &mut Context<Self>) {
         self.align_rows_to_bottom = align;
+        cx.notify();
+    }
+
+    /// Spaces the rows by `terminal.agent_line_height` instead of
+    /// `terminal.line_height`.
+    pub fn set_agent_line_height(&mut self, agent: bool, cx: &mut Context<Self>) {
+        self.agent_line_height = agent;
         cx.notify();
     }
 
@@ -1468,7 +1477,8 @@ impl Render for TerminalView {
                                             self.block_below_cursor.clone(),
                                             self.mode.clone(),
                                         )
-                                        .align_rows_to_bottom(self.align_rows_to_bottom),
+                                        .align_rows_to_bottom(self.align_rows_to_bottom)
+                                        .agent_line_height(self.agent_line_height),
                                     ),
                             ),
                     )
@@ -2267,7 +2277,7 @@ fn first_project_directory(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Bounds, TestAppContext, point, size};
+    use gpui::{Bounds, TestAppContext, UpdateGlobal, point, size};
     use project::{Entry, Project, ProjectPath, Worktree};
     use remote::RemoteClient;
     use std::path::{Path, PathBuf};
@@ -3509,6 +3519,87 @@ mod tests {
             content.left(),
             "only rows move, not columns"
         );
+    }
+
+    /// The rows of a new terminal once it has been drawn, spaced as an agent
+    /// tab's or as a plain terminal's.
+    fn drawn_rows(
+        agent_line_height: bool,
+        project: &Entity<Project>,
+        workspace: &Entity<Workspace>,
+        cx: &mut TestAppContext,
+    ) -> TerminalBounds {
+        let (terminal_view, cx) = cx.add_window_view(|window, cx| {
+            let terminal = cx.new(|cx| {
+                terminal::TerminalBuilder::new_display_only(
+                    CursorShape::default(),
+                    terminal::terminal_settings::AlternateScroll::On,
+                    None,
+                    0,
+                    cx.background_executor(),
+                    PathStyle::local(),
+                )
+                .unwrap()
+                .subscribe(cx)
+            });
+            let mut view = TerminalView::new(
+                terminal,
+                workspace.downgrade(),
+                None,
+                project.downgrade(),
+                window,
+                cx,
+            );
+            view.set_agent_line_height(agent_line_height, cx);
+            view
+        });
+        cx.run_until_parked();
+        terminal_view.read_with(cx, |view, cx| {
+            view.terminal().read(cx).last_content().terminal_bounds
+        })
+    }
+
+    /// An agent tab spaces its rows by the agent's own setting and a plain
+    /// terminal by the terminal's, both as the user's file sets them.
+    #[gpui::test]
+    async fn an_agent_terminal_spaces_its_rows_by_the_agent_line_height(cx: &mut TestAppContext) {
+        let (project, workspace) = init_test(cx).await;
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store
+                    .set_user_settings(
+                        r#"{"terminal": {"font_size": 10, "line_height": {"custom": 1.8}, "agent_line_height": {"custom": 1.2}}}"#,
+                        cx,
+                    )
+                    .unwrap();
+            });
+        });
+
+        let agent_rows = drawn_rows(true, &project, &workspace, cx);
+        let plain_rows = drawn_rows(false, &project, &workspace, cx);
+
+        assert_pixels_close(agent_rows.line_height, px(12.), "agent rows");
+        assert_pixels_close(plain_rows.line_height, px(18.), "plain terminal rows");
+    }
+
+    /// Both kinds of terminal ship with the tighter spacing that box-drawing
+    /// programs such as agent CLIs are laid out for.
+    #[gpui::test]
+    async fn terminals_ship_with_the_standard_line_height(cx: &mut TestAppContext) {
+        let (project, workspace) = init_test(cx).await;
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store
+                    .set_user_settings(r#"{"terminal": {"font_size": 10}}"#, cx)
+                    .unwrap();
+            });
+        });
+
+        let agent_rows = drawn_rows(true, &project, &workspace, cx);
+        let plain_rows = drawn_rows(false, &project, &workspace, cx);
+
+        assert_pixels_close(agent_rows.line_height, px(13.), "agent rows");
+        assert_pixels_close(plain_rows.line_height, px(13.), "plain terminal rows");
     }
 
     /// Without the option the rows start at the top inset, as every plain

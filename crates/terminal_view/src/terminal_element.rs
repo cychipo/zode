@@ -291,6 +291,7 @@ pub struct TerminalElement {
     mode: TerminalMode,
     block_below_cursor: Option<Rc<BlockProperties>>,
     align_rows_to_bottom: bool,
+    agent_line_height: bool,
 }
 
 impl InteractiveElement for TerminalElement {
@@ -322,6 +323,7 @@ impl TerminalElement {
             block_below_cursor,
             mode,
             align_rows_to_bottom: false,
+            agent_line_height: false,
             interactivity: Default::default(),
         }
         .track_focus(&focus)
@@ -332,6 +334,23 @@ impl TerminalElement {
     pub fn align_rows_to_bottom(mut self, align: bool) -> Self {
         self.align_rows_to_bottom = align;
         self
+    }
+
+    /// Spaces the rows by `terminal.agent_line_height` instead of
+    /// `terminal.line_height`.
+    pub fn agent_line_height(mut self, agent: bool) -> Self {
+        self.agent_line_height = agent;
+        self
+    }
+
+    /// The row height as a multiple of the font size.
+    fn line_height(&self, cx: &App) -> f32 {
+        let settings = TerminalSettings::get_global(cx);
+        if self.agent_line_height {
+            settings.agent_line_height.value()
+        } else {
+            settings.line_height.value()
+        }
     }
 
     //Vec<Range<AlacPoint>> -> Clip out the parts of the ranges
@@ -840,7 +859,7 @@ impl Element for TerminalElement {
             } => {
                 let rem_size = window.rem_size();
                 let line_height = f32::from(window.text_style().font_size.to_pixels(rem_size))
-                    * TerminalSettings::get_global(cx).line_height.value();
+                    * self.line_height(cx);
                 px(displayed_lines as f32 * line_height).into()
             }
             ContentMode::Scrollable => {
@@ -880,6 +899,7 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let rem_size = self.rem_size(cx);
+        let line_height = self.line_height(cx);
         self.interactivity.prepaint(
             global_id,
             inspector_id,
@@ -898,7 +918,7 @@ impl Element for TerminalElement {
                     features: font_features,
                     weight: font_weight,
                     size: standalone_font_size,
-                    line_height,
+                    line_height: _,
                 } = TerminalFont::resolve(cx);
 
                 let font_size = match &self.mode {

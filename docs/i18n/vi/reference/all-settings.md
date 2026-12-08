@@ -3965,7 +3965,8 @@ Giá trị `boolean`
     "font_family": "JetBrains Mono",
     "font_features": { "calt": false },
     "font_size": 12,
-    "line_height": { "custom": 1.6 },
+    "line_height": "standard",
+    "agent_line_height": "standard",
     "minimum_contrast": 45,
     "option_as_meta": false,
     "button": true,
@@ -4227,7 +4228,7 @@ Xem Tính năng font của buffer
 
 - Mô tả: Đặt chiều cao dòng của terminal.
 - Cài đặt: `line_height`
-- Mặc định: `{ "custom": 1.6 }`
+- Mặc định: `standard`
 
 **Tùy chọn**
 
@@ -4259,6 +4260,20 @@ Xem Tính năng font của buffer
     "line_height": {
       "custom": 2
     }
+  }
+}
+```
+
+### Terminal: Chiều cao dòng của agent
+
+- Mô tả: Đặt chiều cao dòng của terminal mà tab agent chạy CLI. Nhận cùng các giá trị như `line_height`.
+- Cài đặt: `agent_line_height`
+- Mặc định: `standard`
+
+```json [settings]
+{
+  "terminal": {
+    "agent_line_height": { "custom": 1.2 }
   }
 }
 ```

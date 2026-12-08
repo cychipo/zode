@@ -15,7 +15,8 @@ use super::{AgentView, State};
 
 /// The view an agent CLI runs in. Its rows are aligned to the bottom: the CLI
 /// keeps its input box on the last rows, and the part row a terminal leaves
-/// under them would push that box up off the bottom inset.
+/// under them would push that box up off the bottom inset. Its rows are spaced
+/// by their own setting, as the CLI draws boxes that loose rows pull apart.
 pub(super) fn agent_terminal_view(
     terminal: Entity<Terminal>,
     workspace: WeakEntity<Workspace>,
@@ -25,6 +26,7 @@ pub(super) fn agent_terminal_view(
 ) -> TerminalView {
     let mut view = TerminalView::new(terminal, workspace, None, project, window, cx);
     view.set_align_rows_to_bottom(true, cx);
+    view.set_agent_line_height(true, cx);
     view
 }
 

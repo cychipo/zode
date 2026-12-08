@@ -3965,7 +3965,8 @@ List of `integer` column numbers
     "font_family": "JetBrains Mono",
     "font_features": { "calt": false },
     "font_size": 12,
-    "line_height": { "custom": 1.6 },
+    "line_height": "standard",
+    "agent_line_height": "standard",
     "minimum_contrast": 45,
     "option_as_meta": false,
     "button": true,
@@ -4227,7 +4228,7 @@ See Buffer Font Features
 
 - Description: Set the terminal's line height.
 - Setting: `line_height`
-- Default: `{ "custom": 1.6 }`
+- Default: `standard`
 
 **Options**
 
@@ -4259,6 +4260,20 @@ See Buffer Font Features
     "line_height": {
       "custom": 2
     }
+  }
+}
+```
+
+### Terminal: Agent Line Height
+
+- Description: Set the line height of the terminal an agent tab runs its CLI in. It takes the same values as [`line_height`](#terminal-line-height).
+- Setting: `agent_line_height`
+- Default: `standard`
+
+```json [settings]
+{
+  "terminal": {
+    "agent_line_height": { "custom": 1.2 }
   }
 }
 ```

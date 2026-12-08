@@ -144,9 +144,11 @@ Terminal có thể dùng phông chữ khác với trình soạn thảo:
 
 Các tuỳ chọn chiều cao dòng:
 
-- `"comfortable"` — tỷ lệ 1.618, dễ đọc (mặc định)
-- `"standard"` — tỷ lệ 1.3, phù hợp hơn cho ứng dụng TUI có ký tự vẽ khung
+- `"comfortable"` — tỷ lệ 1.618, dễ đọc
+- `"standard"` — tỷ lệ 1.3, phù hợp hơn cho ứng dụng TUI có ký tự vẽ khung (mặc định)
 - `{ "custom": 1.5 }` — Tỷ lệ tuỳ chọn
+
+Terminal mà tab agent chạy CLI có setting riêng là `agent_line_height`, nhận cùng các giá trị trên và cũng mặc định `"standard"`.
 
 Bảng Docker và Database theo phông terminal, trừ khi bạn đặt `data_tools.font_family`; xem [Giao diện](./appearance.md).
 
