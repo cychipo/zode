@@ -556,11 +556,13 @@ impl TerminalDb {
             .map(AgentSession::revalidated))
     }
 
+    // sqlez reads a NULL text column as "", so a tab saved without an agent
+    // would otherwise come back as empty JSON.
     query! {
         fn get_agent_session_json(item_id: ItemId, workspace_id: WorkspaceId) -> Result<Option<String>> {
             SELECT agent_session
             FROM terminals
-            WHERE item_id = ? AND workspace_id = ?
+            WHERE item_id = ? AND workspace_id = ? AND agent_session IS NOT NULL
         }
     }
 }
@@ -658,6 +660,28 @@ mod tests {
             .expect("agent clears");
         assert_eq!(
             db.get_agent_session(7, workspace_id).expect("query runs"),
+            None
+        );
+    }
+
+    /// A tab saved with a folder but no agent has a row whose agent column is
+    /// NULL; reading it must not hand an empty string to the JSON parser.
+    #[gpui::test]
+    async fn a_tab_without_an_agent_has_no_agent_json(_cx: &mut TestAppContext) {
+        let workspaces = WorkspaceDb::open_test_db("a_tab_without_an_agent").await;
+        let db = TerminalDb::open_test_db("a_tab_without_an_agent").await;
+        let workspace_id = workspaces.next_id().await.expect("workspace row inserts");
+        db.save_working_directory(9, workspace_id, PathBuf::from("/elsewhere"))
+            .await
+            .expect("folder saves");
+
+        assert_eq!(
+            db.get_agent_session_json(9, workspace_id)
+                .expect("query runs"),
+            None
+        );
+        assert_eq!(
+            db.get_agent_session(9, workspace_id).expect("query runs"),
             None
         );
     }

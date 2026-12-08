@@ -144,9 +144,11 @@ The terminal can use different fonts from the editor:
 
 Line height options:
 
-- `"comfortable"` — 1.618 ratio, good for reading (default)
-- `"standard"` — 1.3 ratio, better for TUI applications with box-drawing characters
+- `"comfortable"` — 1.618 ratio, good for reading
+- `"standard"` — 1.3 ratio, better for TUI applications with box-drawing characters (default)
 - `{ "custom": 1.5 }` — Custom ratio
+
+The terminal an agent tab runs its CLI in has its own `agent_line_height`, which takes the same values and also defaults to `"standard"`.
 
 The Docker and Database panels follow the terminal font unless `data_tools.font_family` is set; see [Appearance](./appearance.md).
 

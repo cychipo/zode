@@ -193,6 +193,102 @@ impl WryPageView {
     fn browser_process_id(&self) -> Option<u32> {
         None
     }
+
+    /// AppKit makes the window its own first responder when the view holding
+    /// the keyboard is hidden or removed, and GPUI's view never takes it back
+    /// from a click, so nothing typed anywhere in the window arrives. The tab's
+    /// blur hands the keyboard back, but a closed tab is gone before its blur
+    /// runs, so the page hands it back itself.
+    #[cfg(target_os = "macos")]
+    fn give_keyboard_back(&self) {
+        use objc::{
+            class, msg_send,
+            runtime::{BOOL, Object, YES},
+            sel, sel_impl,
+        };
+        use wry::WebViewExtMacOS as _;
+
+        let webview = self.webview.webview();
+        let webview = std::ptr::from_ref(&*webview).cast::<Object>().cast_mut();
+        // SAFETY: `webview` is a live WKWebView for the whole block, and these
+        // are plain NSView and NSWindow queries.
+        let holds_keyboard = unsafe {
+            let window: *mut Object = msg_send![webview, window];
+            if window.is_null() {
+                return;
+            }
+            let responder: *mut Object = msg_send![window, firstResponder];
+            if responder.is_null() {
+                return;
+            }
+            let is_view: BOOL = msg_send![responder, isKindOfClass: class!(NSView)];
+            let inside: BOOL = if is_view == YES {
+                msg_send![responder, isDescendantOf: webview]
+            } else {
+                objc::runtime::NO
+            };
+            inside == YES
+        };
+        if holds_keyboard {
+            self.webview.focus_parent().log_err();
+        }
+    }
+
+    /// Windows hands the keyboard to the parent of a hidden or destroyed child
+    /// window on its own, but WebView2's windows live in another process, so
+    /// the hand-back is not left to that.
+    #[cfg(target_os = "windows")]
+    fn give_keyboard_back(&self) {
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::{
+                Input::KeyboardAndMouse::GetFocus,
+                WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo, IsChild},
+            },
+        };
+        use wry::WebViewExtWindows as _;
+
+        // wry and this crate link different versions of `windows`, so the
+        // handle is read as the pointer both of their `HWND`s wrap.
+        let mut container = std::ptr::null_mut::<std::ffi::c_void>();
+        // SAFETY: the controller writes one window handle into `container`.
+        let read = unsafe {
+            self.webview
+                .controller()
+                .ParentWindow(std::ptr::from_mut(&mut container).cast())
+        };
+        if read.log_err().is_none() || container.is_null() {
+            return;
+        }
+        let container = HWND(container);
+        // GetFocus sees only this thread's input queue; the foreground
+        // thread's focus also covers a page window that queue is not linked to.
+        let mut foreground = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: plain window queries on handles that may already be gone,
+        // which these calls answer without touching them; `foreground` outlives
+        // the call that fills it.
+        let holds_keyboard = unsafe {
+            let inside = |focus: HWND| {
+                !focus.is_invalid() && (focus == container || IsChild(container, focus).as_bool())
+            };
+            inside(GetFocus())
+                || (GetGUIThreadInfo(0, &mut foreground).is_ok() && inside(foreground.hwndFocus))
+        };
+        if holds_keyboard {
+            self.webview.focus_parent().log_err();
+        }
+    }
+}
+
+// Hands the keyboard back on drop, which moves focus and so runs WebView2's
+// message loop: a page must be dropped outside any app update.
+impl Drop for WryPageView {
+    fn drop(&mut self) {
+        self.give_keyboard_back();
+    }
 }
 
 impl PageView for WryPageView {
@@ -202,6 +298,9 @@ impl PageView for WryPageView {
     }
 
     fn set_visible(&self, visible: bool) {
+        if !visible {
+            self.give_keyboard_back();
+        }
         self.webview.set_visible(visible).log_err();
     }
 

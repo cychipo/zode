@@ -6733,100 +6733,120 @@ fn terminal_page() -> SettingsPage {
         ]
     }
 
-    fn display_settings_section() -> [SettingsPageItem; 6] {
+    fn display_settings_section() -> [SettingsPageItem; 7] {
+        macro_rules! terminal_line_height_item {
+            ($field:ident, $title:literal, $description:literal, $custom_title:literal) => {
+                SettingsPageItem::DynamicItem(DynamicItem {
+                    discriminant: SettingItem {
+                        files: USER,
+                        title: $title,
+                        description: $description,
+                        field: Box::new(SettingField {
+                            json_path: Some(concat!("terminal.", stringify!($field), "$")),
+                            pick: |settings_content| {
+                                Some(
+                                    &dynamic_variants::<settings::TerminalLineHeight>()
+                                        [settings_content
+                                            .terminal
+                                            .as_ref()?
+                                            .$field
+                                            .as_ref()?
+                                            .discriminant() as usize],
+                                )
+                            },
+                            write: |settings_content, value| {
+                                let terminal = settings_content.terminal.get_or_insert_default();
+                                let Some(value) = value else {
+                                    terminal.$field = None;
+                                    return;
+                                };
+                                let current = terminal.$field.clone().unwrap_or_default();
+                                terminal.$field = Some(match value {
+                                    settings::TerminalLineHeightDiscriminants::Comfortable => {
+                                        settings::TerminalLineHeight::Comfortable
+                                    }
+                                    settings::TerminalLineHeightDiscriminants::Standard => {
+                                        settings::TerminalLineHeight::Standard
+                                    }
+                                    settings::TerminalLineHeightDiscriminants::Custom => {
+                                        settings::TerminalLineHeight::Custom(current.value())
+                                    }
+                                });
+                            },
+                        }),
+                        metadata: None,
+                    },
+                    pick_discriminant: |settings_content| {
+                        Some(
+                            settings_content
+                                .terminal
+                                .as_ref()?
+                                .$field
+                                .as_ref()?
+                                .discriminant() as usize,
+                        )
+                    },
+                    fields: dynamic_variants::<settings::TerminalLineHeight>()
+                        .into_iter()
+                        .map(|variant| match variant {
+                            settings::TerminalLineHeightDiscriminants::Comfortable => vec![],
+                            settings::TerminalLineHeightDiscriminants::Standard => vec![],
+                            settings::TerminalLineHeightDiscriminants::Custom => {
+                                vec![SettingItem {
+                                    files: USER,
+                                    title: $custom_title,
+                                    description: "Custom line height value (must be at least 1.0).",
+                                    field: Box::new(SettingField {
+                                        json_path: Some(concat!("terminal.", stringify!($field))),
+                                        pick: |settings_content| match settings_content
+                                            .terminal
+                                            .as_ref()?
+                                            .$field
+                                            .as_ref()
+                                        {
+                                            Some(settings::TerminalLineHeight::Custom(value)) => {
+                                                Some(value)
+                                            }
+                                            _ => None,
+                                        },
+                                        // Shown only while Custom is in effect, perhaps from
+                                        // the shipped defaults, so the edit always writes Custom.
+                                        write: |settings_content, value| {
+                                            let Some(value) = value else {
+                                                return;
+                                            };
+                                            settings_content
+                                                .terminal
+                                                .get_or_insert_default()
+                                                .$field =
+                                                Some(settings::TerminalLineHeight::Custom(
+                                                    f32::max(value, 1.0),
+                                                ));
+                                        },
+                                    }),
+                                    metadata: None,
+                                }]
+                            }
+                        })
+                        .collect(),
+                })
+            };
+        }
+
         [
             SettingsPageItem::SectionHeader("Display Settings"),
-            SettingsPageItem::DynamicItem(DynamicItem {
-                discriminant: SettingItem {
-                    files: USER,
-                    title: "Line Height",
-                    description: "Line height for terminal text.",
-                    field: Box::new(SettingField {
-                        json_path: Some("terminal.line_height$"),
-                        pick: |settings_content| {
-                            Some(
-                                &dynamic_variants::<settings::TerminalLineHeight>()[settings_content
-                                    .terminal
-                                    .as_ref()?
-                                    .line_height
-                                    .as_ref()?
-                                    .discriminant()
-                                    as usize],
-                            )
-                        },
-                        write: |settings_content, value| {
-                            let terminal = settings_content.terminal.get_or_insert_default();
-                            let Some(value) = value else {
-                                terminal.line_height = None;
-                                return;
-                            };
-                            let current = terminal.line_height.clone().unwrap_or_default();
-                            terminal.line_height = Some(match value {
-                                settings::TerminalLineHeightDiscriminants::Comfortable => {
-                                    settings::TerminalLineHeight::Comfortable
-                                }
-                                settings::TerminalLineHeightDiscriminants::Standard => {
-                                    settings::TerminalLineHeight::Standard
-                                }
-                                settings::TerminalLineHeightDiscriminants::Custom => {
-                                    settings::TerminalLineHeight::Custom(current.value())
-                                }
-                            });
-                        },
-                    }),
-                    metadata: None,
-                },
-                pick_discriminant: |settings_content| {
-                    Some(
-                        settings_content
-                            .terminal
-                            .as_ref()?
-                            .line_height
-                            .as_ref()?
-                            .discriminant() as usize,
-                    )
-                },
-                fields: dynamic_variants::<settings::TerminalLineHeight>()
-                    .into_iter()
-                    .map(|variant| match variant {
-                        settings::TerminalLineHeightDiscriminants::Comfortable => vec![],
-                        settings::TerminalLineHeightDiscriminants::Standard => vec![],
-                        settings::TerminalLineHeightDiscriminants::Custom => vec![SettingItem {
-                            files: USER,
-                            title: "Custom Line Height",
-                            description: "Custom line height value (must be at least 1.0).",
-                            field: Box::new(SettingField {
-                                json_path: Some("terminal.line_height"),
-                                pick: |settings_content| match settings_content
-                                    .terminal
-                                    .as_ref()?
-                                    .line_height
-                                    .as_ref()
-                                {
-                                    Some(settings::TerminalLineHeight::Custom(value)) => {
-                                        Some(value)
-                                    }
-                                    _ => None,
-                                },
-                                // Shown only while Custom is in effect, perhaps from
-                                // the shipped defaults, so the edit always writes Custom.
-                                write: |settings_content, value| {
-                                    let Some(value) = value else {
-                                        return;
-                                    };
-                                    settings_content
-                                        .terminal
-                                        .get_or_insert_default()
-                                        .line_height = Some(settings::TerminalLineHeight::Custom(
-                                        f32::max(value, 1.0),
-                                    ));
-                                },
-                            }),
-                            metadata: None,
-                        }],
-                    })
-                    .collect(),
-            }),
+            terminal_line_height_item!(
+                line_height,
+                "Line Height",
+                "Line height for terminal text.",
+                "Custom Line Height"
+            ),
+            terminal_line_height_item!(
+                agent_line_height,
+                "Agent Line Height",
+                "Line height for the terminal an agent tab runs its CLI in.",
+                "Custom Agent Line Height"
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Cursor Shape",
                 description: "Default cursor shape for the terminal (bar, block, underline, or hollow).",

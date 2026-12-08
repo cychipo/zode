@@ -2175,10 +2175,10 @@ impl Dock {
     /// still paints in the dock's own place in the stack, so whatever floats
     /// over the dock floats over it as well.
     ///
-    /// The left strip stays wholly inside the dock instead. The centre is drawn
-    /// after the left dock, so any part of the strip past the seam lies under
-    /// the editor: the press there reaches the editor too, and the pointer
-    /// shows the editor's cursor rather than the resize one.
+    /// The left strip stays wholly inside the dock instead: whatever is drawn
+    /// to its right -- the centre, or a column of its own -- is drawn after it
+    /// and would take a press on any part past the seam. Only its grip is
+    /// shifted onto the seam, which needs no press.
     pub(crate) fn render_resize_handle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.visible_entry().is_none() || !self.resizable(cx) {
             return None;
@@ -2186,16 +2186,21 @@ impl Dock {
         let position = self.position;
         let column = self.column;
         let resize_dragging = self.resize_drag.is_active();
-        // Bar only: the left dock's strip lies wholly inside the dock, over the
-        // card's right border and corners, which a painted strip would hide.
+        // Bar only: the left dock's strip lies over the card's right border and
+        // corners, which a painted strip would hide.
         let grip = |axis| {
             SplitGrip::new(axis)
                 .highlighted(resize_dragging)
                 .without_strip()
         };
         let weak_dock = cx.weak_entity();
+        // Keyed by dock: the workspace draws every strip under the same
+        // parent, and strips sharing an id share their press state, so a
+        // press on one would start a drag on whichever was drawn last.
         let handle = div()
-            .id("resize-handle")
+            .id(SharedString::from(format!(
+                "resize-handle:{position:?}:{column:?}"
+            )))
             .debug_selector(move || format!("dock-resize-handle:{position:?}"))
             .on_drag(DraggedDock { position, column }, move |dock, _, _, cx| {
                 cx.stop_propagation();
@@ -2228,13 +2233,22 @@ impl Dock {
             .occlude()
             .absolute();
         let handle = match position {
+            // The grip is shifted out by half the strip so it sits on the seam,
+            // centred in the gap, while the strip itself stays inside the dock.
             DockPosition::Left => handle
                 .right_0()
                 .top(px(0.))
                 .h_full()
                 .w(RESIZE_HANDLE_SIZE)
                 .cursor_col_resize()
-                .child(grip(Axis::Horizontal)),
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(RESIZE_HANDLE_SIZE / 2.)
+                        .child(grip(Axis::Horizontal)),
+                ),
             DockPosition::Bottom => handle
                 .top(-RESIZE_HANDLE_SIZE / 2.)
                 .left(px(0.))
@@ -3350,9 +3364,11 @@ mod resize_grip_tests {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
 
+        // The strip, not the grip: the left grip is shifted onto the seam,
+        // half past the strip it is drawn by.
         let strip = cx
-            .debug_bounds("SPLIT_GRIP")
-            .expect("the open dock's edge carries a grip");
+            .debug_bounds("dock-resize-handle:Left")
+            .expect("the open dock's edge carries a strip");
         assert!(!dock.read_with(cx, |dock, _| dock.resize_drag.is_active()));
 
         cx.simulate_mouse_down(strip.center(), MouseButton::Left, Modifiers::none());
@@ -3369,9 +3385,70 @@ mod resize_grip_tests {
         assert!(!dock.read_with(cx, |dock, _| dock.resize_drag.is_active()));
     }
 
-    /// The strip lies wholly on the dock's side of the seam, because the
-    /// centre is drawn after the dock and would cover any part past it. A
-    /// press right against the seam is the strip's.
+    /// With both side docks open, pulling the left dock's edge resizes the
+    /// left dock. Both strips are drawn by the workspace, so they must not
+    /// share one element id: a shared id is shared press state, and the right
+    /// strip, drawn later, took the drag as its own.
+    #[gpui::test]
+    async fn pulling_the_left_edge_resizes_the_left_dock_only(cx: &mut TestAppContext) {
+        crate::tests::init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let (left_dock, right_dock) = workspace.update_in(cx, |workspace, window, cx| {
+            for position in [DockPosition::Left, DockPosition::Right] {
+                let panel = cx.new(|cx| TestPanel::new(position, 100, cx));
+                workspace.add_panel(panel, window, cx);
+                workspace.dock_at_position(position).update(cx, |dock, cx| {
+                    dock.show_panel(0, window, cx);
+                    dock.set_open(true, window, cx);
+                });
+            }
+            (
+                workspace.dock_at_position(DockPosition::Left).clone(),
+                workspace.dock_at_position(DockPosition::Right).clone(),
+            )
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let right_size_before = right_dock.update_in(cx, |dock, window, cx| {
+            dock.stored_active_panel_size(window, cx)
+        });
+        let strip = cx
+            .debug_bounds("dock-resize-handle:Left")
+            .expect("the open left dock's edge carries a strip");
+        let press = strip.center();
+        cx.simulate_mouse_move(press, None, Modifiers::none());
+        cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::none());
+        let away = gpui::point(press.x + px(150.), press.y);
+        cx.simulate_mouse_move(away, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+
+        assert!(
+            left_dock.read_with(cx, |dock, _| dock.resize_drag.is_active()),
+            "the press on the left strip should drag the left dock"
+        );
+        assert!(
+            !right_dock.read_with(cx, |dock, _| dock.resize_drag.is_active()),
+            "the right dock took the left strip's drag"
+        );
+        cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            right_dock.update_in(cx, |dock, window, cx| dock
+                .stored_active_panel_size(window, cx)),
+            right_size_before,
+            "the right dock's width changed"
+        );
+    }
+
+    /// The strip lies wholly on the dock's side of the seam, because whatever
+    /// is drawn to its right would take any part past it; its grip alone is
+    /// centred on the seam, in the gap between the cards. A press right
+    /// against the seam is the strip's.
     #[gpui::test]
     async fn the_left_docks_strip_takes_a_press_against_the_seam(cx: &mut TestAppContext) {
         crate::tests::init_test(cx);
@@ -3401,6 +3478,10 @@ mod resize_grip_tests {
             .debug_bounds("dock-resize-handle:Left")
             .expect("the open dock's edge carries a strip");
         assert_eq!(strip.right(), seam, "the strip ends on the seam");
+        let grip = cx
+            .debug_bounds("SPLIT_GRIP_BAR")
+            .expect("the open dock's edge carries a grip");
+        assert_eq!(grip.center().x, seam, "the grip sits on the seam");
         let press = gpui::point(seam - px(1.), px(200.));
         cx.simulate_mouse_move(press, None, Modifiers::none());
         cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::none());

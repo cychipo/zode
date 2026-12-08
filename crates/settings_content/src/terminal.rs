@@ -90,8 +90,12 @@ pub struct TerminalSettingsContent {
 
     /// Sets the terminal's line height.
     ///
-    /// Default: comfortable
+    /// Default: standard
     pub line_height: Option<TerminalLineHeight>,
+    /// Sets the line height of the terminal an agent tab runs its CLI in.
+    ///
+    /// Default: standard
+    pub agent_line_height: Option<TerminalLineHeight>,
     pub font_features: Option<FontFeaturesContent>,
     /// Sets the terminal's font weight in CSS weight units 0-900.
     pub font_weight: Option<FontWeightContent>,

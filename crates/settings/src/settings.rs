@@ -327,10 +327,8 @@ mod tests {
         assert_eq!(terminal["font_family"], "JetBrains Mono");
         assert_eq!(terminal["font_size"], 12);
         assert_eq!(terminal["font_weight"], 400);
-        assert_eq!(
-            terminal["line_height"],
-            serde_json::json!({ "custom": 1.6 })
-        );
+        assert_eq!(terminal["line_height"], "standard");
+        assert_eq!(terminal["agent_line_height"], "standard");
 
         // The typed parse is stricter than the untyped one above: a trailing comma
         // inside `{ "custom": .. }` reads fine as a value and fails here, which
@@ -345,7 +343,11 @@ mod tests {
         let typed_terminal = typed.terminal.expect("default settings set the terminal");
         assert_eq!(
             typed_terminal.line_height,
-            Some(crate::TerminalLineHeight::Custom(1.6))
+            Some(crate::TerminalLineHeight::Standard)
+        );
+        assert_eq!(
+            typed_terminal.agent_line_height,
+            Some(crate::TerminalLineHeight::Standard)
         );
         assert_eq!(typed_terminal.font_size.map(|size| size.0), Some(12.));
 

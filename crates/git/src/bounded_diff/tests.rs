@@ -439,13 +439,31 @@ async fn a_git_that_never_answers_is_stopped_when_the_deadline_passes(cx: &mut T
     write(directory.path(), "root.txt", "after\n");
     let repository = repository(directory.path(), cx);
 
+    // The test clock follows real time only while this thread parks, so a
+    // short deadline left to pass by itself can fall behind: on a busy Linux
+    // runner it never passed, and git waited out its three runs of the filter,
+    // a minute in all. The clock is moved past the deadline instead, once git
+    // is waiting on the filter.
     let mut impatient = request(cx, "", |_| true);
-    impatient.deadline = Duration::from_secs(2);
+    impatient.deadline = Duration::from_secs(600);
+    let deadline = impatient.deadline;
     let started = std::time::Instant::now();
-    let error = repository
-        .diff_head_to_worktree_scoped(impatient)
-        .await
-        .expect_err("it ran out of time");
+    let diff = repository.diff_head_to_worktree_scoped(impatient);
+    let pid = loop {
+        cx.run_until_parked();
+        if let Ok(pid) = std::fs::read_to_string(&filter_pid)
+            && pid.ends_with('\n')
+        {
+            break pid;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "the filter never ran"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    cx.executor().advance_clock(deadline);
+    let error = diff.await.expect_err("it ran out of time");
     assert!(format!("{error:#}").contains("took longer"), "{error:#}");
     assert!(
         started.elapsed() < Duration::from_secs(15),
@@ -453,7 +471,6 @@ async fn a_git_that_never_answers_is_stopped_when_the_deadline_passes(cx: &mut T
         started.elapsed()
     );
 
-    let pid = std::fs::read_to_string(&filter_pid).expect("the filter ran");
     let give_up = std::time::Instant::now() + Duration::from_secs(10);
     while is_in_the_process_table(pid.trim()) {
         assert!(
