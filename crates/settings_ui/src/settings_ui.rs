@@ -1095,19 +1095,23 @@ impl SettingsPageItem {
                         let is_last_sub_field = index == sub_field_count - 1;
                         let (raw_field, _) = render_setting_item_inner(field, None, true, cx);
 
+                        // The inset is padding on a wrapper, as for every other row:
+                        // a margin on the full-width card row would push it past the
+                        // card's right edge by the inset.
                         content = content.child(
-                            card_row(
-                                raw_field.group("setting-sub-item"),
-                                RowPosition {
-                                    first: false,
-                                    last: is_last_sub_field,
-                                },
-                                card,
-                            )
-                            .mx(page_inset)
-                            .when(is_last_sub_field && last_in_section, |this| {
-                                this.mb(section_gap)
-                            }),
+                            div()
+                                .px(page_inset)
+                                .when(is_last_sub_field && last_in_section, |this| {
+                                    this.pb(section_gap)
+                                })
+                                .child(card_row(
+                                    raw_field.group("setting-sub-item"),
+                                    RowPosition {
+                                        first: false,
+                                        last: is_last_sub_field,
+                                    },
+                                    card,
+                                )),
                         );
                     }
                 }
@@ -1190,6 +1194,7 @@ fn render_settings_item(
 
     h_flex()
         .id(setting_item.title)
+        .debug_selector(|| format!("setting-row: {}", setting_item.title))
         .min_w_0()
         .justify_between()
         .child(
@@ -4886,6 +4891,54 @@ pub mod test {
                 "Shortcuts"
             ]
         );
+    }
+
+    /// A field that appears under a dropdown (Custom Line Height under Line
+    /// Height) is a row of the same card, so it must share the card's edges.
+    #[gpui::test]
+    async fn a_dynamic_sub_field_row_stays_inside_its_card(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            register_settings(cx);
+            release_channel::init_test(
+                semver::Version::new(0, 0, 0),
+                release_channel::ReleaseChannel::Dev,
+                cx,
+            );
+            AppState::set_global(AppState::test(cx), cx);
+            crate::init(cx);
+            <SettingsStore as gpui::UpdateGlobal>::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.buffer_line_height =
+                        Some(settings::BufferLineHeight::Custom(1.75));
+                });
+            });
+        });
+
+        cx.update(|cx| {
+            cx.dispatch_action(&OpenSettingsAt {
+                path: "buffer_line_height".into(),
+            })
+        });
+        cx.run_until_parked();
+
+        let window = cx
+            .update(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .find(|window| window.downcast::<SettingsWindow>().is_some())
+            })
+            .expect("a settings window opened");
+        let cx = &mut gpui::VisualTestContext::from_window(window, cx);
+        cx.run_until_parked();
+
+        let parent = cx
+            .debug_bounds("setting-row: Line Height")
+            .expect("the Line Height row is drawn");
+        let sub_field = cx
+            .debug_bounds("setting-row: Custom Line Height")
+            .expect("the Custom Line Height row is drawn");
+        assert_eq!(sub_field.left(), parent.left());
+        assert_eq!(sub_field.right(), parent.right());
     }
 
     #[gpui::test]

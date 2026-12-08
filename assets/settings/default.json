@@ -1842,7 +1842,10 @@
     //         "line_height": {
     //           "custom": 2
     //         },
-    "line_height": { "custom": 1.6 },
+    "line_height": "standard",
+    // Set the line height of the terminal an agent tab runs its CLI in.
+    // Takes the same values as "line_height".
+    "agent_line_height": "standard",
     // Activate the python virtual environment, if one is found, in the
     // terminal's working directory (as resolved by the working_directory
     // setting). Set this to "off" to disable this behavior.
